@@ -196,6 +196,12 @@ export async function updateSettings(patch: SettingsPatch): Promise<boolean> {
 	}
 }
 
+/** Настройки и объём ОЗУ без поиска Java. */
+export async function ensureMemoryInfo(): Promise<GameSettingsStore> {
+	await Promise.all([load("settings", settingsApi.get), load("memory", settingsApi.systemMemory)]);
+	return state;
+}
+
 /** Из настроек, иначе рекомендация ядра. */
 export function defaultMemory(store: GameSettingsStore): Memory | null {
 	const settings = store.settings.value;

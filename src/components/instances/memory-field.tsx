@@ -29,14 +29,31 @@ type MemoryFieldProps = {
 	hint: string;
 	labelledBy: string;
 	disabled?: boolean;
+	/** Ползунок 200 px и поле в одну строку, без подписей шкалы и подсказки: строка настроек. */
+	compact?: boolean;
 };
 
-export function MemoryField({ valueMb, onCommit, totalMb, hint, labelledBy, disabled }: MemoryFieldProps) {
+export function MemoryField({
+	valueMb,
+	onCommit,
+	totalMb,
+	hint,
+	labelledBy,
+	disabled,
+	compact,
+}: MemoryFieldProps) {
 	const { t } = useTranslation();
 	const [draft, setDraft] = useState<number | null>(null);
 	const [text, setText] = useState<string | null>(null);
 
 	if (totalMb === null) {
+		if (compact)
+			return (
+				<div className="flex items-center gap-3">
+					<Skeleton className="h-1.5 w-[200px]" />
+					<Input disabled className="h-9 w-20" aria-label={t("settings.game.memory.inputLabel")} />
+				</div>
+			);
 		return (
 			<div className="flex items-center gap-4">
 				<Skeleton className="h-1.5 w-full max-w-[480px]" />
@@ -58,57 +75,81 @@ export function MemoryField({ valueMb, onCommit, totalMb, hint, labelledBy, disa
 		if (mb !== valueMb) onCommit(mb);
 	};
 
+	const slider = (
+		<Slider
+			min={min}
+			max={max}
+			step={STEP_MB}
+			value={[current]}
+			disabled={disabled}
+			thumbProps={{
+				"aria-labelledby": labelledBy,
+				"aria-valuetext": formatMemory(current),
+			}}
+			onValueChange={([mb]) => setDraft(mb)}
+			onValueCommit={([mb]) => {
+				setDraft(null);
+				if (mb !== valueMb) onCommit(mb);
+			}}
+			onKeyDown={(e) => {
+				if (e.key !== "PageUp" && e.key !== "PageDown") return;
+				e.preventDefault();
+				const mb = clamp(current + (e.key === "PageUp" ? 2048 : -2048), min, max);
+				if (mb !== valueMb) onCommit(mb);
+			}}
+		/>
+	);
+
+	const input = (
+		<Input
+			inputMode="decimal"
+			value={text ?? formatGbNumber(current)}
+			disabled={disabled}
+			aria-label={t("settings.game.memory.inputLabel")}
+			className="h-9 w-20"
+			inputClassName={compact ? "pr-1 tabular-nums" : "text-right tabular-nums"}
+			end={
+				compact ? (
+					<span className="pointer-events-none pr-3 text-sm text-muted-foreground">
+						{t("settings.game.memory.unit")}
+					</span>
+				) : undefined
+			}
+			onChange={(e) => setText(e.target.value)}
+			onBlur={commitText}
+			onKeyDown={(e) => {
+				if (e.key === "Enter") {
+					e.preventDefault();
+					commitText();
+				} else if (e.key === "Escape" && text !== null) {
+					e.preventDefault();
+					setText(null);
+				}
+			}}
+		/>
+	);
+
+	if (compact) {
+		return (
+			<div className="flex items-center gap-3">
+				<div className="w-[200px]">{slider}</div>
+				{input}
+			</div>
+		);
+	}
+
 	return (
 		<div>
 			<div className="flex items-center gap-4">
 				<div className="max-w-[480px] flex-1">
-					<Slider
-						min={min}
-						max={max}
-						step={STEP_MB}
-						value={[current]}
-						disabled={disabled}
-						thumbProps={{
-							"aria-labelledby": labelledBy,
-							"aria-valuetext": formatMemory(current),
-						}}
-						onValueChange={([mb]) => setDraft(mb)}
-						onValueCommit={([mb]) => {
-							setDraft(null);
-							if (mb !== valueMb) onCommit(mb);
-						}}
-						onKeyDown={(e) => {
-							if (e.key !== "PageUp" && e.key !== "PageDown") return;
-							e.preventDefault();
-							const mb = clamp(current + (e.key === "PageUp" ? 2048 : -2048), min, max);
-							if (mb !== valueMb) onCommit(mb);
-						}}
-					/>
+					{slider}
 					<div className="mt-2 flex justify-between text-xs/4 text-muted-foreground tabular-nums">
 						<span>{formatMemory(min)}</span>
 						<span>{formatMemory(max)}</span>
 					</div>
 				</div>
 				<div className="-mt-6 flex items-center gap-2">
-					<Input
-						inputMode="decimal"
-						value={text ?? formatGbNumber(current)}
-						disabled={disabled}
-						aria-label={t("settings.game.memory.inputLabel")}
-						className="h-9 w-20"
-						inputClassName="text-right tabular-nums"
-						onChange={(e) => setText(e.target.value)}
-						onBlur={commitText}
-						onKeyDown={(e) => {
-							if (e.key === "Enter") {
-								e.preventDefault();
-								commitText();
-							} else if (e.key === "Escape" && text !== null) {
-								e.preventDefault();
-								setText(null);
-							}
-						}}
-					/>
+					{input}
 					<span className="text-sm text-muted-foreground">{t("settings.game.memory.unit")}</span>
 				</div>
 			</div>

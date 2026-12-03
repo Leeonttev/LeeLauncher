@@ -509,6 +509,7 @@ async fn prepare_file(
 		sha1: token.clone(),
 		fingerprint,
 		project_id: None,
+		channel: None,
 	}];
 	let identify = tokio::time::timeout(IDENTIFY_TIMEOUT, catalog.identify(&keys));
 	match cancellable(cancel, async { Ok(identify.await) }).await? {

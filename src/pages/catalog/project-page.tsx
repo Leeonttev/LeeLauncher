@@ -41,7 +41,6 @@ import {
 } from "@/lib/api";
 import { useAppearance } from "@/lib/appearance";
 import {
-	clearProjectTabHint,
 	contextInstance,
 	DEFAULT_SOURCE,
 	isUnreachable,
@@ -52,10 +51,12 @@ import {
 	projectTypeHint,
 	projectUrlHint,
 	setCatalogContext,
+	setProjectTab,
 	SOURCE_NAMES,
 	useCatalog,
 	withDeadline,
 	type CatalogType,
+	type ProjectTab,
 } from "@/lib/catalog";
 import { installButtonState, useInstallUi, type ProjectRef } from "@/lib/content-install";
 import { findProjectItem, useInstanceContent } from "@/lib/content";
@@ -73,9 +74,9 @@ import { useInstanceWorlds } from "@/lib/worlds";
 import { PROJECT_GRID, ProjectOverview } from "@/pages/catalog/project-description";
 import { ProjectGallery } from "@/pages/catalog/project-gallery";
 import { ProjectVersions } from "@/pages/catalog/project-versions";
-import { ariaBackShortcut, isBackShortcut } from "@/lib/platform";
+import { ariaBackShortcut } from "@/lib/platform";
 
-type Tab = "description" | "versions" | "gallery";
+type Tab = ProjectTab;
 
 type Loaded<T> = { status: "loading" } | { status: "ready"; value: T } | { status: "error"; error: AppError };
 
@@ -130,17 +131,6 @@ export function ProjectPage() {
 			alive = false;
 		};
 	}, [id, source, instanceId, instancesReady, attempt, versionsAttempt]);
-
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (isBackShortcut(event)) {
-				event.preventDefault();
-				goBack("/catalog");
-			}
-		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, []);
 
 	const retry = () => {
 		setProject({ status: "loading" });
@@ -382,14 +372,16 @@ function ProjectView({
 	const store = useInstances();
 	const catalog = useCatalog();
 	const scroller = useScrollContainer();
-	const [tab, setTab] = useState<Tab>(() => projectTabHint(project.id) ?? "description");
+	const [tab, setTab] = useState<Tab>(() => {
+		const hint = projectTabHint(project.id);
+		return hint === "gallery" && !project.gallery.length ? "description" : (hint ?? "description");
+	});
 	// `seq` пересоздаёт вкладку «Версии» с этой версией.
 	const [focusVersion, setFocusVersion] = useState<{ id: string; seq: number } | null>(null);
 	const [installRow, setInstallRow] = useState<HTMLDivElement | null>(null);
 	const miniRef = useRef<HTMLDivElement>(null);
 	const tabsAnchor = useRef<HTMLDivElement>(null);
 	const headerHidden = useHeaderHidden(installRow);
-	useEffect(() => clearProjectTabHint(project.id), [project.id]);
 	// Мини-установка уходит вместе с фокусом — переносим его на кнопку в шапке.
 	useLayoutEffect(() => {
 		if (headerHidden || !miniRef.current?.contains(document.activeElement)) return;
@@ -440,6 +432,7 @@ function ProjectView({
 	const switchTab = (next: Tab) => {
 		if (next === tab) return;
 		setTab(next);
+		setProjectTab(project.id, next);
 		setFocusVersion(null);
 	};
 
@@ -718,5 +711,12 @@ function InstallNote({
 					: t("catalog.install.willInstall", base);
 	}
 	if (!text) return null;
-	return <p className={className}>{text}</p>;
+	const unstable =
+		state.kind === "install" && version && version.channel !== "release" ? version.channel : null;
+	return (
+		<p className={className}>
+			{text}
+			{unstable && <span className="block">{t(`project.notStable.${unstable}`, { target })}</span>}
+		</p>
+	);
 }

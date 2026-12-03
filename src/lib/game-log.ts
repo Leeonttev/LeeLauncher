@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { contentApi, instancesApi, type LogFile, type LogLine } from "@/lib/api";
+import { contentApi, instancesApi, type LogBatch, type LogFile, type LogLine } from "@/lib/api";
 import { toAppError, type AppError } from "@/lib/errors";
 
 /** Как буфер ядра. */
@@ -14,6 +14,13 @@ export type GameLog = {
 	error: AppError | null;
 };
 
+/** Лог копии игры: сборка + аккаунт. `null` — копия не выбрана: последняя запущенная или файл. */
+function keyOf(id: string, accountId: string | null) {
+	return `${id}
+${accountId ?? "*"}`;
+}
+
+/** По `keyOf`. */
 let cache: Record<string, GameLog> = {};
 const listeners = new Set<() => void>();
 const requests = new Map<string, number>();
@@ -49,8 +56,8 @@ function merge(fetched: LogLine[], live: LogLine[]): LogLine[] {
 	return [...fetched, ...live.slice(overlap)].slice(-MAX_LINES);
 }
 
-function onLog(event: { instanceId: string; lines: LogLine[] }) {
-	const id = event.instanceId;
+function onLog(event: LogBatch) {
+	const id = keyOf(event.instanceId, event.accountId);
 	const collecting = pending.get(id);
 	if (collecting) {
 		collecting.push(...event.lines);
@@ -67,13 +74,15 @@ function onLog(event: { instanceId: string; lines: LogLine[] }) {
 	});
 }
 
-function onStarting(id: string) {
+function onStarting(instanceId: string, accountId: string) {
+	const id = keyOf(instanceId, accountId);
 	requests.set(id, ++requestSeq);
 	pending.delete(id);
 	put(id, { status: "ready", lines: [], source: "live", file: null, error: null });
 }
 
-export async function loadGameLog(id: string) {
+export async function loadGameLog(instanceId: string, accountId: string | null) {
+	const id = keyOf(instanceId, accountId);
 	const seq = ++requestSeq;
 	requests.set(id, seq);
 	const previous = cache[id];
@@ -81,7 +90,7 @@ export async function loadGameLog(id: string) {
 		put(id, { status: "loading", lines: [], source: null, file: null, error: null });
 	pending.set(id, []);
 	try {
-		const fetched = await instancesApi.log(id);
+		const fetched = await instancesApi.log(instanceId, accountId ?? undefined);
 		if (requests.get(id) !== seq) return;
 		const live = pending.get(id) ?? [];
 		pending.delete(id);
@@ -96,14 +105,14 @@ export async function loadGameLog(id: string) {
 			return;
 		}
 		// Игру в этой сессии не запускали — показываем `latest.log` прошлого запуска.
-		const files = await contentApi.logsList(id);
+		const files = await contentApi.logsList(instanceId);
 		if (requests.get(id) !== seq) return;
 		const file = files.find((f) => f.kind === "latest") ?? files.find((f) => f.kind === "launcher");
 		if (!file) {
 			put(id, { status: "ready", lines: [], source: null, file: null, error: null });
 			return;
 		}
-		const content = await contentApi.logsRead(id, file.name);
+		const content = await contentApi.logsRead(instanceId, file.name);
 		if (requests.get(id) !== seq) return;
 		const late = cache[id];
 		// Пока читали файл, игра могла запуститься — тогда живой лог важнее.
@@ -131,7 +140,7 @@ export function initGameLog() {
 	keep(instancesApi.onLog(onLog), "instance-log");
 	keep(
 		instancesApi.onProcess((event) => {
-			if (event.state === "starting") onStarting(event.instanceId);
+			if (event.state === "starting") onStarting(event.instanceId, event.account?.id ?? "");
 		}),
 		"instance-process",
 	);
@@ -144,14 +153,15 @@ function subscribe(listener: () => void) {
 	};
 }
 
-export function useGameLog(id: string, load: boolean): GameLog | null {
+/** `accountId` — копия игры; `null` — последняя запущенная копия, а без запусков — файл лога. */
+export function useGameLog(instanceId: string, accountId: string | null, load: boolean): GameLog | null {
 	const all = useSyncExternalStore(subscribe, () => cache);
 	useEffect(() => {
 		if (!load) return;
-		const entry = cache[id];
-		if (!entry || entry.status === "error") void loadGameLog(id);
-	}, [id, load]);
-	return all[id] ?? null;
+		const entry = cache[keyOf(instanceId, accountId)];
+		if (!entry || entry.status === "error") void loadGameLog(instanceId, accountId);
+	}, [instanceId, accountId, load]);
+	return all[keyOf(instanceId, accountId)] ?? null;
 }
 
 import.meta.hot?.dispose(() => {

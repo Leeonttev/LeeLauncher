@@ -1,6 +1,8 @@
 import {
+	CircleAlert,
 	FolderOpen,
 	History,
+	Info,
 	LoaderCircle,
 	OctagonX,
 	Plus,
@@ -33,9 +35,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { overlayOpen, typingTarget } from "@/hooks/use-create-shortcut";
 import { useDelayedFlag } from "@/hooks/use-delayed-flag";
-import { activeAccount, openAddAccountDialog, openReloginDialog, useAccounts } from "@/lib/accounts";
+import { openAddAccountDialog, openReloginDialog, useAccounts, type AccountsStore } from "@/lib/accounts";
 import type { Account, SkinEntry, SkinModel } from "@/lib/api";
 import { errorText } from "@/lib/errors";
+import { gamesOfAccount, useInstances } from "@/lib/instances";
 import { ariaShortcut, isPrimaryMod, noModifiers } from "@/lib/platform";
 import {
 	inAccountHistory,
@@ -49,13 +52,16 @@ import {
 	setDraftCape,
 	setDraftModel,
 	setSkinsFilter,
+	setSkinsAccount,
 	setSkinsPageAccount,
 	setSkinsQuery,
 	skinDisplayName,
+	skinsAccount,
 	skinRecency,
 	stageView,
 	tryOnSkin,
 	useSkins,
+	visibleForAccount,
 	waitTimeText,
 	wearDraft,
 	wearSkin,
@@ -106,7 +112,7 @@ export function SkinsPage() {
 	const { t } = useTranslation();
 	const store = useSkins();
 	const accounts = useAccounts();
-	const account = activeAccount(accounts);
+	const account = skinsAccount(accounts, store.accountChoice);
 	const searchRef = useRef<HTMLInputElement>(null);
 
 	useEffect(() => {
@@ -152,14 +158,99 @@ export function SkinsPage() {
 	}, [accountId, needsRelogin]);
 
 	return (
-		<div className="@container/skins flex min-h-0 flex-1 gap-8 px-8 py-6">
+		<div className="@container/skins flex min-h-0 flex-1 flex-col gap-5 px-8 py-6">
 			<h1 className="sr-only">{t("skins.title")}</h1>
-			<div className="flex min-h-0 w-80 shrink-0 flex-col gap-4 @min-[1280px]/skins:w-[380px]">
-				<Podium ctx={ctx} />
-				<Controls ctx={ctx} />
+			<AccountChips accounts={accounts} selected={account} />
+			<div className="flex min-h-0 flex-1 gap-8">
+				<div className="flex min-h-0 w-80 shrink-0 flex-col gap-4 @min-[1280px]/skins:w-[380px]">
+					<Podium ctx={ctx} />
+					<InGameHint account={account} />
+					<Controls ctx={ctx} />
+				</div>
+				<Library ctx={ctx} searchRef={searchRef} />
 			</div>
-			<Library ctx={ctx} searchRef={searchRef} />
 		</div>
+	);
+}
+
+const accountChipClass =
+	"inline-flex h-10 shrink-0 items-center gap-2.5 rounded-[10px] border border-border bg-card pr-3 pl-[3px] text-sm font-medium whitespace-nowrap transition-[background-color,border-color,color] duration-(--duration-fast) ease-out hover:border-border-hover aria-checked:border-transparent aria-checked:bg-primary-soft aria-checked:text-primary-text aria-checked:focus-visible:outline-foreground";
+
+/**
+ * «Скин для»: чей скин на странице — только аккаунты Microsoft. Выбор только для «Скинов», к запуску не относится.
+ * Один аккаунт Microsoft — спокойная подпись вместо ряда; офлайн-аккаунты — одной строкой под ним.
+ */
+function AccountChips({ accounts, selected }: { accounts: AccountsStore; selected: Account | null }) {
+	const { t } = useTranslation();
+	const instances = useInstances();
+	const microsoft = accounts.accounts.filter((account) => account.kind === "microsoft");
+	const offline = microsoft.length < accounts.accounts.length;
+	if (accounts.accounts.length < 2 || !microsoft.length) return null;
+	return (
+		<div className="flex shrink-0 flex-col gap-2">
+			{microsoft.length === 1 ? (
+				<p className="flex items-center gap-2 text-[13px]/[18px] font-semibold">
+					<AccountAvatar account={microsoft[0]} size={24} surface="popover" />
+					{t("skins.account.single", { nick: microsoft[0].username })}
+				</p>
+			) : (
+				<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+					<span className="shrink-0 text-[13px]/[18px] font-semibold whitespace-nowrap">
+						{t("skins.account.label")}
+					</span>
+					<RadioGroupPrimitive.Root
+						aria-label={t("skins.account.aria")}
+						value={selected?.id ?? ""}
+						orientation="horizontal"
+						onValueChange={setSkinsAccount}
+						className="flex flex-wrap items-center gap-2"
+					>
+						{microsoft.map((account) => {
+							const playing = gamesOfAccount(account.id, instances).length > 0;
+							return (
+								<RadioGroupPrimitive.Item
+									key={account.id}
+									value={account.id}
+									className={accountChipClass}
+								>
+									<AccountAvatar account={account} size={32} surface="popover" />
+									{account.username}
+									{account.needsRelogin ? (
+										<CircleAlert className="shrink-0 text-destructive" />
+									) : (
+										playing && (
+											<span className="flex shrink-0 items-center gap-1 text-xs text-primary-text">
+												<span
+													aria-hidden
+													className="size-1.5 rounded-full bg-primary"
+												/>
+												{t("skins.account.playing")}
+											</span>
+										)
+									)}
+								</RadioGroupPrimitive.Item>
+							);
+						})}
+					</RadioGroupPrimitive.Root>
+				</div>
+			)}
+			{offline && (
+				<p className="text-[13px]/[18px] text-muted-foreground">{t("skins.account.offlineNote")}</p>
+			)}
+		</div>
+	);
+}
+
+/** Аккаунт в игре: скин меняется на сервере сразу, а в игре — после перезахода. */
+function InGameHint({ account }: { account: Account | null }) {
+	const { t } = useTranslation();
+	const instances = useInstances();
+	if (!account || !gamesOfAccount(account.id, instances).length) return null;
+	return (
+		<p className="flex shrink-0 gap-1.5 text-[13px]/[18px] text-muted-foreground">
+			<Info className="mt-px shrink-0" />
+			{t("skins.account.inGameHint", { nick: account.username })}
+		</p>
 	);
 }
 
@@ -526,7 +617,11 @@ function Library({ ctx, searchRef }: { ctx: Ctx; searchRef: RefObject<HTMLInputE
 	const lateLoading = useDelayedFlag(loading, 150);
 	const accountId = account?.id ?? null;
 
-	const items = sortedSkins(store.items, view.current?.skinId);
+	// Чужая история скрыта: скин, бывший только на другом аккаунте, здесь не показываем.
+	const items = sortedSkins(
+		store.items.filter((skin) => visibleForAccount(skin, accountId)),
+		view.current?.skinId,
+	);
 	const counts: Record<SkinFilter, number> = {
 		all: items.length,
 		uploaded: items.filter((skin) => !isHistorySkin(skin)).length,

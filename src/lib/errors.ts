@@ -30,6 +30,10 @@ function isKnownCode(code: string): code is ErrorCode {
 	return code !== "fallback" && Object.hasOwn(ru.errors, code);
 }
 
+function isCoverDetail(details: unknown): details is keyof typeof ru.errorDetails.cover {
+	return typeof details === "string" && Object.hasOwn(ru.errorDetails.cover, details);
+}
+
 /** В компоненте вызывать вместе с `useTranslation()`, чтобы текст обновлялся при смене языка. */
 export function errorText(error: AppError): string {
 	// У «нет версии» ядро уточняет причину в `details`: ванильная сборка или модпак.
@@ -42,6 +46,8 @@ export function errorText(error: AppError): string {
 		return i18n.t("errorDetails.sourceDenied");
 	if (error.code === "invalid_name" && error.details === "skin") return i18n.t("errorDetails.skinName");
 	if (error.code === "java_invalid" && error.details === "rosetta") return i18n.t("errorDetails.rosetta");
+	if (error.code === "cover_rejected" && isCoverDetail(error.details))
+		return i18n.t(`errorDetails.cover.${error.details}`);
 	if (isKnownCode(error.code)) return i18n.t(`errors.${error.code}`);
 	return error.message.trim() || i18n.t("errors.fallback");
 }

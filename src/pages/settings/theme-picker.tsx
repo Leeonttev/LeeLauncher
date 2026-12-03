@@ -52,11 +52,11 @@ export function ThemePicker({ labelledBy }: { labelledBy: string }) {
 					<RadioGroupPrimitive.Item
 						key={option}
 						value={option}
-						className="group flex w-44 cursor-pointer flex-col gap-2 text-left outline-none"
+						className="group flex w-37 cursor-pointer flex-col gap-2 text-left outline-none"
 					>
 						<div
 							className={cn(
-								"relative aspect-[16/10] overflow-clip rounded-lg border border-border",
+								"relative h-23 overflow-clip rounded-lg border border-border",
 								"transition-[border-color] duration-(--duration-fast) ease-out",
 								"group-hover:group-aria-[checked=false]:border-foreground/25",
 								"group-aria-checked:outline-2 group-aria-checked:outline-offset-2 group-aria-checked:outline-primary",

@@ -15,11 +15,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { CenteredState } from "@/components/centered-state";
 import { GameAccount } from "@/components/instances/game-account";
-import {
-	useSessionSeconds,
-	useShownAccount,
-	useShownGameAccount,
-} from "@/components/instances/instance-text";
+import { useShownAccount } from "@/components/instances/instance-text";
 import { useScrollContainer } from "@/components/layout/scroll-container";
 import { SearchField } from "@/components/search-field";
 import { Segments } from "@/components/segments";
@@ -33,12 +29,17 @@ import { contentApi, type GameAccountInfo, type Instance, type LogLine } from "@
 import { errorText, toAppError } from "@/lib/errors";
 import { formatDateTime, formatDuration, formatNumber } from "@/lib/format";
 import { loadGameLog, useGameLog } from "@/lib/game-log";
+import { setLogCopy, useInstancePageState } from "@/lib/instance-page";
 import {
+	copiesOf,
+	lastExitOf,
 	launchInstance,
 	openCrashDialog,
 	openInstanceFolder,
+	processOf,
 	statusOf,
 	useInstances,
+	useNow,
 	type InstancesStore,
 } from "@/lib/instances";
 import { cn } from "@/lib/utils";
@@ -73,14 +74,41 @@ function countIn(text: string, needle: string) {
 const MIN_AREA = 320;
 const PAGE_BOTTOM = 40;
 
+type SessionCopy = { key: string; account: GameAccountInfo | null; at: number };
+
+/** Копии сборки за сессию лаунчера: идущие и вышедшие, по времени запуска. */
+function sessionCopies(instance: Instance, store: InstancesStore): SessionCopy[] {
+	const byKey = new Map<string, SessionCopy>();
+	for (const exit of Object.values(store.lastExits[instance.id] ?? {})) {
+		byKey.set(exit.key, { key: exit.key, account: exit.account, at: exit.at - exit.durationSecs * 1000 });
+	}
+	for (const copy of copiesOf(instance.id, store)) {
+		byKey.set(copy.key, {
+			key: copy.key,
+			account: copy.account,
+			at: copy.startedAt ?? Number.MAX_SAFE_INTEGER,
+		});
+	}
+	return [...byKey.values()].sort((a, b) => a.at - b.at);
+}
+
 export function LogTab({ instance }: { instance: Instance }) {
 	const { t } = useTranslation();
-	const log = useGameLog(instance.id, true);
 	const store = useInstances();
+	const copies = sessionCopies(instance, store);
+	// Выбор копии — на время работы лаунчера; не выбрана или её уже нет — последняя запущенная.
+	const picked = useInstancePageState().logCopies[instance.id] ?? null;
+	const setPicked = (key: string) => setLogCopy(instance.id, key);
+	const selected =
+		picked !== null && copies.some((copy) => copy.key === picked)
+			? picked
+			: (copies[copies.length - 1]?.key ?? null);
+	const log = useGameLog(instance.id, selected, true);
 	const status = statusOf(instance, store);
-	const running = status === "running" || status === "launching";
+	const copy = selected !== null ? processOf(instance.id, selected, store) : null;
+	const running = copy !== null;
 	// Игру запустил прошлый экземпляр лаунчера: её вывода у нас нет.
-	const recovered = running && store.processes[instance.id]?.recovered === true && log?.source !== "live";
+	const recovered = copy?.recovered === true && log?.source !== "live";
 	const [level, setLevel] = useState<Level>("all");
 	const [query, setQuery] = useState("");
 	const [current, setCurrent] = useState(0);
@@ -131,7 +159,7 @@ export function LogTab({ instance }: { instance: Instance }) {
 				title={t("log.error.title")}
 				description={log.error ? errorText(log.error) : t("errors.fallback")}
 				action={
-					<Button variant="outline" onClick={() => void loadGameLog(instance.id)}>
+					<Button variant="outline" onClick={() => void loadGameLog(instance.id, selected)}>
 						<RotateCcw />
 						{t("common.retry")}
 					</Button>
@@ -141,7 +169,7 @@ export function LogTab({ instance }: { instance: Instance }) {
 	} else if (recovered) {
 		body = (
 			<>
-				<LogStatus instance={instance} store={store} lineCount={0} recovered />
+				<LogStatus instance={instance} store={store} copyKey={selected} lineCount={0} recovered />
 				<p className="mt-3 flex max-w-prose items-start gap-2 text-[13px]/[18px] text-muted-foreground">
 					<Info className="mt-px shrink-0" />
 					{t("log.recovered")}
@@ -173,7 +201,7 @@ export function LogTab({ instance }: { instance: Instance }) {
 	} else {
 		body = (
 			<>
-				<LogStatus instance={instance} store={store} lineCount={lines.length} />
+				<LogStatus instance={instance} store={store} copyKey={selected} lineCount={lines.length} />
 				<LogArea
 					lines={filtered}
 					needle={needle}
@@ -189,6 +217,25 @@ export function LogTab({ instance }: { instance: Instance }) {
 	const hasLog = !recovered && (lines.length > 0 || running);
 	return (
 		<div className="flex flex-1 flex-col">
+			{copies.length > 1 && selected !== null && (
+				<div className="mb-4">
+					<Segments
+						label={t("log.copies")}
+						value={selected}
+						onChange={setPicked}
+						layoutId="log-copy"
+						options={copies.map((item) => ({
+							value: item.key,
+							label: item.account?.username ?? t("instance.stopMany.unknown"),
+							content: item.account ? (
+								<GameAccount account={item.account} />
+							) : (
+								t("instance.stopMany.unknown")
+							),
+						}))}
+					/>
+				</div>
+			)}
 			{hasLog && log?.status === "ready" && (
 				<div className="flex flex-wrap items-center gap-3">
 					<Segments
@@ -287,26 +334,31 @@ function IconAction({
 	);
 }
 
+/** Статус выбранной копии; `copyKey: null` — копий в этой сессии не было. */
 function LogStatus({
 	instance,
 	store,
+	copyKey,
 	lineCount,
 	recovered = false,
 }: {
 	instance: Instance;
 	store: InstancesStore;
+	copyKey: string | null;
 	lineCount: number;
 	recovered?: boolean;
 }) {
 	const { t } = useTranslation();
-	const log = useGameLog(instance.id, false);
-	const status = statusOf(instance, store);
-	const session = useSessionSeconds(instance, store);
-	const exit = store.lastExits[instance.id];
-	const runningAccount = useShownGameAccount(instance.id, store);
+	const log = useGameLog(instance.id, copyKey, false);
+	const copy = copyKey !== null ? processOf(instance.id, copyKey, store) : null;
+	const startedAt = copy?.startedAt ?? null;
+	const now = useNow(startedAt !== null);
+	const session = startedAt !== null ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
+	const exit = copyKey !== null ? lastExitOf(instance.id, copyKey, store) : null;
+	const runningAccount = useShownAccount(copy?.account ?? null);
 	const exitAccount = useShownAccount(exit?.account ?? null);
 
-	if (status === "running" || status === "launching") {
+	if (copy) {
 		return (
 			<p className="mt-3.5 flex items-center gap-2 text-[13px]/[18px] text-primary-text">
 				{runningAccount ? (
@@ -316,8 +368,8 @@ function LogStatus({
 				)}
 				<span className="truncate tabular-nums">
 					{recovered
-						? t("log.runningNoLog", { duration: formatDuration(session ?? 0) })
-						: t("log.running", { duration: formatDuration(session ?? 0), count: lineCount })}
+						? t("log.runningNoLog", { duration: formatDuration(session) })
+						: t("log.running", { duration: formatDuration(session), count: lineCount })}
 				</span>
 			</p>
 		);
@@ -335,7 +387,7 @@ function LogStatus({
 				<Button
 					variant="ghost"
 					size="sm"
-					onClick={() => void openCrashDialog(instance.id, exit.exitCode)}
+					onClick={() => void openCrashDialog(instance.id, exit.exitCode, exit.key)}
 				>
 					{t("common.details")}
 				</Button>

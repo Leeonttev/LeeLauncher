@@ -1,12 +1,13 @@
 import { CircleArrowUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { reopenUpdate, useUpdates } from "@/lib/updates";
+import { reopenUpdate, useUpdateReminderShown, useUpdates } from "@/lib/updates";
 
 export function UpdateReminderButton() {
 	const { t } = useTranslation();
-	const { info, skipped, visible } = useUpdates();
-	if (!info || !skipped || visible) return null;
+	const { info } = useUpdates();
+	const shown = useUpdateReminderShown();
+	if (!shown || !info) return null;
 	const label = t("update.reminder", { version: info.version });
 
 	return (

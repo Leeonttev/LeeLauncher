@@ -13,6 +13,7 @@ use super::install::{self, InspectSource, Preview, UpdatePreview, Work};
 use super::launchers::{self, Category, ImportItem, ImportSource};
 use super::{PackAction, PackOrigin, PackRequest, PackTask};
 use crate::content::{self, ContentVersion, SourceKind, VersionFilter};
+use crate::covers::CoverChoice;
 use crate::download::Progress;
 use crate::downloads::{Download, Target};
 use crate::error::{AppError, ErrorCode};
@@ -63,6 +64,17 @@ fn spawn(app: AppHandle, l: Arc<Launcher>, started: install::Started, work: Work
 				log::info!("сборка {id}: контент не опознан: {:?}", err.code);
 			}
 			crate::gamedata::watch::emit(&app, crate::content::EVENT_CHANGED, &id);
+			// У новой версии модпака может быть другая иконка.
+			if let Ok(inst) = l.instances.get(&id).await
+				&& let Some(url) = inst.modpack.as_ref().and_then(|m| m.icon_url.as_deref())
+				&& inst
+					.modpack_cover
+					.as_ref()
+					.and_then(|c| c.source_url.as_deref())
+					!= Some(url)
+			{
+				crate::covers::commands::spawn_modpack_cover(app, l, id, false);
+			}
 		}
 	});
 }
@@ -193,12 +205,20 @@ pub async fn modpack_install(
 	group: Option<String>,
 	cover: Option<String>,
 	optional: Option<Vec<String>>,
+	cover_choice: Option<CoverChoice>,
 ) -> Result<PackStarted, AppError> {
 	if let Some(name) = &name {
 		crate::instances::validate_name(name)?;
 	}
 	crate::instances::normalize_group(group.as_deref())?;
-	let cover = cover.as_deref().map(InstanceCover::parse).transpose()?;
+	let cover = match &cover_choice {
+		Some(CoverChoice::Scene { cover }) => Some(cover.as_str()),
+		_ => cover.as_deref(),
+	};
+	let cover = cover.map(InstanceCover::parse).transpose()?;
+	if let Some(choice) = &cover_choice {
+		crate::covers::check_choice(&l.layout, choice)?;
+	}
 	let mut prepared = install::by_token(&l, &token).await?;
 	install::check_requirements(&l, &mut prepared.requirements, true).await?;
 	let optional =
@@ -243,6 +263,7 @@ pub async fn modpack_install(
 		token,
 		optional: optional.clone(),
 	};
+	let prepared_icon = prepared.link.icon_url.is_some();
 	let info = task_info(PackAction::Install, &prepared.link);
 	let started = install::begin(&l, &instance.id, request, info, true).await?;
 	let download = task(&l, &started.task_id)?;
@@ -252,6 +273,26 @@ pub async fn modpack_install(
 		repair: false,
 	};
 	spawn(app.clone(), l.inner().clone(), started, work);
+	// Без выбора — иконка модпака (как сцена по умолчанию у обычной сборки).
+	let want_icon = matches!(cover_choice, None | Some(CoverChoice::Modpack));
+	if let Some(choice @ CoverChoice::Custom { .. }) = cover_choice
+		&& let Err(err) = crate::covers::commands::apply(&app, &l, &instance.id, choice).await
+	{
+		log::warn!(
+			"сборка {}: своя картинка не встала: {:?} {:?}",
+			instance.id,
+			err.code,
+			err.details
+		);
+	}
+	if prepared_icon {
+		crate::covers::commands::spawn_modpack_cover(
+			app.clone(),
+			l.inner().clone(),
+			instance.id.clone(),
+			want_icon,
+		);
+	}
 	emit_instances(&app, &l).await;
 	let instance = l.instances.get(&instance.id).await?;
 	Ok(PackStarted { instance, download })
@@ -852,6 +893,19 @@ pub async fn import_run(
 				Ok(())
 			})
 			.await?;
+		if let Some(icon) = &candidate.icon {
+			crate::covers::allow_instance(&app, &l.layout, &instance.id);
+			if let Err(err) =
+				crate::covers::import_icon(&l.instances, &l.layout, &instance.id, icon).await
+			{
+				log::info!(
+					"сборка {}: значок не перенесён: {:?} {:?}",
+					instance.id,
+					err.code,
+					err.details
+				);
+			}
+		}
 		log::info!(
 			"перенос {:?} «{}» → сборка {}",
 			candidate.launcher,

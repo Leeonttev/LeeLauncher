@@ -800,6 +800,7 @@ pub async fn place(l: &Launcher, id: &str, file: &ManualFile, src: &Path) -> Res
 				version_number: Some(file.version_number.clone()),
 				author: file.author.clone(),
 				slug: None,
+				channel: None,
 			});
 			entry.dependency = file.dependency;
 			entry.update = None;

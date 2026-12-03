@@ -7,7 +7,7 @@ import {
 	type ContentVersion,
 	type Download,
 	type Instance,
-	type InstanceCover,
+	type CoverChoice,
 	type ModpackPreview,
 	type ModpackUpdateCheck,
 } from "@/lib/api";
@@ -241,7 +241,7 @@ export async function pickModpackFile(returnFocus?: HTMLElement | null) {
 
 /** Ошибку пробрасывает. `openAfter` — перейти на страницу новой сборки. */
 export async function installModpack(
-	args: { token: string; name: string; group: string | null; cover: InstanceCover; optional: string[] },
+	args: { token: string; name: string; group: string | null; coverChoice: CoverChoice; optional: string[] },
 	openAfter: boolean,
 ) {
 	const { instance, download } = await modpackApi.install(args);

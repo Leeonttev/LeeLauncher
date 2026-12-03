@@ -5,6 +5,7 @@ import { AccountCta } from "@/components/accounts/account-cta";
 import { CenteredState } from "@/components/centered-state";
 import { HomeHero, HomeHeroEmpty } from "@/components/home/home-hero";
 import { HomePopular } from "@/components/home/home-popular";
+import { HomeSessions } from "@/components/home/home-sessions";
 import { HomeStats } from "@/components/home/home-stats";
 import { HomeVersions } from "@/components/home/home-versions";
 import { InstanceCardSkeleton } from "@/components/instances/instance-card";
@@ -14,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCreateShortcut } from "@/hooks/use-create-shortcut";
 import { useDelayedFlag } from "@/hooks/use-delayed-flag";
-import { activeAccount, useAccounts } from "@/lib/accounts";
+import { soleAccount, useAccounts } from "@/lib/accounts";
 import type { Instance } from "@/lib/api";
 import { errorText } from "@/lib/errors";
 import { hasPlayed, useHomeVersions } from "@/lib/home";
@@ -64,7 +65,8 @@ export function HomePage() {
 	const { t } = useTranslation();
 	const store = useInstances();
 	const accounts = useAccounts();
-	const account = activeAccount(accounts);
+	// Аккаунтов несколько — «активного» нет, приветствие без ника.
+	const account = soleAccount(accounts);
 	const loading = store.status === "idle" || store.status === "loading";
 	const showSkeleton = useDelayedFlag(loading, 150);
 	const ctaVisible =
@@ -136,6 +138,7 @@ export function HomePage() {
 		banner = <HomeHero greeting={greeting} instance={hero} instances={sorted} onPick={pick} />;
 		content = (
 			<>
+				<HomeSessions />
 				<AccountCta />
 				<RecentAndStats recent={recent} instances={store.instances} />
 				<HomeVersions state={versions} instances={store.instances} />

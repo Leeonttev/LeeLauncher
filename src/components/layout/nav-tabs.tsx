@@ -3,9 +3,11 @@ import { useTranslation } from "react-i18next";
 import { mainNav, settingsNav, type NavItem } from "@/components/layout/nav";
 import { SlidingMarker } from "@/components/sliding-marker";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { statusOf, useInstances } from "@/lib/instances";
+import { runningCopyCount, statusOf, useInstances } from "@/lib/instances";
 import { navigate, sectionOf, useRoute } from "@/lib/router";
+import { ariaShortcut, shortcutLabel } from "@/lib/platform";
 import { cn } from "@/lib/utils";
+import { hasUnseen, useWhatsNew } from "@/lib/whats-new";
 import { TITLEBAR_BREAKPOINTS, titlebarClasses } from "@/components/layout/titlebar-layout";
 
 type Activity = { label: string } | null;
@@ -15,10 +17,12 @@ function useInstancesActivity(): Activity {
 	const store = useInstances();
 	const playing = store.instances.filter((i) => statusOf(i, store) === "running");
 	if (!playing.length) return null;
+	// Копии одной сборки — отдельные игры.
+	const count = runningCopyCount(store);
 	return {
 		label:
-			playing.length > 1
-				? t("nav.instancesPlayingMany", { count: playing.length })
+			count > 1
+				? t("nav.instancesPlayingMany", { count })
 				: t("nav.instancesPlaying", { name: playing[0].name }),
 	};
 }
@@ -129,27 +133,44 @@ export function NavTabs() {
 export function SettingsButton() {
 	const { t } = useTranslation();
 	const active = sectionOf(useRoute()) === settingsNav.path;
+	const whatsNew = useWhatsNew();
+	const unseen = hasUnseen(whatsNew);
 	const label = t(settingsNav.labelKey);
 	return (
 		<Tooltip>
 			<TooltipTrigger asChild>
 				<button
 					type="button"
-					aria-label={label}
+					aria-label={unseen ? t("nav.settingsNew", { version: whatsNew.current ?? "" }) : label}
 					aria-current={active ? "page" : undefined}
+					aria-keyshortcuts={ariaShortcut(",")}
 					onClick={() => navigate(settingsNav.path)}
 					className={cn(
-						"relative flex size-9 items-center justify-center rounded-full transition-[color,background-color,scale] duration-(--duration-fast) ease-out active:scale-[0.98]",
+						"group/settings relative flex size-9 items-center justify-center rounded-full transition-[color,background-color,scale] duration-(--duration-fast) ease-out active:scale-[0.98]",
 						active
 							? "bg-sidebar-accent text-foreground"
 							: "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
 					)}
 				>
 					<settingsNav.icon />
+					{unseen && (
+						<span
+							aria-hidden
+							className={cn(
+								"absolute top-[3px] right-[3px] flex size-3 items-center justify-center rounded-full",
+								active
+									? "bg-sidebar-accent"
+									: "bg-sidebar group-hover/settings:bg-sidebar-accent",
+							)}
+						>
+							<span className="size-2 rounded-full bg-primary" />
+						</span>
+					)}
 				</button>
 			</TooltipTrigger>
 			<TooltipContent side="bottom" sideOffset={6}>
-				{label}
+				{unseen ? t("nav.settingsNew", { version: whatsNew.current ?? "" }) : label}
+				<span className="ml-2 opacity-70">{shortcutLabel(",")}</span>
 			</TooltipContent>
 		</Tooltip>
 	);

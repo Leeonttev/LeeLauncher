@@ -2,14 +2,17 @@ import { Download, LoaderCircle, Play, RotateCcw, Square, X } from "lucide-react
 import { AnimatePresence, motion } from "motion/react";
 import { useLayoutEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useShownGameAccount } from "@/components/instances/instance-text";
+import { useShownGameAccounts } from "@/components/instances/instance-text";
 import { ProgressBar } from "@/components/instances/progress-bar";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { activeAccount, useAccounts } from "@/lib/accounts";
+import { useAccounts } from "@/lib/accounts";
 import type { Instance } from "@/lib/api";
 import {
+	canPlayAgain,
 	cancelInstall,
+	copiesOf,
+	copyStarting,
 	installInstance,
 	launchInstance,
 	openInstanceDialog,
@@ -44,16 +47,23 @@ export function PlayButton({
 	const store = useInstances();
 	const accounts = useAccounts();
 	const status = statusOf(instance, store);
-	const noAccount = accounts.status !== "idle" && accounts.status !== "loading" && !activeAccount(accounts);
-	const stateKey = status === "queued" ? "installing" : status;
+	const noAccount =
+		accounts.status !== "idle" && accounts.status !== "loading" && !accounts.accounts.length;
+	// Сборка идёт, а свободный аккаунт есть: главная кнопка — «Играть ещё», остановка — круглая рядом.
+	const again = status === "running" && canPlayAgain(instance.id, accounts, store);
+	const waiting = again && copyStarting(instance.id, store);
+	const stateKey = status === "queued" ? "installing" : again ? "again" : status;
 	const containerRef = useRef<HTMLDivElement>(null);
 	const cancelling = Boolean(store.cancelling[instance.id]);
 	const name = instance.name;
-	const gameAccount = useShownGameAccount(instance.id, store);
-	const stopLabel = gameAccount
-		? t("instances.card.aria.stopAs", { name, nick: gameAccount.username })
-		: t("instances.card.aria.stop", { name });
-
+	const copies = copiesOf(instance.id, store).length;
+	const gameAccounts = useShownGameAccounts(instance.id, store);
+	const stopLabel =
+		copies > 1
+			? t("instances.card.aria.stopMany", { name, count: copies })
+			: gameAccounts.length === 1
+				? t("instances.card.aria.stopAs", { name, nick: gameAccounts[0].username })
+				: t("instances.card.aria.stop", { name });
 	// Кнопка пересоздаётся при смене состояния: переносим фокус на новую, иначе он уйдёт на body.
 	useLayoutEffect(() => {
 		const container = containerRef.current;
@@ -71,6 +81,25 @@ export function PlayButton({
 	};
 	const stop = (e: MouseEvent<HTMLButtonElement>) =>
 		openInstanceDialog("stop", instance.id, { returnFocus: e.currentTarget });
+	const playAgain = (e: MouseEvent<HTMLButtonElement>) => {
+		if (!waiting) void launchInstance(instance.id, e.currentTarget);
+	};
+	const againLabel = t("instances.card.aria.playAgain", { name });
+
+	/** Пока другая копия запускается — кнопка с фокусом и подсказкой, но без действия. */
+	const withWaitHint = (button: ReactNode) => (
+		<Tooltip open={waiting ? undefined : false}>
+			<TooltipTrigger asChild>{button}</TooltipTrigger>
+			<TooltipContent>{t("launchPick.waitFirst")}</TooltipContent>
+		</Tooltip>
+	);
+
+	const stopIcon = (button: ReactNode) => (
+		<Tooltip>
+			<TooltipTrigger asChild>{button}</TooltipTrigger>
+			<TooltipContent>{stopLabel}</TooltipContent>
+		</Tooltip>
+	);
 
 	const withAccountHint = (button: ReactNode) =>
 		noAccount ? (
@@ -146,6 +175,37 @@ export function PlayButton({
 					</button>
 				);
 			case "running":
+				if (again)
+					return (
+						<span className="flex items-center gap-1.5">
+							{withWaitHint(
+								<button
+									type="button"
+									aria-label={againLabel}
+									aria-disabled={waiting || undefined}
+									className={cn(
+										base,
+										onCoverPlay,
+										"aria-disabled:cursor-default aria-disabled:opacity-60",
+									)}
+									onClick={playAgain}
+								>
+									<Play fill="currentColor" />
+									{t("instance.playAgain")}
+								</button>,
+							)}
+							{stopIcon(
+								<button
+									type="button"
+									aria-label={stopLabel}
+									className={cn(onCoverButton, onCoverStop, "size-9")}
+									onClick={stop}
+								>
+									<Square />
+								</button>,
+							)}
+						</span>
+					);
 				return (
 					<button
 						type="button"
@@ -227,10 +287,36 @@ export function PlayButton({
 					</button>
 				);
 			case "running":
+				if (again)
+					return (
+						<span className={cn(big, "flex items-center gap-2")}>
+							{withWaitHint(
+								<Button
+									size="xl"
+									aria-disabled={waiting || undefined}
+									className="aria-disabled:cursor-default aria-disabled:opacity-60 aria-disabled:hover:bg-primary aria-disabled:active:scale-100"
+									onClick={playAgain}
+								>
+									<Play fill="currentColor" />
+									{t("instance.playAgain")}
+								</Button>,
+							)}
+							{stopIcon(
+								<button
+									type="button"
+									aria-label={stopLabel}
+									className={cn(onCoverButton, onCoverStop, "size-11")}
+									onClick={stop}
+								>
+									<Square />
+								</button>,
+							)}
+						</span>
+					);
 				return (
 					<button
 						type="button"
-						aria-label={gameAccount ? stopLabel : undefined}
+						aria-label={gameAccounts.length || copies > 1 ? stopLabel : undefined}
 						className={cn(onCoverButton, onCoverStop, "z-10 h-11 px-6 text-[15px]")}
 						onClick={stop}
 					>
@@ -324,11 +410,43 @@ export function PlayButton({
 					</Button>
 				);
 			case "running":
+				if (again)
+					return (
+						<span className="flex items-center gap-1.5">
+							{withWaitHint(
+								<Button
+									className={cn(
+										main,
+										"aria-disabled:cursor-default aria-disabled:opacity-60 aria-disabled:active:scale-100",
+										!row && "aria-disabled:hover:bg-primary",
+									)}
+									variant={variant}
+									aria-label={row ? againLabel : undefined}
+									aria-disabled={waiting || undefined}
+									onClick={playAgain}
+								>
+									<Play fill="currentColor" />
+									{t("instance.playAgain")}
+								</Button>,
+							)}
+							{stopIcon(
+								<Button
+									variant="outline"
+									size={row ? "icon-sm" : "icon"}
+									className={cn(stopHover, !row && "size-10")}
+									aria-label={stopLabel}
+									onClick={stop}
+								>
+									<Square />
+								</Button>,
+							)}
+						</span>
+					);
 				return (
 					<Button
 						className={cn(base, stopHover)}
 						variant="outline"
-						aria-label={row || gameAccount ? stopLabel : t("instance.stop")}
+						aria-label={row || gameAccounts.length || copies > 1 ? stopLabel : t("instance.stop")}
 						onClick={stop}
 					>
 						<Square />

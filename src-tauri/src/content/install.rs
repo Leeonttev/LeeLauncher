@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::installed::{self, Entry, Index, SourceRef, UpdateInfo};
 use super::{
 	ContentFile, ContentSource, ContentVersion, DependencyKind, FileKey, ProjectHit, ProjectType,
-	SourceKind, VersionFilter,
+	SourceKind, VersionChannel, VersionFilter,
 };
 use crate::download::{Downloader, Job, Progress, Verify};
 use crate::error::{AppError, ErrorCode};
@@ -67,6 +67,9 @@ pub struct ContentTask {
 	pub project_id: Option<String>,
 	pub project_title: Option<String>,
 	pub icon_url: Option<String>,
+	/// Версия главного проекта; у обновления нескольких файлов — `null`.
+	pub version_id: Option<String>,
+	pub version_number: Option<String>,
 	/// Сколько ещё файлов кроме главного (зависимости или другие обновления).
 	pub extra_count: u32,
 }
@@ -77,6 +80,7 @@ pub struct PlannedItem {
 	pub hit: ProjectHit,
 	pub version_id: String,
 	pub version_number: String,
+	pub channel: VersionChannel,
 	pub file: ContentFile,
 	/// Папка от папки игры (`mods`, `saves/<мир>/datapacks`).
 	pub folder: String,
@@ -280,6 +284,7 @@ fn planned(
 		hit: hit.clone(),
 		version_id: version.id.clone(),
 		version_number: version.version_number.clone(),
+		channel: version.channel,
 		file,
 		folder: folder.to_owned(),
 		dependency,
@@ -587,7 +592,8 @@ async fn resolve_dependencies(
 					};
 					let dep_kind = dependency_type(hit);
 					let filter = VersionFilter::for_instance(instance, dep_kind);
-					let version = match version {
+					// Закреплённая автором версия — только если подходит сборке.
+					let version = match version.filter(|v| filter.matches(v)) {
 						Some(v) => Some(v),
 						None => {
 							let list = source.project_versions(&project, &filter).await?;
@@ -628,7 +634,7 @@ pub async fn plan_update(
 	kind: SourceKind,
 	index: &Index,
 	keys: Option<&[String]>,
-) -> Result<Vec<PlannedItem>, AppError> {
+) -> Result<UpdatePlan, AppError> {
 	let chosen: Vec<(&String, &Entry, &SourceRef, &UpdateInfo)> = index
 		.files
 		.iter()
@@ -640,9 +646,19 @@ pub async fn plan_update(
 		})
 		.collect();
 	if chosen.is_empty() {
-		return Ok(Vec::new());
+		return Ok(UpdatePlan::default());
 	}
-	let ids: Vec<String> = chosen.iter().map(|(.., u)| u.version_id.clone()).collect();
+	// Канал установленной версии, не записанный старой версией лаунчера, узнаётся тем же
+	// запросом: иначе бета, поставленная как бета, считалась бы стабильной и её обновление снималось.
+	let unknown: HashSet<&str> = chosen
+		.iter()
+		.filter(|(.., s, u)| u.via.is_none() && s.kind == kind && s.channel.is_none())
+		.map(|(.., s, _)| s.version_id.as_str())
+		.collect();
+	let mut ids: Vec<String> = chosen.iter().map(|(.., u)| u.version_id.clone()).collect();
+	ids.extend(unknown.iter().map(|id| (*id).to_owned()));
+	ids.sort();
+	ids.dedup();
 	let mut foreign: Vec<String> = chosen
 		.iter()
 		.filter(|(.., u)| u.via.is_some())
@@ -670,11 +686,34 @@ pub async fn plan_update(
 		log::warn!("slug проектов обновления: {:?}", err.code);
 		HashMap::new()
 	});
-	let mut items = Vec::new();
+	let mut plan = UpdatePlan::default();
+	for id in &unknown {
+		if let Some(v) = versions.get(*id) {
+			plan.channels.insert((*id).to_owned(), v.channel);
+		}
+	}
 	for (key, entry, src, update) in chosen {
+		let stale = || (key.clone(), update.version_id.clone());
 		let Some(version) = versions.get(&update.version_id) else {
+			log::warn!("обновление {key} снято: версии больше нет в каталоге");
+			plan.stale.push(stale());
 			continue;
 		};
+		// Обновление, найденное старой версией лаунчера, могло быть менее стабильным.
+		// Канал неизвестен и в ответе его версии нет — установленная считается стабильной.
+		let installed = src
+			.channel
+			.or_else(|| {
+				(update.via.is_none() && src.kind == kind)
+					.then(|| plan.channels.get(&src.version_id).copied())
+					.flatten()
+			})
+			.unwrap_or(VersionChannel::Release);
+		if !installed.allows(version.channel) {
+			log::warn!("обновление {key} снято: версия менее стабильна, чем установленная");
+			plan.stale.push(stale());
+			continue;
+		}
 		let (project_type, _) = installed::parse_key(key)?;
 		let hit = match (update.via, update.via_project_id.as_ref()) {
 			(Some(via), Some(id)) => hits
@@ -685,7 +724,10 @@ pub async fn plan_update(
 					h
 				})
 				.unwrap_or_else(|| update_hit(via, id, None, src, project_type)),
-			(Some(_), None) => continue,
+			(Some(_), None) => {
+				plan.stale.push(stale());
+				continue;
+			}
 			(None, _) => {
 				let slug = if has_slug(src) {
 					src.slug.as_deref()
@@ -698,11 +740,38 @@ pub async fn plan_update(
 			}
 		};
 		match planned_replacement(&hit, project_type, version, key, entry) {
-			Ok(item) => items.push(item),
+			Ok(item) => plan.items.push(item),
 			Err(err) => log::warn!("обновление {key} пропущено: {:?}", err.details),
 		}
 	}
-	Ok(items)
+	Ok(plan)
+}
+
+/// Что ставит обновление и какие записанные обновления ставить нельзя (ключ файла, id версии).
+#[derive(Default)]
+pub struct UpdatePlan {
+	pub items: Vec<PlannedItem>,
+	pub stale: Vec<(String, String)>,
+	/// Узнанные каналы установленных версий (id версии → канал), для `apply_channels`.
+	pub channels: HashMap<String, VersionChannel>,
+}
+
+/// Снимает записанные обновления, которые ставить нельзя (если запись с тех пор не сменилась).
+/// `true` — индекс изменился.
+pub fn drop_updates(index: &mut Index, stale: &[(String, String)]) -> bool {
+	let mut changed = false;
+	for (key, version_id) in stale {
+		if let Some(entry) = index.files.get_mut(key)
+			&& entry
+				.update
+				.as_ref()
+				.is_some_and(|u| &u.version_id == version_id)
+		{
+			entry.update = None;
+			changed = true;
+		}
+	}
+	changed
 }
 
 /// Настоящий slug: не пустой и не id проекта (так его записывали старые обновления).
@@ -783,6 +852,8 @@ fn planned_replacement(
 pub struct Covered {
 	pub current: ContentVersion,
 	pub latest: Option<ContentVersion>,
+	/// Канал установленной версии: обновление не менее стабильно.
+	pub channel: VersionChannel,
 }
 
 impl Covered {
@@ -795,11 +866,14 @@ impl Covered {
 			site_only: v.site_only,
 			via: Some(v.source),
 			via_project_id: Some(v.project_id.clone()),
+			channel: Some(v.channel),
 		})
 	}
 
 	fn newer(&self) -> Option<&ContentVersion> {
-		self.latest.as_ref().filter(|v| v.id != self.current.id)
+		self.latest
+			.as_ref()
+			.filter(|v| v.id != self.current.id && self.channel.allows(v.channel))
 	}
 }
 
@@ -829,6 +903,7 @@ pub async fn fallback_latest(
 		};
 		groups.entry(kind).or_default().push(FileKey {
 			project_id: Some(v.project_id.clone()),
+			channel: Some(k.channel.unwrap_or(v.channel)),
 			..k.clone()
 		});
 	}
@@ -845,7 +920,15 @@ pub async fn fallback_latest(
 				.get(&k.sha1)
 				.filter(|v| v.project_id == current.project_id && v.source == current.source)
 				.cloned();
-			Some((key.clone(), Covered { current, latest }))
+			let channel = k.channel.unwrap_or(current.channel);
+			Some((
+				key.clone(),
+				Covered {
+					current,
+					latest,
+					channel,
+				},
+			))
 		})
 		.collect())
 }
@@ -1088,6 +1171,7 @@ pub fn apply(
 					version_number: Some(item.version_number.clone()),
 					author: Some(item.hit.author.clone()).filter(|a| !a.is_empty()),
 					slug: Some(item.hit.slug.clone()).filter(|s| !s.is_empty()),
+					channel: Some(item.channel),
 				}),
 				checked_at: None,
 				update: None,
@@ -1134,6 +1218,7 @@ pub fn apply_identified(
 					version_number: Some(version.version_number.clone()),
 					author: None,
 					slug: None,
+					channel: Some(version.channel),
 				});
 				entry.checked_at = None;
 				changed = true;
@@ -1164,7 +1249,29 @@ pub fn apply_identified(
 	changed
 }
 
+/// Записывает узнанные каналы установленных версий каталога `kind` (id версии → канал).
+/// `true` — индекс изменился.
+pub fn apply_channels(
+	index: &mut Index,
+	kind: SourceKind,
+	channels: &HashMap<String, VersionChannel>,
+) -> bool {
+	let mut changed = false;
+	for entry in index.files.values_mut() {
+		if let Some(source) = entry.source.as_mut()
+			&& source.kind == kind
+			&& source.channel.is_none()
+			&& let Some(channel) = channels.get(&source.version_id)
+		{
+			source.channel = Some(*channel);
+			changed = true;
+		}
+	}
+	changed
+}
+
 /// Записывает найденные обновления: sha1 → последняя версия (та же — обновления нет).
+/// Менее стабильная версия, чем установленная, обновлением не считается.
 pub fn apply_updates(
 	index: &mut Index,
 	latest: &HashMap<String, ContentVersion>,
@@ -1177,12 +1284,14 @@ pub fn apply_updates(
 		let Some(source) = &entry.source else {
 			continue;
 		};
+		let installed = source.channel.unwrap_or(VersionChannel::Release);
 		entry.update = latest
 			.get(&entry.sha1)
 			.filter(|v| {
 				v.id != source.version_id
 					&& v.project_id == source.project_id
 					&& v.source == source.kind
+					&& installed.allows(v.channel)
 			})
 			.map(|v| UpdateInfo {
 				version_id: v.id.clone(),
@@ -1190,6 +1299,7 @@ pub fn apply_updates(
 				site_only: v.site_only,
 				via: None,
 				via_project_id: None,
+				channel: Some(v.channel),
 			});
 	}
 }
@@ -1364,6 +1474,7 @@ mod tests {
 				version_number: None,
 				author: None,
 				slug: None,
+				channel: None,
 			}),
 			..Entry::default()
 		}
@@ -1813,14 +1924,17 @@ mod tests {
 			site_only: false,
 			via: None,
 			via_project_id: None,
+			channel: None,
 		});
 		index.files.insert("mods/a-1.jar".into(), e);
 		index
 			.files
 			.insert("mods/b.jar".into(), installed_entry("b", "1"));
-		let items = plan_update(&fake, SourceKind::Modrinth, &index, None)
+		let plan = plan_update(&fake, SourceKind::Modrinth, &index, None)
 			.await
 			.unwrap();
+		let items = plan.items;
+		assert!(plan.stale.is_empty());
 		assert_eq!(items.len(), 1);
 		assert_eq!(items[0].replaces.as_deref(), Some("mods/a-1.jar"));
 		assert_eq!(items[0].key(), "mods/a-2.jar");
@@ -1832,7 +1946,138 @@ mod tests {
 		)
 		.await
 		.unwrap();
-		assert!(none.is_empty());
+		assert!(none.items.is_empty() && none.stale.is_empty());
+	}
+
+	#[tokio::test]
+	async fn stale_beta_update_is_dropped() {
+		// Бета, записанная старой проверкой у стабильного файла, не ставится и снимается.
+		let mut fake = Fake::default();
+		let mut beta = version("a", "2b", &[]);
+		beta.channel = VersionChannel::Beta;
+		fake.add(beta);
+		let update = |id: &str| UpdateInfo {
+			version_id: id.into(),
+			version_number: id.into(),
+			site_only: false,
+			via: None,
+			via_project_id: None,
+			channel: None,
+		};
+		let mut index = Index::default();
+		let mut stable = installed_entry("a", "1");
+		stable.update = Some(update("2b"));
+		index.files.insert("mods/a-1.jar".into(), stable);
+		let mut gone = installed_entry("c", "1");
+		gone.sha1 = "c".into();
+		gone.update = Some(update("missing"));
+		index.files.insert("mods/c-1.jar".into(), gone);
+		let plan = plan_update(&fake, SourceKind::Modrinth, &index, None)
+			.await
+			.unwrap();
+		assert!(plan.items.is_empty());
+		let mut stale = plan.stale.clone();
+		stale.sort();
+		assert_eq!(
+			stale,
+			vec![
+				("mods/a-1.jar".to_owned(), "2b".to_owned()),
+				("mods/c-1.jar".to_owned(), "missing".to_owned()),
+			]
+		);
+		// Запись, сменившаяся после плана, не трогается.
+		index.files.get_mut("mods/c-1.jar").unwrap().update = Some(update("newer"));
+		assert!(drop_updates(&mut index, &stale));
+		assert!(index.files["mods/a-1.jar"].update.is_none());
+		assert_eq!(
+			index.files["mods/c-1.jar"]
+				.update
+				.as_ref()
+				.unwrap()
+				.version_id,
+			"newer"
+		);
+		assert!(!drop_updates(&mut index, &stale));
+
+		// У бета-файла бета ставится.
+		let mut index = Index::default();
+		let mut beta_file = installed_entry("a", "1b");
+		beta_file.source.as_mut().unwrap().channel = Some(VersionChannel::Beta);
+		beta_file.update = Some(update("2b"));
+		index.files.insert("mods/a-1b.jar".into(), beta_file);
+		let plan = plan_update(&fake, SourceKind::Modrinth, &index, None)
+			.await
+			.unwrap();
+		assert_eq!(plan.items.len(), 1);
+		assert!(plan.stale.is_empty());
+	}
+
+	#[tokio::test]
+	async fn unknown_channel_is_learned_before_update() {
+		// Канал не записан (старая версия лаунчера), а стоит бета: обновление-бета ставится,
+		// канал узнаётся тем же запросом версий.
+		let mut fake = Fake::default();
+		let mut installed = version("a", "1b", &[]);
+		installed.channel = VersionChannel::Beta;
+		fake.add(installed);
+		let mut next = version("a", "2b", &[]);
+		next.channel = VersionChannel::Beta;
+		fake.add(next);
+		let mut index = Index::default();
+		let mut entry = installed_entry("a", "1b");
+		entry.update = Some(UpdateInfo {
+			version_id: "2b".into(),
+			version_number: "2b".into(),
+			site_only: false,
+			via: None,
+			via_project_id: None,
+			channel: Some(VersionChannel::Beta),
+		});
+		index.files.insert("mods/a-1b.jar".into(), entry);
+		let plan = plan_update(&fake, SourceKind::Modrinth, &index, None)
+			.await
+			.unwrap();
+		assert!(plan.stale.is_empty());
+		assert_eq!(plan.items.len(), 1);
+		assert_eq!(plan.items[0].version_id, "2b");
+		assert_eq!(
+			plan.channels,
+			HashMap::from([("1b".to_owned(), VersionChannel::Beta)])
+		);
+		assert!(apply_channels(
+			&mut index,
+			SourceKind::Modrinth,
+			&plan.channels
+		));
+		assert_eq!(
+			index.files["mods/a-1b.jar"]
+				.source
+				.as_ref()
+				.unwrap()
+				.channel,
+			Some(VersionChannel::Beta)
+		);
+
+		// Установленной версии в ответе нет — считается стабильной, бета снимается.
+		let mut index = Index::default();
+		let mut entry = installed_entry("a", "gone");
+		entry.update = Some(UpdateInfo {
+			version_id: "2b".into(),
+			version_number: "2b".into(),
+			site_only: false,
+			via: None,
+			via_project_id: None,
+			channel: Some(VersionChannel::Beta),
+		});
+		index.files.insert("mods/a-gone.jar".into(), entry);
+		let plan = plan_update(&fake, SourceKind::Modrinth, &index, None)
+			.await
+			.unwrap();
+		assert!(plan.items.is_empty() && plan.channels.is_empty());
+		assert_eq!(
+			plan.stale,
+			vec![("mods/a-gone.jar".to_owned(), "2b".to_owned())]
+		);
 	}
 
 	/// Второй каталог для подстраховки (как CurseForge): узнаёт файл по отпечатку и sha1,
@@ -1921,7 +2166,10 @@ mod tests {
 					.iter()
 					.filter_map(|k| {
 						let list = self.projects.get(k.project_id.as_deref()?)?;
-						let v = list.iter().find(|v| filter.matches(v))?;
+						let allowed = k.channel.unwrap_or(VersionChannel::Release).allowed();
+						let v = list
+							.iter()
+							.find(|v| filter.matches(v) && allowed.contains(&v.channel))?;
 						Some((k.sha1.clone(), v.clone()))
 					})
 					.collect())
@@ -1960,6 +2208,7 @@ mod tests {
 			site_only: false,
 			via: None,
 			via_project_id: None,
+			channel: None,
 		});
 		index.files.insert("mods/a-1.jar".into(), e);
 		let files = vec![(
@@ -1968,6 +2217,7 @@ mod tests {
 				sha1,
 				fingerprint: Some(7),
 				project_id: None,
+				channel: None,
 			},
 		)];
 		(alt, index, files)
@@ -2002,10 +2252,11 @@ mod tests {
 		let none = plan_update(&modrinth, SourceKind::Modrinth, &index, None)
 			.await
 			.unwrap();
-		assert!(none.is_empty());
+		assert!(none.items.is_empty());
 		let items = plan_update(&alt, SourceKind::Curseforge, &index, None)
 			.await
-			.unwrap();
+			.unwrap()
+			.items;
 		assert_eq!(items.len(), 1);
 		assert_eq!(items[0].hit.source, SourceKind::Curseforge);
 		assert_eq!(items[0].hit.id, "100");
@@ -2084,5 +2335,107 @@ mod tests {
 				.unwrap()
 				.is_empty()
 		);
+	}
+
+	#[tokio::test]
+	async fn beta_is_not_offered_over_release() {
+		use DependencyKind::*;
+		// Новые первыми, но первая — бета: ставится самая новая стабильная.
+		let mut fake = Fake::default();
+		let mut b3 = version("sodium", "b3", &[]);
+		b3.channel = VersionChannel::Beta;
+		b3.published_at = 3;
+		let mut r2 = version("sodium", "r2", &[]);
+		r2.published_at = 2;
+		let mut r1 = version("sodium", "r1", &[]);
+		r1.published_at = 1;
+		fake.add(b3.clone());
+		fake.add(r1);
+		fake.add(r2);
+		let dir = tempfile::tempdir().unwrap();
+		let fabric = instance(LoaderKind::Fabric, "1.20.1");
+		let index = Index::default();
+		let plan = resolve(
+			&fake,
+			&fabric,
+			dir.path(),
+			&index,
+			&HashMap::new(),
+			&request("sodium"),
+		)
+		.await
+		.unwrap();
+		assert_eq!(plan.version.id, "r2");
+		assert_eq!(plan.target.channel, VersionChannel::Release);
+
+		// Закреплённая зависимость не для этой сборки — берётся подходящая.
+		let mut root = version("root", "x1", &[]);
+		root.dependencies = vec![Dependency {
+			project_id: Some("sodium".into()),
+			version_id: Some("old".into()),
+			kind: Required,
+		}];
+		fake.add(root);
+		let mut old = version("sodium", "old", &[]);
+		old.game_versions = vec!["1.19.2".into()];
+		fake.add(old);
+		let plan = resolve(
+			&fake,
+			&fabric,
+			dir.path(),
+			&index,
+			&HashMap::new(),
+			&request("root"),
+		)
+		.await
+		.unwrap();
+		assert_eq!(plan.required.len(), 1);
+		assert_eq!(plan.required[0].version_id, "r2");
+
+		// Установленная стабильная: бета обновлением не считается; установленная бета — да.
+		let mut index = Index::default();
+		let mut stable = installed_entry("sodium", "r1");
+		stable.sha1 = "s".into();
+		stable.source.as_mut().unwrap().channel = Some(VersionChannel::Release);
+		index.files.insert("mods/stable.jar".into(), stable);
+		let mut beta = installed_entry("sodium", "b1");
+		beta.sha1 = "b".into();
+		index.files.insert("mods/beta.jar".into(), beta);
+		let mut unknown = installed_entry("sodium", "r0");
+		unknown.sha1 = "u".into();
+		index.files.insert("mods/unknown.jar".into(), unknown);
+		// Канал старых записей узнан при проверке.
+		let channels = HashMap::from([("b1".to_owned(), VersionChannel::Beta)]);
+		assert!(apply_channels(&mut index, SourceKind::Modrinth, &channels));
+		assert!(!apply_channels(&mut index, SourceKind::Modrinth, &channels));
+		let latest = HashMap::from([
+			("s".to_owned(), b3.clone()),
+			("b".to_owned(), b3.clone()),
+			("u".to_owned(), b3),
+		]);
+		let checked: HashSet<String> = index.files.keys().cloned().collect();
+		apply_updates(&mut index, &latest, &checked);
+		assert!(index.files["mods/stable.jar"].update.is_none());
+		assert!(index.files["mods/unknown.jar"].update.is_none());
+		let update = index.files["mods/beta.jar"].update.as_ref().unwrap();
+		assert_eq!(update.version_id, "b3");
+		assert_eq!(update.channel, Some(VersionChannel::Beta));
+	}
+
+	#[tokio::test]
+	async fn fallback_keeps_stability() {
+		let (mut alt, _, mut files) = fallback_setup();
+		let mut beta = cf_version("100", "cf4", "1.20.1");
+		beta.channel = VersionChannel::Beta;
+		alt.projects.get_mut("100").unwrap().insert(0, beta);
+		let inst = instance(LoaderKind::Fabric, "1.20.1");
+		// Канал неизвестен, во втором каталоге стоит стабильная — обновление стабильное.
+		let covered = fallback_latest(&alt, &inst, &files).await.unwrap();
+		assert_eq!(covered["mods/a-1.jar"].update().unwrap().version_id, "cf2");
+		files[0].1.channel = Some(VersionChannel::Beta);
+		let covered = fallback_latest(&alt, &inst, &files).await.unwrap();
+		let update = covered["mods/a-1.jar"].update().unwrap();
+		assert_eq!(update.version_id, "cf4");
+		assert_eq!(update.channel, Some(VersionChannel::Beta));
 	}
 }

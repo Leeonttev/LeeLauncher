@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use super::{InstallState, Installed, Instance};
+use super::{InstallState, Installed, Instance, Loader};
 use crate::download::{Job, Progress, Snapshot, Verify};
 use crate::downloads::{Downloads, Target};
 use crate::error::{AppError, ErrorCode};
@@ -611,11 +611,49 @@ pub async fn install_files(
 	))
 }
 
+/// Новая версия игры и загрузчика. Пишется в сборку только после успешной установки.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionChange {
+	pub game_version: String,
+	pub loader: Loader,
+}
+
+impl VersionChange {
+	pub fn is_same(&self, instance: &Instance) -> bool {
+		self.game_version == instance.game_version && self.loader == instance.loader
+	}
+
+	fn apply_to(&self, instance: &mut Instance) {
+		instance.game_version = self.game_version.clone();
+		instance.loader = self.loader.clone();
+		instance.installed = None;
+	}
+}
+
 /// Занимает сборку и ставит задачу в список загрузок.
 pub async fn begin(l: &Launcher, id: &str, mode: InstallMode) -> Result<Started, AppError> {
+	begin_with(l, id, mode, None).await
+}
+
+/// Смена версии: ставится новая версия, прежняя остаётся рабочей до успеха.
+pub async fn begin_change(
+	l: &Launcher,
+	id: &str,
+	change: VersionChange,
+) -> Result<Started, AppError> {
+	begin_with(l, id, InstallMode::Install, Some(change)).await
+}
+
+async fn begin_with(
+	l: &Launcher,
+	id: &str,
+	mode: InstallMode,
+	change: Option<VersionChange>,
+) -> Result<Started, AppError> {
 	let previous = l.instances.get(id).await?.install_state;
 	let _content = l.content_locks.lock(id).await;
-	if l.downloads.has_active_content(id) {
+	if l.downloads.has_active_content(id) || l.downloads.has_active_pack(id) {
 		return Err(AppError::coded(
 			crate::error::ErrorCode::InstanceBusy,
 			id.to_owned(),
@@ -626,6 +664,7 @@ pub async fn begin(l: &Launcher, id: &str, mode: InstallMode) -> Result<Started,
 		Target::Instance {
 			id: id.to_owned(),
 			mode,
+			change: change.clone(),
 		},
 		cancel.clone(),
 	);
@@ -633,6 +672,7 @@ pub async fn begin(l: &Launcher, id: &str, mode: InstallMode) -> Result<Started,
 		id: id.to_owned(),
 		previous,
 		mode,
+		change,
 		cancel,
 		task_id,
 	})
@@ -642,6 +682,7 @@ pub struct Started {
 	pub id: String,
 	previous: InstallState,
 	mode: InstallMode,
+	change: Option<VersionChange>,
 	cancel: CancellationToken,
 	pub task_id: String,
 }
@@ -652,6 +693,7 @@ pub async fn run(l: Arc<Launcher>, started: Started, events: Arc<dyn InstallEven
 		id,
 		previous,
 		mode,
+		change,
 		cancel,
 		task_id,
 	} = started;
@@ -672,12 +714,20 @@ pub async fn run(l: Arc<Launcher>, started: Started, events: Arc<dyn InstallEven
 				}
 			}
 		};
-		let instance = l.instances.get(&id).await?;
+		let mut instance = l.instances.get(&id).await?;
+		if let Some(change) = &change {
+			change.apply_to(&mut instance);
+		}
 		log::info!(
-			"установка {id}: Minecraft {} {} {:?}, режим {mode:?}",
+			"установка {id}: Minecraft {} {} {:?}, режим {mode:?}{}",
 			instance.game_version,
 			instance.loader.kind.as_str(),
-			instance.loader.version
+			instance.loader.version,
+			if change.is_some() {
+				", смена версии"
+			} else {
+				""
+			}
 		);
 		install_files(&l, &instance, mode, &reporter, &cancel).await
 	}
@@ -688,6 +738,9 @@ pub async fn run(l: Arc<Launcher>, started: Started, events: Arc<dyn InstallEven
 			let saved = l
 				.instances
 				.modify(&id, |inst| {
+					if let Some(change) = &change {
+						change.apply_to(inst);
+					}
 					inst.install_state = InstallState::Installed;
 					inst.installed = Some(installed);
 					if inst.loader.version.is_none() {
@@ -698,11 +751,22 @@ pub async fn run(l: Arc<Launcher>, started: Started, events: Arc<dyn InstallEven
 				.await;
 			match saved {
 				Ok(_) => (None, (InstallResult::Installed, None)),
+				// Смена версии не записалась: в файле прежняя версия, её файлы на месте.
+				Err(err) if change.is_some() => (None, (InstallResult::Failed, Some(err))),
 				Err(err) => (
 					Some(InstallState::Failed),
 					(InstallResult::Failed, Some(err)),
 				),
 			}
+		}
+		// Смена версии не удалась или отменена: сборка остаётся на прежней версии как была.
+		Err(err) if change.is_some() => {
+			let result = if err.code == ErrorCode::Cancelled {
+				(InstallResult::Cancelled, None)
+			} else {
+				(InstallResult::Failed, Some(err))
+			};
+			(None, result)
 		}
 		Err(err) if err.code == ErrorCode::Cancelled => {
 			let back = if previous == InstallState::Installing {
@@ -903,5 +967,128 @@ mod tests {
 		assert!(!out.join("skip").exists());
 		// Повторная распаковка поверх — без ошибок.
 		extract_natives(&jar, &out, &[]).unwrap();
+	}
+
+	struct NoEvents;
+
+	impl InstallEvents for NoEvents {
+		fn progress(&self, _: InstallProgress) {}
+		fn changed(&self, _: Vec<Instance>) {}
+		fn finished(&self, _: InstallFinished) {}
+	}
+
+	/// Установленная Vanilla 1.20.1 и манифест в кэше с версией, которая сразу не пройдёт проверку.
+	async fn installed_instance(l: &Launcher, root: &Path) -> String {
+		let manifest = json!({
+			"latest": { "release": "1.20.1", "snapshot": "1.20.1" },
+			"versions": [
+				{ "id": "bad id", "type": "release", "url": "u", "time": "t", "releaseTime": "r", "sha1": "s" },
+				{ "id": "1.20.1", "type": "release", "url": "u", "time": "t", "releaseTime": "r", "sha1": "s" }
+			]
+		});
+		fs_util::write_atomic(
+			&root.join("meta/cache/version_manifest_v2.json"),
+			manifest.to_string().as_bytes(),
+		)
+		.unwrap();
+		let loader = Loader {
+			kind: crate::meta::LoaderKind::Vanilla,
+			version: None,
+		};
+		let instance = l
+			.instances
+			.create("a", "1.20.1", loader, None, None)
+			.await
+			.unwrap();
+		l.instances
+			.modify(&instance.id, |inst| {
+				inst.install_state = InstallState::Installed;
+				inst.installed = Some(Installed {
+					version_id: "1.20.1".into(),
+					java_major: 17,
+				});
+				Ok(())
+			})
+			.await
+			.unwrap();
+		instance.id
+	}
+
+	fn fabric_change(game_version: &str) -> VersionChange {
+		VersionChange {
+			game_version: game_version.into(),
+			loader: Loader {
+				kind: crate::meta::LoaderKind::Fabric,
+				version: Some("0.16.14".into()),
+			},
+		}
+	}
+
+	fn assert_unchanged(instance: &Instance) {
+		assert_eq!(instance.game_version, "1.20.1");
+		assert_eq!(instance.loader.kind, crate::meta::LoaderKind::Vanilla);
+		assert_eq!(instance.install_state, InstallState::Installed);
+		assert_eq!(
+			instance.installed.as_ref().map(|i| i.version_id.as_str()),
+			Some("1.20.1")
+		);
+	}
+
+	#[tokio::test]
+	async fn failed_version_change_keeps_old_version() {
+		let dir = tempfile::tempdir().unwrap();
+		let l = Launcher::new(Layout::new(dir.path().to_path_buf())).unwrap();
+		let id = installed_instance(&l, dir.path()).await;
+
+		let change = fabric_change("bad id");
+		let started = begin_change(&l, &id, change.clone()).await.unwrap();
+		let task_id = started.task_id.clone();
+		// Пока идёт смена, запуск и вторая установка заняты.
+		assert_eq!(
+			l.instances.begin_run(&id, "acc").unwrap_err().code,
+			ErrorCode::InstanceBusy
+		);
+		run(l.clone(), started, Arc::new(NoEvents)).await;
+
+		assert_unchanged(&l.instances.get(&id).await.unwrap());
+		let task = l.downloads.get(&task_id).unwrap();
+		assert_eq!(
+			serde_json::to_value(&task).unwrap()["state"],
+			json!("failed")
+		);
+		// Повтор ставит ту же новую версию.
+		assert_eq!(
+			l.downloads.retry_target(&task_id),
+			Some(Target::Instance {
+				id: id.clone(),
+				mode: InstallMode::Install,
+				change: Some(change),
+			})
+		);
+		l.instances.begin_run(&id, "acc").unwrap();
+		l.instances.end_run(&id, "acc");
+	}
+
+	#[tokio::test]
+	async fn cancelled_version_change_keeps_old_version() {
+		let dir = tempfile::tempdir().unwrap();
+		let l = Launcher::new(Layout::new(dir.path().to_path_buf())).unwrap();
+		let id = installed_instance(&l, dir.path()).await;
+
+		// Другая установка держит очередь: смена ждёт и отменяется там.
+		let queue = l.install_lock.lock().await;
+		let started = begin_change(&l, &id, fabric_change("1.20.1"))
+			.await
+			.unwrap();
+		let task_id = started.task_id.clone();
+		let task = tokio::spawn(run(l.clone(), started, Arc::new(NoEvents)));
+		assert!(l.instances.cancel_task(&id));
+		task.await.unwrap();
+		drop(queue);
+
+		assert_unchanged(&l.instances.get(&id).await.unwrap());
+		assert!(l.downloads.get(&task_id).is_none());
+		l.instances.begin_run(&id, "acc").unwrap();
+		l.instances.end_run(&id, "acc");
 	}
 }

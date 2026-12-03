@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-use super::{ProjectType, SourceKind};
+use super::{ProjectType, SourceKind, VersionChannel};
 use crate::error::{AppError, ErrorCode};
 use crate::fs_util;
 
@@ -36,6 +36,10 @@ pub struct SourceRef {
 	/// Slug проекта в его каталоге: по нему узнаётся тот же проект в другом каталоге.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub slug: Option<String>,
+	/// Канал установленной версии: от него зависит, какие обновления предлагать.
+	/// `None` — записано старой версией лаунчера, узнаётся при проверке обновлений.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub channel: Option<VersionChannel>,
 }
 
 /// Найденное обновление (по последней проверке).
@@ -53,6 +57,9 @@ pub struct UpdateInfo {
 	/// Проект в каталоге `via`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub via_project_id: Option<String>,
+	/// Канал новой версии.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub channel: Option<VersionChannel>,
 }
 
 impl UpdateInfo {
@@ -115,6 +122,8 @@ pub struct ItemUpdate {
 	pub site_only: bool,
 	/// Обновление из другого каталога (`project.source` не ответил); `null` — из своего.
 	pub via: Option<SourceKind>,
+	/// Канал новой версии; `null` — неизвестен (найдено старой версией лаунчера).
+	pub channel: Option<VersionChannel>,
 }
 
 /// Файл контента для интерфейса. Файл в командах задаётся тройкой `{ file, type, world? }`.
@@ -169,6 +178,7 @@ impl ContentItem {
 				number: u.version_number.clone(),
 				site_only: u.site_only,
 				via: u.via,
+				channel: u.channel,
 			}),
 			from_modpack: false,
 			sha1: entry.sha1.clone(),
@@ -874,6 +884,7 @@ mod tests {
 			version_number: None,
 			author: None,
 			slug: None,
+			channel: None,
 		});
 		let (list, changed) = sync(game, &mut index);
 		assert!(!changed);

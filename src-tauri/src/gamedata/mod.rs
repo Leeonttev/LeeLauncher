@@ -25,6 +25,9 @@ const MAX_GZ_BYTES: u64 = 64 * 1024 * 1024;
 const THUMB_WIDTH: u32 = 480;
 /// Сколько миниатюр готовится одновременно.
 const THUMB_THREADS: usize = 4;
+/// Пределы распаковки скриншота: 8K RGBA (≈ 133 МБ) ещё помещается.
+const THUMB_MAX_SIDE: u32 = 16_000;
+const THUMB_MAX_ALLOC: u64 = 160 * 1024 * 1024;
 pub const SCREENSHOTS_LIMIT_DEFAULT: usize = 60;
 pub const SCREENSHOTS_LIMIT_MAX: usize = 200;
 
@@ -240,12 +243,26 @@ fn thumb_file(thumbs: &Path, path: &Path, size: u64, modified: u64) -> PathBuf {
 	thumbs.join(format!("{}.jpg", crate::download::hex_sha1(key.as_bytes())))
 }
 
+/// Скриншоты бывают из модпаков и чужих миров: картинку с огромными размерами
+/// в заголовке не распаковываем, иначе четыре потока съедят гигабайты.
+fn open_limited(path: &Path) -> Result<image::DynamicImage, String> {
+	let mut reader = image::ImageReader::open(path)
+		.and_then(|r| r.with_guessed_format())
+		.map_err(|e| e.to_string())?;
+	let mut limits = image::Limits::default();
+	limits.max_image_width = Some(THUMB_MAX_SIDE);
+	limits.max_image_height = Some(THUMB_MAX_SIDE);
+	limits.max_alloc = Some(THUMB_MAX_ALLOC);
+	reader.limits(limits);
+	reader.decode().map_err(|e| e.to_string())
+}
+
 /// Делает миниатюру (если её ещё нет) и возвращает размер картинки.
 fn make_thumb(path: &Path, thumb: &Path) -> Result<(u32, u32), String> {
 	if thumb.is_file() {
 		return image::image_dimensions(path).map_err(|e| e.to_string());
 	}
-	let img = image::open(path).map_err(|e| e.to_string())?;
+	let img = open_limited(path)?;
 	let (width, height) = (img.width(), img.height());
 	let small = if width > THUMB_WIDTH {
 		img.resize(THUMB_WIDTH, u32::MAX, image::imageops::FilterType::Triangle)
@@ -619,6 +636,36 @@ mod tests {
 		assert!(screenshot_path(&game, "a.png").is_ok());
 		assert!(screenshot_path(&game, "../x.png").is_err());
 		assert!(screenshot_path(&game, "readme.txt").is_err());
+	}
+
+	/// PNG 1×1, у которого в заголовке записаны другие размеры (данные не распакуются в них).
+	fn png_claiming(path: &Path, width: u32, height: u32) {
+		png(path, 1, 1);
+		let mut bytes = std::fs::read(path).unwrap();
+		// Сигнатура 8 байт, длина и тип IHDR — ещё 8, затем ширина и высота.
+		bytes[16..20].copy_from_slice(&width.to_be_bytes());
+		bytes[20..24].copy_from_slice(&height.to_be_bytes());
+		let mut crc = flate2::Crc::new();
+		crc.update(&bytes[12..29]);
+		bytes[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+		std::fs::write(path, bytes).unwrap();
+	}
+
+	#[test]
+	fn huge_screenshots_get_no_thumb() {
+		let dir = tempfile::tempdir().unwrap();
+		let shots = dir.path().join("game/screenshots");
+		png(&shots.join("wide.png"), THUMB_MAX_SIDE + 1, 1);
+		png_claiming(&shots.join("bomb.png"), 15_000, 15_000);
+		png(&shots.join("ok.png"), 640, 360);
+		let page = screenshots(&dir.path().join("game"), &dir.path().join("thumbs"), 0, 60);
+		assert_eq!(page.total, 3);
+		for name in ["wide.png", "bomb.png"] {
+			let item = page.items.iter().find(|s| s.file == name).unwrap();
+			assert!(item.thumb_path.is_none(), "{name}");
+		}
+		let ok = page.items.iter().find(|s| s.file == "ok.png").unwrap();
+		assert!(ok.thumb_path.is_some());
 	}
 
 	#[test]

@@ -148,6 +148,55 @@ export const INSTANCE_COVERS = [
 ] as const;
 export type InstanceCover = (typeof INSTANCE_COVERS)[number];
 
+export type CoverMode = "scene" | "custom" | "modpack";
+export type CoverView = "image" | "icon";
+/** Доли 0–1. */
+export type CoverFocus = { x: number; y: number };
+
+export type CustomCover = {
+	key: string;
+	view: CoverView;
+	canImage: boolean;
+	canIcon: boolean;
+	width: number;
+	height: number;
+	focus: CoverFocus;
+	/** 1–3. */
+	zoom: number;
+	fileName: string;
+	origin: "file" | "import" | "modpack";
+	sourceUrl?: string;
+	/** Абсолютные пути для `assetUrl`: image — большой JPEG, icon — PNG значка. */
+	path: string;
+	smallPath: string;
+	blurPath: string | null;
+	/** Файлов нет: пути пустые, `coverMode` уже отдан как `scene`. */
+	missing: boolean;
+};
+
+/** Прочитанная картинка, ещё не принадлежащая сборке. */
+export type CoverDraft = {
+	token: string;
+	imagePath: string | null;
+	smallPath: string | null;
+	iconPath: string | null;
+	blurPath: string | null;
+	width: number;
+	height: number;
+	fileName: string;
+	square: boolean;
+	canImage: boolean;
+	canIcon: boolean;
+	lowRes: boolean;
+	animated: boolean;
+};
+
+export type CoverChoice =
+	| { mode: "scene"; cover: InstanceCover }
+	/** Без `token` — правка кадра текущей картинки. */
+	| { mode: "custom"; token?: string; view: CoverView; focus?: CoverFocus; zoom?: number }
+	| { mode: "modpack" };
+
 export type Memory = { minMb: number; maxMb: number };
 export type Resolution = { width: number; height: number };
 export type GameWindow = Resolution | "fullscreen";
@@ -162,6 +211,10 @@ export type Instance = {
 	loader: { kind: LoaderKind; version: string | null };
 	/** Обложка; ядро всегда отдаёт её заполненной (у старых сборок — по id). */
 	cover: InstanceCover;
+	/** Старое ядро поля не присылает — как `scene`. */
+	coverMode?: CoverMode;
+	customCover?: CustomCover | null;
+	modpackCover?: CustomCover | null;
 	/** Группа (один уровень), 1–32 символа; `null` — без группы. */
 	group: string | null;
 	/** ISO 8601. */
@@ -199,6 +252,9 @@ export type InstancePatch = {
 	javaPath?: string | null;
 	jvmArgs?: string | null;
 	resolution?: GameWindow | null;
+	coverChoice?: CoverChoice;
+	/** Только `null` — «Убрать картинку». */
+	customCover?: null;
 };
 
 export type InstallMode = "install" | "reinstall" | "repair";
@@ -265,6 +321,8 @@ export type Settings = {
 	java4shellMitigation: boolean;
 	/** Перед запуском уязвимой версии снимать автопринятие серверных ресурспаков. */
 	protectServerPacks?: boolean;
+	/** Заголовок и значок окна игры по сборке и аккаунту. */
+	gameWindowBranding?: boolean;
 };
 
 export type SettingsPatch = {
@@ -276,6 +334,7 @@ export type SettingsPatch = {
 	discordShowInstance?: boolean;
 	java4shellMitigation?: boolean;
 	protectServerPacks?: boolean;
+	gameWindowBranding?: boolean;
 };
 
 export type SystemMemory = {
@@ -300,7 +359,7 @@ export type InstanceProcessEvent = {
 	state: ProcessState;
 	/** `running`. */
 	pid?: number;
-	/** Нет — аккаунт ещё выбирается (первое `starting`) или ядро старое. */
+	/** Копия игры: с какого аккаунта. Нет только у игры из старой записи `running.json`. */
 	account?: GameAccountInfo;
 	/** `exited`: код выхода (нет — процесс не запускался). */
 	exitCode?: number;
@@ -318,12 +377,20 @@ export type RunningGame = {
 	instanceId: string;
 	state: "starting" | "running";
 	pid?: number;
-	/** Нет — аккаунт ещё выбирается. */
+	/** Нет только у игры из старой записи `running.json`. */
 	account?: GameAccountInfo;
 	/** ISO 8601. */
 	startedAt: string;
 	/** Запущена прошлым экземпляром лаунчера: лога нет. */
 	recovered?: true;
+};
+
+/** Новые строки лога копии игры. */
+export type LogBatch = {
+	instanceId: string;
+	/** `GameAccountInfo.id`; `""` — игра из старой записи `running.json` без аккаунта. */
+	accountId: string;
+	lines: LogLine[];
 };
 
 export type LogLine = {
@@ -356,6 +423,7 @@ export const instancesApi = {
 		gameVersion: string;
 		loader: { kind: LoaderKind; version: string | null };
 		cover?: InstanceCover;
+		coverChoice?: CoverChoice;
 		group?: string | null;
 	}): Promise<Instance> => command("instance_create", args),
 	update: (id: string, patch: InstancePatch): Promise<Instance> =>
@@ -370,15 +438,24 @@ export const instancesApi = {
 	/** Возвращается сразу, дальше — события установки. */
 	install: (id: string, mode?: InstallMode): Promise<void> => command("instance_install", { id, mode }),
 	cancelInstall: (id: string): Promise<void> => command("instance_install_cancel", { id }),
+	/**
+	 * Смена версии игры и (или) загрузчика задачей установки. Новая версия пишется в сборку только
+	 * после успеха (`instance-install-finished` с `installed`); ошибка и отмена оставляют прежнюю.
+	 */
+	changeVersion: (
+		id: string,
+		change: { gameVersion?: string; loader?: { kind: LoaderKind; version: string | null } },
+	): Promise<void> => command("instance_change_version", { id, ...change }),
 	/** `sub` — подпапка (создаётся), `select` — выделить файл. */
 	openFolder: (id: string, options?: { sub?: InstanceSubfolder; select?: string }): Promise<void> =>
 		command("instance_open_folder", { id, sub: options?.sub, select: options?.select }),
 	/** Без `accountId` — активный аккаунт. `world` — сразу войти в мир (1.20+). */
 	launch: (id: string, options?: { accountId?: string; world?: string }): Promise<void> =>
 		command("instance_launch", { id, accountId: options?.accountId, world: options?.world }),
-	kill: (id: string): Promise<void> => command("instance_kill", { id }),
-	/** Буфер лога последнего запуска. */
-	log: (id: string): Promise<LogLine[]> => command("instance_log", { id }),
+	/** Без `accountId` — все копии сборки. */
+	kill: (id: string, accountId?: string): Promise<void> => command("instance_kill", { id, accountId }),
+	/** Буфер лога последнего запуска копии; без `accountId` — последней запущенной копии. */
+	log: (id: string, accountId?: string): Promise<LogLine[]> => command("instance_log", { id, accountId }),
 	/** Игры, запущенные до перезагрузки окна. */
 	running: (): Promise<RunningGame[]> => command("instances_running"),
 	onChanged: (handler: (instances: Instance[]) => void): Promise<() => void> =>
@@ -389,8 +466,7 @@ export const instancesApi = {
 		subscribe("instance-install-finished", handler),
 	onProcess: (handler: (event: InstanceProcessEvent) => void): Promise<() => void> =>
 		subscribe("instance-process", handler),
-	onLog: (handler: (event: { instanceId: string; lines: LogLine[] }) => void): Promise<() => void> =>
-		subscribe("instance-log", handler),
+	onLog: (handler: (event: LogBatch) => void): Promise<() => void> => subscribe("instance-log", handler),
 };
 
 export const javaApi = {
@@ -413,6 +489,9 @@ export type DownloadKind = "instance_install" | "java" | "content" | "modpack";
 /** Отменённые задачи сразу убираются из списка. */
 export type DownloadState = "queued" | "running" | "finished" | "failed";
 
+/** Новая версия сборки; в сборку записывается только после успешной установки. */
+export type VersionChange = { gameVersion: string; loader: { kind: LoaderKind; version: string | null } };
+
 export type Download = {
 	id: string;
 	kind: DownloadKind;
@@ -420,6 +499,8 @@ export type Download = {
 	instanceId?: string;
 	/** У `modpack` — `install` или `update`. */
 	mode?: InstallMode | "update";
+	/** `instance_install`: смена версии — какая версия ставится (и при повторе). */
+	change?: VersionChange;
 	/** `modpack`: название модпака (имя сборки — по `instanceId`). */
 	title?: string;
 	/** `modpack`: иконка модпака (у файла — `null`). */
@@ -852,9 +933,16 @@ export type ContentItem = {
 	} | null;
 	/**
 	 * По последней проверке; `siteOnly` — новую версию скачать только на сайте;
-	 * `via` — найдено в другом каталоге (свой не ответил) и ставится оттуда.
+	 * `via` — найдено в другом каталоге (свой не ответил) и ставится оттуда;
+	 * `channel` — канал новой версии (`null` — найдено старой версией лаунчера).
 	 */
-	update: { versionId: string; number: string; siteOnly: boolean; via?: ContentSource | null } | null;
+	update: {
+		versionId: string;
+		number: string;
+		siteOnly: boolean;
+		via?: ContentSource | null;
+		channel?: VersionChannel | null;
+	} | null;
 	/** Файл из модпака сборки; `false` — добавил пользователь (у сборок без модпака всегда `false`). */
 	fromModpack: boolean;
 };
@@ -969,11 +1057,22 @@ export type ContentDownload = {
 	projectId: string | null;
 	projectTitle: string | null;
 	iconUrl: string | null;
+	/** Версия главного проекта; у обновления нескольких файлов — `null`, старое ядро поля не присылает. */
+	versionId?: string | null;
+	versionNumber?: string | null;
 	/** Сколько файлов кроме главного («Iris Shaders + 2»). */
 	extraCount: number;
 };
 
 /** Asset protocol; папку разрешает ядро в `instance_screenshots`. */
+export const coverApi = {
+	/** Без `path` — системное окно выбора; закрыли — `null`. */
+	prepare: (path?: string, lang?: "ru" | "en"): Promise<CoverDraft | null> =>
+		command("cover_prepare", { path, lang }),
+	/** Иконка модпака до установки, только вид «Значок». */
+	prepareUrl: (url: string): Promise<CoverDraft> => command("cover_prepare_url", { url }),
+};
+
 export function assetUrl(path: string): string {
 	return convertFileSrc(path);
 }
@@ -1180,6 +1279,8 @@ export const modpackApi = {
 		name?: string;
 		group?: string | null;
 		cover?: InstanceCover;
+		/** Нет — иконка модпака. */
+		coverChoice?: CoverChoice;
 		optional?: string[];
 	}): Promise<{ instance: Instance; download: Download }> => command("modpack_install", args),
 	/** Кэш 10 минут на сборку (`force` — мимо кэша); у сборки из файла — `modpack_not_linked`. */

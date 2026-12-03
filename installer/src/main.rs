@@ -66,6 +66,14 @@ fn parse(args: impl IntoIterator<Item = String>) -> Args {
 }
 
 fn main() {
+	// Установщик запускают из «Загрузок», где рядом может лежать чужая DLL с тем же именем.
+	// Отложенные DLL (см. build.rs) после этого берутся только из System32.
+	// SAFETY: функция без указателей, меняет только порядок поиска DLL процесса.
+	unsafe {
+		let _ = windows::Win32::System::LibraryLoader::SetDefaultDllDirectories(
+			windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32,
+		);
+	}
 	let args = parse(std::env::args_os().map(|a| a.to_string_lossy().into_owned()));
 	sys::com_init();
 	if let Some(dir) = &args.preview {

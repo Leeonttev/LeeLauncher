@@ -5,7 +5,16 @@ import { useAppearance } from "@/lib/appearance";
 const easeOut = [0.22, 1, 0.36, 1] as const;
 
 /** Высота плавно подстраивается под содержимое; при «Меньше анимаций» — сразу. */
-export function AutoHeight({ children, className }: { children: ReactNode; className?: string }) {
+/** `clip` вместо `hidden`: не делает блок областью прокрутки, `sticky` внутри продолжает работать. */
+export function AutoHeight({
+	children,
+	className,
+	clip,
+}: {
+	children: ReactNode;
+	className?: string;
+	clip?: boolean;
+}) {
 	const { reduceMotion } = useAppearance();
 	const [height, setHeight] = useState<number | null>(null);
 	const observerRef = useRef<ResizeObserver | null>(null);
@@ -21,7 +30,7 @@ export function AutoHeight({ children, className }: { children: ReactNode; class
 
 	return (
 		<motion.div
-			className="overflow-hidden"
+			className={clip ? "overflow-clip" : "overflow-hidden"}
 			initial={false}
 			animate={{ height: height ?? "auto" }}
 			transition={{ duration: reduceMotion ? 0 : 0.2, ease: easeOut }}

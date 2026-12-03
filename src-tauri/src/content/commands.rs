@@ -508,6 +508,8 @@ async fn start_install(
 		project_id: Some(plan.target.hit.id.clone()),
 		project_title: Some(plan.target.hit.title.clone()),
 		icon_url: plan.target.hit.icon_url.clone(),
+		version_id: Some(plan.target.version_id.clone()),
+		version_number: Some(plan.target.version_number.clone()),
 		extra_count: items.len().saturating_sub(1) as u32,
 	};
 	let download = start_task(
@@ -551,6 +553,11 @@ async fn start_task(
 	let _guard = l.content_locks.lock(&instance_id).await;
 	ensure_exists(&l, &instance_id)?;
 	ensure_no_pack(&l, &instance_id)?;
+	if let Some(project) = info.project_id.as_deref()
+		&& l.downloads.has_active_project(&instance_id, project)
+	{
+		return Err(AppError::coded(ErrorCode::InstanceBusy, instance_id));
+	}
 	if l.instances.is_running(&instance_id)
 		&& (!conflicts.is_empty() || items.iter().any(|i| i.replaces.is_some()))
 	{
@@ -947,6 +954,7 @@ async fn identify_with(
 					sha1: sha1.clone(),
 					fingerprint: Some(*fingerprints.get(sha1)?),
 					project_id: None,
+					channel: None,
 				})
 			})
 			.collect();
@@ -1076,6 +1084,7 @@ async fn fallback_files(
 					sha1: e.sha1.clone(),
 					fingerprint: e.fingerprint.or_else(|| fingerprints.get(&e.sha1).copied()),
 					project_id: None,
+					channel: e.source.as_ref().and_then(|s| s.channel),
 				},
 			)
 		})
@@ -1094,13 +1103,40 @@ pub struct ContentUpdates {
 
 type UpdateGroups = Vec<(ProjectType, Vec<(String, FileKey)>)>;
 
-/// Последние версии файлов одного каталога: найденное и проверенные ключи. Ошибка — каталог
-/// не ответил; то, что он успел проверить до неё, тоже отбрасывается.
+/// Проверка одного каталога: последние версии (sha1 → версия), проверенные ключи индекса
+/// и узнанные каналы установленных версий (id версии → канал).
+type CheckedLatest = (
+	HashMap<String, ContentVersion>,
+	HashSet<String>,
+	HashMap<String, VersionChannel>,
+);
+
+/// Последние версии файлов одного каталога. `unknown` — файлы (ключ индекса → id версии), чей
+/// канал не записан: он узнаётся одним запросом версий; версии нет в каталоге — считается
+/// стабильной. Ошибка — каталог не ответил; то, что он успел проверить до неё, отбрасывается.
 async fn latest_of(
 	source: Arc<dyn ContentSource>,
 	instance: &Instance,
-	groups: UpdateGroups,
-) -> Result<(HashMap<String, ContentVersion>, HashSet<String>), AppError> {
+	mut groups: UpdateGroups,
+	unknown: HashMap<String, String>,
+) -> Result<CheckedLatest, AppError> {
+	let mut channels = HashMap::new();
+	if !unknown.is_empty() {
+		let mut ids: Vec<String> = unknown.values().cloned().collect();
+		ids.sort();
+		ids.dedup();
+		channels = source
+			.versions(&ids)
+			.await?
+			.into_iter()
+			.map(|v| (v.id, v.channel))
+			.collect();
+		for (key, file) in groups.iter_mut().flat_map(|(_, files)| files.iter_mut()) {
+			if let Some(id) = unknown.get(key.as_str()) {
+				file.channel = channels.get(id).copied();
+			}
+		}
+	}
 	let mut latest = HashMap::new();
 	let mut checked = HashSet::new();
 	for (kind, files) in groups {
@@ -1109,7 +1145,7 @@ async fn latest_of(
 		latest.extend(source.latest(&keys, &filter).await?);
 		checked.extend(files.into_iter().map(|(k, _)| k));
 	}
-	Ok((latest, checked))
+	Ok((latest, checked, channels))
 }
 
 /// Проверяет обновления контента (не чаще раза в 10 минут без `force`). Каждый каталог — отдельно
@@ -1131,11 +1167,18 @@ pub async fn instance_content_updates(
 	let (index, _) = synced(&l, &id).await?;
 	let mut groups: HashMap<SourceKind, HashMap<ProjectType, Vec<(String, FileKey)>>> =
 		HashMap::new();
+	let mut unknown: HashMap<SourceKind, HashMap<String, String>> = HashMap::new();
 	for (key, entry) in &index.files {
 		if let Some(s) = &entry.source
 			&& l.sources.enabled(s.kind)
 			&& let Ok((kind, _)) = installed::parse_key(key)
 		{
+			if s.channel.is_none() && !s.version_id.is_empty() {
+				unknown
+					.entry(s.kind)
+					.or_default()
+					.insert(key.clone(), s.version_id.clone());
+			}
 			groups
 				.entry(s.kind)
 				.or_default()
@@ -1147,6 +1190,7 @@ pub async fn instance_content_updates(
 						sha1: entry.sha1.clone(),
 						fingerprint: entry.fingerprint,
 						project_id: Some(s.project_id.clone()),
+						channel: s.channel,
 					},
 				));
 		}
@@ -1159,9 +1203,11 @@ pub async fn instance_content_updates(
 	let check = |kind: SourceKind, groups: Option<UpdateGroups>| {
 		let source = l.sources.get(kind);
 		let instance = &instance;
+		let unknown = unknown.get(&kind).cloned().unwrap_or_default();
 		async move {
 			let groups = groups?;
-			Some(super::within(super::SOURCE_DEADLINE, latest_of(source, instance, groups)).await)
+			let check = latest_of(source, instance, groups, unknown);
+			Some(super::within(super::SOURCE_DEADLINE, check).await)
 		}
 	};
 	let (from_modrinth, from_curseforge) = tokio::join!(
@@ -1171,16 +1217,18 @@ pub async fn instance_content_updates(
 	let mut failures = Failures::default();
 	let mut latest = HashMap::new();
 	let mut checked = HashSet::new();
+	let mut channels: Vec<(SourceKind, HashMap<String, VersionChannel>)> = Vec::new();
 	for (kind, result) in [
 		(SourceKind::Modrinth, from_modrinth),
 		(SourceKind::Curseforge, from_curseforge),
 	] {
 		match result {
 			None => {}
-			Some(Ok((found, keys))) => {
+			Some(Ok((found, keys, learned))) => {
 				failures.need(kind);
 				latest.extend(found);
 				checked.extend(keys);
+				channels.push((kind, learned));
 			}
 			Some(Err(err)) => failures.fail(kind, err),
 		}
@@ -1225,6 +1273,9 @@ pub async fn instance_content_updates(
 	let items = {
 		let _guard = l.content_locks.lock(&id).await;
 		let (mut index, _) = sync_index(&l, &id).await?;
+		for (kind, learned) in &channels {
+			install::apply_channels(&mut index, *kind, learned);
+		}
 		install::apply_updates(&mut index, &latest, &checked);
 		install::apply_fallback(&mut index, &covered, &fingerprints);
 		let game_dir = l.layout.game_dir(&id);
@@ -1292,6 +1343,8 @@ async fn start_update(
 	};
 	let (from_modrinth, from_curseforge) =
 		tokio::join!(plan(SourceKind::Modrinth), plan(SourceKind::Curseforge));
+	let mut stale = Vec::new();
+	let mut channels = Vec::new();
 	for (kind, result) in [
 		(SourceKind::Modrinth, from_modrinth),
 		(SourceKind::Curseforge, from_curseforge),
@@ -1299,9 +1352,23 @@ async fn start_update(
 		let Some(result) = result else { continue };
 		failures.need(kind);
 		match result {
-			Ok(items) => all.extend(items),
+			Ok(plan) => {
+				all.extend(plan.items);
+				stale.extend(plan.stale);
+				if !plan.channels.is_empty() {
+					channels.push((kind, plan.channels));
+				}
+			}
 			Err(err) => failures.fail(kind, err),
 		}
+	}
+	// Обновления, которые ставить нельзя (бета у стабильного файла от старой проверки,
+	// версия исчезла), снимаются: иначе кнопка «Обновить» осталась бы и ничего не делала.
+	// Узнанные каналы установленных версий записываются тут же.
+	if (!stale.is_empty() || !channels.is_empty())
+		&& let Err(err) = save_plan_fixes(&app, &l, &instance_id, &stale, &channels).await
+	{
+		log::warn!("снять устаревшие обновления: {:?}", err.code);
 	}
 	// Обновления не ответившего каталога ищутся во втором; найденное ставится оттуда.
 	for (kind, alt) in failures.fallbacks(|k| l.sources.enabled(k)) {
@@ -1360,6 +1427,8 @@ async fn start_update(
 		project_id: single.then(|| first.hit.id.clone()),
 		project_title: Some(first.hit.title.clone()),
 		icon_url: first.hit.icon_url.clone(),
+		version_id: single.then(|| first.version_id.clone()),
+		version_number: single.then(|| first.version_number.clone()),
 		extra_count: items.len().saturating_sub(1) as u32,
 	};
 	let download = start_task(
@@ -1378,6 +1447,32 @@ async fn start_update(
 		manual,
 		failed_sources,
 	})
+}
+
+/// Снимает в `content.json` записанные обновления `stale`, записывает узнанные каналы
+/// установленных версий и сообщает окну.
+async fn save_plan_fixes(
+	app: &AppHandle,
+	l: &Launcher,
+	instance_id: &str,
+	stale: &[(String, String)],
+	channels: &[(SourceKind, HashMap<String, VersionChannel>)],
+) -> Result<(), AppError> {
+	let _guard = l.content_locks.lock(instance_id).await;
+	let (mut index, _) = sync_index(l, instance_id).await?;
+	let mut changed = install::drop_updates(&mut index, stale);
+	for (kind, learned) in channels {
+		changed |= install::apply_channels(&mut index, *kind, learned);
+	}
+	if !changed {
+		return Ok(());
+	}
+	let path = installed::index_path(&l.layout.instance_dir(instance_id));
+	tokio::task::spawn_blocking(move || installed::save_index(&path, &index))
+		.await
+		.map_err(join_error)??;
+	emit_changed(app, instance_id);
+	Ok(())
 }
 
 /// Включает или выключает файл (переименование в `.disabled` и обратно).
@@ -1677,6 +1772,7 @@ mod tests {
 				number: "2".into(),
 				site_only: false,
 				via: None,
+				channel: None,
 			}),
 			from_modpack: false,
 			sha1: String::new(),

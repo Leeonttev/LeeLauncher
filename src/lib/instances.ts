@@ -1,15 +1,20 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import {
-	activeAccount,
+	getAccountDialogs,
 	getAccounts,
+	onAccountLogin,
 	openAddAccountDialog,
 	openReloginDialog,
+	rememberLaunchAccount,
+	soleAccount,
+	subscribeAccountDialogs,
 	type AccountsStore,
 } from "@/lib/accounts";
 import {
 	instancesApi,
 	type Account,
+	type Download,
 	type GameAccountInfo,
 	type InstallFinished,
 	type InstallMode,
@@ -20,13 +25,22 @@ import {
 	type InstancePatch,
 	type InstanceSubfolder,
 	type LoaderKind,
+	type LogBatch,
 	type LogLine,
+	type VersionChange,
 } from "@/lib/api";
 import type { InstanceCover } from "@/lib/covers";
-import { getDownloads } from "@/lib/downloads";
+import { getDownloads, subscribeDownloads } from "@/lib/downloads";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
-import { formatDuration } from "@/lib/format";
-import { JAVA_MAJORS, openAppFolder, SETTINGS_JAVA_ROWS_ID, settingsJavaFieldId } from "@/lib/game-settings";
+import { formatDuration, formatMemory } from "@/lib/format";
+import {
+	defaultMemory,
+	ensureMemoryInfo,
+	JAVA_MAJORS,
+	openAppFolder,
+	SETTINGS_JAVA_ROWS_ID,
+	settingsJavaFieldId,
+} from "@/lib/game-settings";
 import {
 	beginGroupRename,
 	findGroup,
@@ -39,21 +53,22 @@ import {
 import { i18n } from "@/lib/i18n";
 import { setInstanceTab } from "@/lib/instance-page";
 import { LOADER_NAMES, instanceJavaMajor, javaMajorFor } from "@/lib/loaders";
-import { getRoute, instancePath, navigate } from "@/lib/router";
+import { forgetRoute, getRoute, instancePath, navigate } from "@/lib/router";
+import { openSettings } from "@/lib/settings-nav";
 import { readStorage, writeStorage } from "@/lib/storage";
 import { invalidateGameVersions, revalidateVersions } from "@/lib/versions";
 
 export type InstanceStatus =
 	"not_installed" | "queued" | "installing" | "install_failed" | "installed" | "launching" | "running";
 
+/** Копия игры: сборка + аккаунт. */
 export type ProcessInfo = {
+	/** `account.id`; `""` — игра из старой записи `running.json` без аккаунта. */
+	key: string;
 	/** `launching` — команда ушла в ядро, `starting` — ядро готовит запуск. */
 	phase: "launching" | "starting" | "running";
 	startedAt: number | null;
-	/** С какого аккаунта идёт игра; до ответа ядра — тот, которым запускали. */
 	account: GameAccountInfo | null;
-	/** Аккаунт прислало ядро. Старое ядро его не шлёт — тогда ник не показываем и о втором запуске не спрашиваем. */
-	coreAccount: boolean;
 	/** Запущена прошлым экземпляром лаунчера: лога нет. */
 	recovered?: boolean;
 };
@@ -63,17 +78,22 @@ export type InstancesStore = {
 	error: AppError | null;
 	instances: Instance[];
 	progress: Record<string, InstallProgress>;
-	processes: Record<string, ProcessInfo>;
+	/** Сборка → ключ копии → копия. */
+	processes: Record<string, Record<string, ProcessInfo>>;
 	/** Живут до перезапуска лаунчера. */
 	installErrors: Record<string, AppError>;
 	/** Ждём `instance-install-finished`. */
 	cancelling: Record<string, true>;
 	/** Секунды. */
 	lastSessions: Record<string, number>;
-	lastExits: Record<string, LastExit>;
+	/** Сборка → ключ копии → последний выход этой копии. */
+	lastExits: Record<string, Record<string, LastExit>>;
+	/** Идущие смены версии: сборка остаётся на прежней, пока новая не встала. */
+	versionChanges: Record<string, VersionChange>;
 };
 
 export type LastExit = {
+	key: string;
 	exitCode: number | null;
 	crashed: boolean;
 	at: number;
@@ -93,6 +113,7 @@ let state: InstancesStore = {
 	cancelling: {},
 	lastSessions: {},
 	lastExits: {},
+	versionChanges: {},
 };
 const listeners = new Set<() => void>();
 
@@ -112,15 +133,107 @@ function findInstance(id: string): Instance | undefined {
 	return state.instances.find((i) => i.id === id);
 }
 
+/* Копии игр. */
+
+export function copyKey(account: { id: string } | null | undefined): string {
+	return account?.id ?? "";
+}
+
+function pairKey(id: string, key: string) {
+	return `${id}\n${key}`;
+}
+
+function putCopy(processes: InstancesStore["processes"], id: string, info: ProcessInfo) {
+	return { ...processes, [id]: { ...processes[id], [info.key]: info } };
+}
+
+function dropCopy(processes: InstancesStore["processes"], id: string, key: string) {
+	const copies = processes[id];
+	if (!copies || !(key in copies)) return processes;
+	const rest = without(copies, key);
+	return Object.keys(rest).length ? { ...processes, [id]: rest } : without(processes, id);
+}
+
+/** Копии сборки по порядку запуска (ещё не запущенные — в конце). */
+export function copiesOf(id: string, store: InstancesStore = state): ProcessInfo[] {
+	return Object.values(store.processes[id] ?? {}).sort(
+		(a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity),
+	);
+}
+
+export function processOf(id: string, key: string, store: InstancesStore = state): ProcessInfo | null {
+	return store.processes[id]?.[key] ?? null;
+}
+
+export function hasProcess(id: string, store: InstancesStore = state): boolean {
+	return store.processes[id] !== undefined;
+}
+
+/** Другая копия ещё не запустила процесс: следующую ядро не примет. */
+export function copyStarting(id: string, store: InstancesStore = state): boolean {
+	return copiesOf(id, store).some((copy) => copy.phase !== "running");
+}
+
+/** Все копии всех сборок. */
+export function allCopies(store: InstancesStore = state): Array<{ instanceId: string; copy: ProcessInfo }> {
+	return Object.keys(store.processes).flatMap((instanceId) =>
+		copiesOf(instanceId, store).map((copy) => ({ instanceId, copy })),
+	);
+}
+
+export type GameSession = { instance: Instance; copy: ProcessInfo };
+
+/**
+ * Все идущие и запускающиеся копии: по порядку аккаунтов (удалённые — в конце),
+ * у одного аккаунта новые сверху (ещё не запущенные — самые новые).
+ */
+export function gameSessions(
+	store: InstancesStore = state,
+	accounts: AccountsStore = getAccounts(),
+): GameSession[] {
+	const at = (copy: ProcessInfo) => copy.startedAt ?? Number.MAX_SAFE_INTEGER;
+	const place = (copy: ProcessInfo) => {
+		const index = accounts.accounts.findIndex((a) => a.id === copy.key);
+		return index < 0 ? accounts.accounts.length : index;
+	};
+	return allCopies(store)
+		.flatMap(({ instanceId, copy }) => {
+			const instance = store.instances.find((i) => i.id === instanceId);
+			return instance ? [{ instance, copy }] : [];
+		})
+		.sort((a, b) => place(a.copy) - place(b.copy) || at(b.copy) - at(a.copy));
+}
+
+/** Сколько копий игр уже идёт (не запускается). */
+export function runningCopyCount(store: InstancesStore = state): number {
+	return allCopies(store).filter(({ copy }) => copy.phase === "running").length;
+}
+
+/** Последний выход копии; без ключа — самый поздний выход любой копии. */
+export function lastExitOf(id: string, key?: string, store: InstancesStore = state): LastExit | null {
+	const exits = store.lastExits[id];
+	if (!exits) return null;
+	if (key !== undefined) return exits[key] ?? null;
+	return Object.values(exits).reduce<LastExit | null>(
+		(last, e) => (!last || e.at > last.at ? e : last),
+		null,
+	);
+}
+
 const LOG_TAIL = 40;
+/** По копиям: `pairKey`. */
 const logTails = new Map<string, LogLine[]>();
 
 function applyList(instances: Instance[]) {
 	const ids = new Set(instances.map((i) => i.id));
+	// Страница пропавшей сборки — «не найдена»: «Назад» туда не ведёт.
+	for (const instance of state.instances) {
+		if (!ids.has(instance.id)) forgetRoute(instancePath(instance.id));
+	}
 	const progress: Record<string, InstallProgress> = {};
 	for (const [id, value] of Object.entries(state.progress)) {
 		const instance = instances.find((i) => i.id === id);
-		if (instance && (instance.installState === "installing" || state.processes[id])) progress[id] = value;
+		if (instance && (instance.installState === "installing" || hasProcess(id))) progress[id] = value;
 	}
 	const cancelling: Record<string, true> = {};
 	for (const id of Object.keys(state.cancelling)) {
@@ -131,7 +244,10 @@ function applyList(instances: Instance[]) {
 			([id]) => ids.has(id) && instances.find((i) => i.id === id)?.installState === "failed",
 		),
 	);
-	set({ status: "ready", error: null, instances, progress, cancelling, installErrors });
+	const versionChanges = Object.fromEntries(
+		Object.entries(state.versionChanges).filter(([id]) => ids.has(id)),
+	);
+	set({ status: "ready", error: null, instances, progress, cancelling, installErrors, versionChanges });
 }
 
 function onProgress(next: InstallProgress) {
@@ -145,8 +261,13 @@ function onProgress(next: InstallProgress) {
 function onFinished(finished: InstallFinished) {
 	const id = finished.instanceId;
 	const instance = findInstance(id);
-	const duringLaunch = Boolean(state.processes[id]);
+	const duringLaunch = hasProcess(id);
 	if (finished.result === "installed") invalidateGameVersions();
+	const change = state.versionChanges[id] ?? missedVersionChange(id);
+	if (change) {
+		onVersionChanged(finished, change, instance);
+		return;
+	}
 	set({
 		progress: without(state.progress, id),
 		cancelling: without(state.cancelling, id),
@@ -173,6 +294,27 @@ function onFinished(finished: InstallFinished) {
 	}
 }
 
+/** Неудачная смена версии сборку не трогает: ошибка — тостом, а не блоком «Не удалось установить». */
+function onVersionChanged(finished: InstallFinished, change: VersionChange, instance: Instance | undefined) {
+	const id = finished.instanceId;
+	const version = versionChangeLabel(change);
+	set({
+		versionChanges: without(state.versionChanges, id),
+		progress: without(state.progress, id),
+		cancelling: without(state.cancelling, id),
+		installErrors:
+			finished.result === "installed" ? without(state.installErrors, id) : state.installErrors,
+	});
+	if (!instance) return;
+	if (finished.result === "installed") {
+		toast.success(i18n.t("toasts.versionChanged", { name: instance.name, version }));
+	} else if (finished.result === "failed") {
+		toast.error(i18n.t("toasts.versionChangeFailed", { name: instance.name }), {
+			description: errorText(finished.error ?? toAppError(null)),
+		});
+	}
+}
+
 function modpackUpdating(id: string) {
 	const recent = Date.now() - 10_000;
 	return getDownloads().items.some(
@@ -186,59 +328,61 @@ function modpackUpdating(id: string) {
 
 function onProcess(event: InstanceProcessEvent) {
 	const id = event.instanceId;
-	processSeen.add(id);
-	const current = state.processes[id];
+	const key = copyKey(event.account);
+	processSeen.add(pairKey(id, key));
+	const current = processOf(id, key);
 	if (event.state === "starting") {
+		if (event.account) {
+			rememberAccount(id, event.account.id);
+			rememberLaunchAccount(event.account.id);
+		}
 		set({
-			processes: {
-				...state.processes,
-				// Первое `starting` приходит без аккаунта: держим тот, которым запускали.
-				[id]: {
-					phase: "starting",
-					startedAt: current?.startedAt ?? null,
-					account: event.account ?? current?.account ?? null,
-					coreAccount: Boolean(event.account) || (current?.coreAccount ?? false),
-				},
-			},
+			processes: putCopy(state.processes, id, {
+				key,
+				phase: "starting",
+				startedAt: current?.startedAt ?? null,
+				account: event.account ?? current?.account ?? null,
+			}),
 		});
 		return;
 	}
 	if (event.state === "running") {
 		set({
-			processes: {
-				...state.processes,
-				// У `running` аккаунт есть всегда; нет — ядро старое, ник не показываем.
-				[id]: {
-					phase: "running",
-					startedAt: current?.startedAt ?? Date.now(),
-					account: event.account ?? null,
-					coreAccount: Boolean(event.account),
-					recovered: current?.recovered,
-				},
-			},
+			processes: putCopy(state.processes, id, {
+				key,
+				phase: "running",
+				startedAt: current?.startedAt ?? Date.now(),
+				account: event.account ?? current?.account ?? null,
+				recovered: current?.recovered,
+			}),
 			progress: without(state.progress, id),
 		});
 		return;
 	}
 	// Ошибку запуска показывает `launchInstance`: команда вернула ту же.
 	const startedAt = current?.startedAt ?? null;
-	const account = event.account ?? (current?.coreAccount ? current.account : null);
+	const account = event.account ?? current?.account ?? null;
 	const ran = !event.error && (event.exitCode !== undefined || startedAt !== null);
 	const seconds = event.durationSecs ?? (startedAt ? Math.floor((Date.now() - startedAt) / 1000) : 0);
+	const processes = dropCopy(state.processes, id, key);
 	set({
-		processes: without(state.processes, id),
-		progress: without(state.progress, id),
+		processes,
+		progress: processes[id] ? state.progress : without(state.progress, id),
 		lastSessions: ran ? { ...state.lastSessions, [id]: seconds } : state.lastSessions,
 		lastExits: ran
 			? {
 					...state.lastExits,
 					[id]: {
-						exitCode: event.exitCode ?? null,
-						crashed: Boolean(event.crashed),
-						at: Date.now(),
-						durationSecs: seconds,
-						account,
-						recovered: current?.recovered === true,
+						...state.lastExits[id],
+						[key]: {
+							key,
+							exitCode: event.exitCode ?? null,
+							crashed: Boolean(event.crashed),
+							at: Date.now(),
+							durationSecs: seconds,
+							account,
+							recovered: current?.recovered === true,
+						},
 					},
 				}
 			: state.lastExits,
@@ -256,7 +400,7 @@ function onProcess(event: InstanceProcessEvent) {
 			duration: 10000,
 			action: {
 				label: i18n.t("common.details"),
-				onClick: () => void openCrashDialog(id, exitCode),
+				onClick: () => void openCrashDialog(id, exitCode, key),
 			},
 		});
 	} else if (seconds >= 60) {
@@ -264,14 +408,15 @@ function onProcess(event: InstanceProcessEvent) {
 	}
 }
 
-function onLog(event: { instanceId: string; lines: LogLine[] }) {
-	const tail = [...(logTails.get(event.instanceId) ?? []), ...event.lines];
-	logTails.set(event.instanceId, tail.slice(-LOG_TAIL));
+function onLog(event: LogBatch) {
+	const pair = pairKey(event.instanceId, event.accountId);
+	const tail = [...(logTails.get(pair) ?? []), ...event.lines];
+	logTails.set(pair, tail.slice(-LOG_TAIL));
 }
 
 const unlisteners: Array<() => void> = [];
 let started = false;
-/** По ним уже пришло `instance-process`: ответ `instances_running` их не трогает. */
+/** Копии (`pairKey`), по которым уже пришло `instance-process`: ответ `instances_running` их не трогает. */
 const processSeen = new Set<string>();
 
 function listen(subscribe: Promise<() => void>, name: string) {
@@ -288,8 +433,47 @@ export function initInstances() {
 	listen(instancesApi.onInstallFinished(onFinished), "instance-install-finished");
 	listen(instancesApi.onProcess(onProcess), "instance-process");
 	listen(instancesApi.onLog(onLog), "instance-log");
+	unlisteners.push(subscribeDownloads(adoptVersionChanges));
+	unlisteners.push(onAccountLogin(resumeLaunch));
+	unlisteners.push(
+		subscribeAccountDialogs(() => {
+			// Окно входа закрыли без входа: запуск не продолжаем.
+			if (pendingLaunch && !getAccountDialogs().add.open) pendingLaunch = null;
+		}),
+	);
+	adoptVersionChanges();
 	void reloadInstances();
 	void restoreRunning();
+}
+
+/** Задачи смены версии, которые уже видели: устаревшая строка «Загрузок» не вернёт законченную смену. */
+const adoptedChanges = new Set<string>();
+
+/** Смена версии, начатая не отсюда (повтор из «Загрузок», окно перезагрузили), идёт тем же путём. */
+function adoptVersionChanges() {
+	let next: Record<string, VersionChange> | null = null;
+	for (const task of getDownloads().items) {
+		if (task.kind !== "instance_install" || !task.change || !task.instanceId) continue;
+		if (task.state !== "queued" && task.state !== "running") continue;
+		if (adoptedChanges.has(task.id)) continue;
+		adoptedChanges.add(task.id);
+		const current: Record<string, VersionChange> = next ?? state.versionChanges;
+		if (current[task.instanceId]) continue;
+		next = { ...current, [task.instanceId]: task.change };
+	}
+	if (next) set({ versionChanges: next });
+}
+
+/** Повтор смены версии мог закончиться раньше, чем «Загрузки» показали его в работе: берём самую новую задачу сборки. */
+function missedVersionChange(id: string): VersionChange | null {
+	let latest: Download | null = null;
+	for (const task of getDownloads().items) {
+		if (task.kind !== "instance_install" || task.instanceId !== id) continue;
+		if (!latest || task.queuedAt > latest.queuedAt) latest = task;
+	}
+	if (!latest?.change || adoptedChanges.has(latest.id)) return null;
+	adoptedChanges.add(latest.id);
+	return latest.change;
 }
 
 /** Игры, запущенные до перезагрузки окна: ядро о них знает, интерфейс — нет. */
@@ -297,17 +481,18 @@ async function restoreRunning() {
 	try {
 		const running = await instancesApi.running();
 		if (!running.length) return;
-		const processes = { ...state.processes };
+		let processes = state.processes;
 		for (const game of running) {
-			if (processes[game.instanceId] || processSeen.has(game.instanceId)) continue;
+			const key = copyKey(game.account);
+			if (processes[game.instanceId]?.[key] || processSeen.has(pairKey(game.instanceId, key))) continue;
 			const startedAt = Date.parse(game.startedAt);
-			processes[game.instanceId] = {
+			processes = putCopy(processes, game.instanceId, {
+				key,
 				phase: game.state,
 				startedAt: Number.isNaN(startedAt) ? Date.now() : startedAt,
 				account: game.account ?? null,
-				coreAccount: Boolean(game.account),
 				recovered: game.recovered === true,
-			};
+			});
 		}
 		set({ processes });
 	} catch (err) {
@@ -344,8 +529,8 @@ function upsertMany(changed: Instance[]) {
 }
 
 export function statusOf(instance: Instance, store: InstancesStore = state): InstanceStatus {
-	const process = store.processes[instance.id];
-	if (process) return process.phase === "running" ? "running" : "launching";
+	const copies = copiesOf(instance.id, store);
+	if (copies.length) return copies.some((copy) => copy.phase === "running") ? "running" : "launching";
 	switch (instance.installState) {
 		case "installing":
 			return store.progress[instance.id]?.stage === "queued" ? "queued" : "installing";
@@ -362,7 +547,7 @@ export function isBusy(status: InstanceStatus) {
 
 export function stageText(instance: Instance, store: InstancesStore = state): string {
 	const progress = store.progress[instance.id];
-	const process = store.processes[instance.id];
+	const process = launchingCopy(instance.id, store);
 	if (process && !progress) {
 		return i18n.t(process.phase === "launching" ? "install.stage.verifying" : "install.stage.starting");
 	}
@@ -371,7 +556,7 @@ export function stageText(instance: Instance, store: InstancesStore = state): st
 
 export function stageShortText(instance: Instance, store: InstancesStore = state): string {
 	const progress = store.progress[instance.id];
-	const process = store.processes[instance.id];
+	const process = launchingCopy(instance.id, store);
 	if (process && !progress) {
 		return i18n.t(
 			process.phase === "launching" ? "install.stageShort.verifying" : "install.stageShort.starting",
@@ -381,6 +566,11 @@ export function stageShortText(instance: Instance, store: InstancesStore = state
 	return stage === "processors"
 		? i18n.t("install.stageShort.processors", { loader: LOADER_NAMES[instance.loader.kind] })
 		: i18n.t(`install.stageShort.${stage}`);
+}
+
+function launchingCopy(id: string, store: InstancesStore): ProcessInfo | null {
+	const copies = copiesOf(id, store);
+	return copies.find((copy) => copy.phase !== "running") ?? copies[0] ?? null;
 }
 
 function installStageText(stage: InstallStage, instance: Instance): string {
@@ -416,16 +606,23 @@ export function toGameAccount(account: Account): GameAccountInfo {
 	return { id: account.id, uuid: account.uuid, username: account.username, kind: account.kind };
 }
 
-/** Ник показываем, когда есть что различать: аккаунтов несколько или игра идёт не с активного. */
+/** Ник показываем, когда есть что различать: аккаунтов несколько или игра идёт с уже удалённого. */
 export function showGameAccount(account: GameAccountInfo | null, accounts: AccountsStore): boolean {
 	// До загрузки списка не знаем, сколько аккаунтов: иначе ник мелькнёт и пропадёт.
 	if (!account || accounts.status !== "ready") return false;
-	return accounts.accounts.length >= 2 || account.id !== accounts.activeId;
+	return accounts.accounts.length >= 2 || soleAccount(accounts)?.id !== account.id;
 }
 
-export function gameAccountOf(id: string, store: InstancesStore = state): GameAccountInfo | null {
-	const process = store.processes[id];
-	return process?.coreAccount ? process.account : null;
+/** Аккаунты идущих копий сборки, по порядку запуска. */
+export function gameAccountsOf(id: string, store: InstancesStore = state): GameAccountInfo[] {
+	return copiesOf(id, store).flatMap((copy) => (copy.account ? [copy.account] : []));
+}
+
+/** «Играть ещё»: сборка идёт, а среди 2+ аккаунтов есть ещё не играющий в ней. */
+export function canPlayAgain(id: string, accounts: AccountsStore, store: InstancesStore = state): boolean {
+	if (accounts.status !== "ready" || accounts.accounts.length < 2) return false;
+	if (!copiesOf(id, store).some((copy) => copy.phase === "running")) return false;
+	return accounts.accounts.some((account) => !processOf(id, account.id, store));
 }
 
 /** Сборки, которые сейчас идут или запускаются с этого аккаунта. */
@@ -434,60 +631,86 @@ export function gamesOfAccount(
 	store: InstancesStore = state,
 	exceptId?: string,
 ): Instance[] {
-	return store.instances.filter((i) => i.id !== exceptId && gameAccountOf(i.id, store)?.id === accountId);
+	return store.instances.filter((i) => i.id !== exceptId && processOf(i.id, accountId, store) !== null);
 }
 
-/** `returnFocus` — куда вернуть фокус после диалога аккаунта. `accountId` — не активный, без смены активного. */
-export async function launchInstance(
-	id: string,
-	returnFocus?: HTMLElement | null,
-	options?: { world?: string; accountId?: string; confirmed?: boolean },
-) {
+type LaunchOptions = {
+	world?: string;
+	/** Выбран в окне выбора аккаунта (или единственный). Без него при 2+ аккаунтах открывается окно. */
+	accountId?: string;
+};
+
+/** Запуск, упёршийся во «Войти снова»: после входа этого аккаунта продолжается сам. */
+let pendingLaunch: {
+	instanceId: string;
+	accountId: string;
+	world?: string;
+	returnFocus: HTMLElement | null;
+} | null = null;
+
+function askRelogin(account: Account, id: string, returnFocus: HTMLElement | null, world?: string) {
+	openReloginDialog(account, returnFocus);
+	pendingLaunch = { instanceId: id, accountId: account.id, world, returnFocus };
+}
+
+function resumeLaunch(accountId: string) {
+	const pending = pendingLaunch;
+	if (!pending || pending.accountId !== accountId) return;
+	pendingLaunch = null;
+	void launchInstance(pending.instanceId, pending.returnFocus, { accountId, world: pending.world });
+}
+
+/** `returnFocus` — куда вернуть фокус после диалога. Без `accountId` при 2+ аккаунтах — окно выбора аккаунта. */
+export async function launchInstance(id: string, returnFocus?: HTMLElement | null, options?: LaunchOptions) {
 	const accounts = getAccounts();
+	if (!options?.accountId && accounts.status === "ready" && accounts.accounts.length >= 2) {
+		openLaunchPick(id, options?.world ?? null, returnFocus ?? null);
+		return;
+	}
 	const account = options?.accountId
 		? (accounts.accounts.find((a) => a.id === options.accountId) ?? null)
-		: activeAccount(accounts);
+		: soleAccount(accounts);
 	if (!account) {
 		openAddAccountDialog(returnFocus);
 		return;
 	}
 	if (account.needsRelogin) {
-		openReloginDialog(account, returnFocus);
+		askRelogin(account, id, returnFocus ?? null, options?.world);
 		return;
 	}
-	if (state.processes[id]) return;
-	if (!options?.confirmed && sameAccountWarning() && gamesOfAccount(account.id, state, id).length) {
-		// Аккаунт выбран явно («Играть за…») — он и выделен в окне.
-		openLaunchAsDialog(
-			id,
-			account.id,
-			Boolean(options?.accountId),
-			options?.world ?? null,
-			returnFocus ?? null,
-		);
+	if (processOf(id, account.id)) {
+		showSameAccountHere(account.username);
 		return;
 	}
-	logTails.delete(id);
+	if (copyStarting(id)) {
+		toast(i18n.t("launchPick.waitFirst"));
+		return;
+	}
+	const another = hasProcess(id);
+	logTails.delete(pairKey(id, account.id));
 	set({
-		processes: {
-			...state.processes,
-			[id]: {
-				phase: "launching",
-				startedAt: null,
-				account: toGameAccount(account),
-				coreAccount: false,
-			},
-		},
+		processes: putCopy(state.processes, id, {
+			key: account.id,
+			phase: "launching",
+			startedAt: null,
+			account: toGameAccount(account),
+		}),
 		installErrors: without(state.installErrors, id),
 	});
 	try {
-		await instancesApi.launch(id, { world: options?.world, accountId: options?.accountId });
+		await instancesApi.launch(id, { world: options?.world, accountId: account.id });
+		if (another) void warnMemory();
 	} catch (err) {
-		set({ processes: without(state.processes, id), progress: without(state.progress, id) });
+		// Копию, до которой уже дошли события ядра, уберёт её `exited`.
+		const processes =
+			processOf(id, account.id)?.phase === "launching"
+				? dropCopy(state.processes, id, account.id)
+				: state.processes;
+		set({ processes, progress: processes[id] ? state.progress : without(state.progress, id) });
 		const error = toAppError(err);
 		if (error.code === "needs_relogin") {
 			const current = getAccounts().accounts.find((a) => a.id === account.id);
-			if (current) openReloginDialog(current, returnFocus);
+			if (current) askRelogin(current, id, returnFocus ?? null, options?.world);
 			return;
 		}
 		if (error.code === "no_account") {
@@ -496,8 +719,40 @@ export async function launchInstance(
 		}
 		// Игру остановили, пока шла подготовка.
 		if (error.code === "cancelled") return;
+		if (error.code === "already_running" && error.details === "account") {
+			showSameAccountHere(account.username);
+			// Копия идёт, а мы о ней не знали.
+			void restoreRunning();
+			return;
+		}
+		if (error.code === "instance_busy" && error.details === "starting") {
+			toast(i18n.t("launchPick.waitFirst"));
+			return;
+		}
 		toast.error(errorText(error), launchToastAction(error, id));
 	}
+}
+
+function showSameAccountHere(nick: string) {
+	toast.error(i18n.t("toasts.sameAccountHere", { nick }), {
+		description: i18n.t("toasts.sameAccountHereHint"),
+	});
+}
+
+/** Каждая копия берёт свою «память сборки»: больше 80 % ОЗУ — предупреждаем, запуск не держим. */
+async function warnMemory() {
+	const settings = await ensureMemoryInfo();
+	const total = settings.memory.value?.totalMb;
+	const fallback = defaultMemory(settings)?.maxMb;
+	if (!total || !fallback) return;
+	let used = 0;
+	for (const { instanceId } of allCopies()) {
+		used += findInstance(instanceId)?.memory?.maxMb ?? fallback;
+	}
+	if (used <= total * 0.8) return;
+	toast.warning(i18n.t("toasts.memory"), {
+		description: i18n.t("toasts.memoryHint", { used: formatMemory(used), total: formatMemory(total) }),
+	});
 }
 
 export function isDiskProblem(error: AppError) {
@@ -525,7 +780,7 @@ export const INSTANCE_JAVA_FIELD_ID = "instance-java";
 
 let javaFocusSeq = 0;
 
-/** Ведёт туда, где Java этой сборки можно поменять: своя Java — настройки сборки, общая — Настройки → «Игра». */
+/** Ведёт туда, где Java этой сборки можно поменять: своя Java — настройки сборки, общая — Настройки → «Java». */
 export function focusJavaSetting(id: string) {
 	const instance = state.instances.find((item) => item.id === id);
 	const major = instance ? instanceJavaMajor(instance) : null;
@@ -544,24 +799,12 @@ export function focusJavaSetting(id: string) {
 		return;
 	}
 
-	navigate("/settings");
-	waitForElement(
-		seq,
-		"/settings",
-		() => document.getElementById(settingsJavaFieldId(globalMajor)),
-		() => document.getElementById(SETTINGS_JAVA_ROWS_ID),
-	);
+	openSettings("java", settingsJavaFieldId(globalMajor), SETTINGS_JAVA_ROWS_ID);
 }
 
-/** Страница появляется после анимации ухода прежней, а строки Java — после поиска Java: ждём до 10 с. */
-function waitForElement(
-	seq: number,
-	route: string,
-	find: () => HTMLElement | null,
-	placeholder?: () => HTMLElement | null,
-) {
+/** Страница появляется после анимации ухода прежней: ждём до 10 с. */
+function waitForElement(seq: number, route: string, find: () => HTMLElement | null) {
 	let tries = 0;
-	let scrolledToPlaceholder = false;
 	const tick = () => {
 		if (seq !== javaFocusSeq || getRoute() !== route) return;
 		const field = find();
@@ -569,11 +812,6 @@ function waitForElement(
 			field.scrollIntoView({ block: "center" });
 			field.focus({ preventScroll: true });
 			return;
-		}
-		const near = placeholder?.();
-		if (near && !scrolledToPlaceholder) {
-			near.scrollIntoView({ block: "start" });
-			scrolledToPlaceholder = true;
 		}
 		if (++tries < 200) setTimeout(tick, 50);
 	};
@@ -589,6 +827,29 @@ export async function installInstance(id: string, mode?: InstallMode) {
 	}
 }
 
+export type { VersionChange };
+
+/** Новая версия ставится задачей установки; до её успеха сборка остаётся на прежней. */
+function versionChangeLabel(change: VersionChange) {
+	const loader = change.loader.kind === "vanilla" ? null : change.loader;
+	return loader
+		? `${change.gameVersion} · ${LOADER_NAMES[loader.kind]} ${loader.version ?? ""}`.trim()
+		: `${change.gameVersion} · ${LOADER_NAMES.vanilla}`;
+}
+
+export async function changeInstanceVersion(id: string, change: VersionChange): Promise<boolean> {
+	// До вызова: ядро шлёт события задачи раньше ответа команды.
+	set({ versionChanges: { ...state.versionChanges, [id]: change } });
+	try {
+		await instancesApi.changeVersion(id, change);
+		return true;
+	} catch (err) {
+		set({ versionChanges: without(state.versionChanges, id) });
+		showError(err);
+		return false;
+	}
+}
+
 export async function cancelInstall(id: string) {
 	set({ cancelling: { ...state.cancelling, [id]: true } });
 	try {
@@ -599,14 +860,23 @@ export async function cancelInstall(id: string) {
 	}
 }
 
-export async function stopInstance(id: string): Promise<boolean> {
+/** Без `accountId` — все копии сборки. */
+export async function stopInstance(id: string, accountId?: string): Promise<boolean> {
 	try {
-		await instancesApi.kill(id);
+		await instancesApi.kill(id, accountId);
 		return true;
 	} catch (err) {
 		showError(err);
 		return false;
 	}
+}
+
+/** Все копии всех сборок; ошибку показываем одну. */
+export async function stopAllGames(): Promise<boolean> {
+	const results = await Promise.allSettled(Object.keys(state.processes).map((id) => instancesApi.kill(id)));
+	const failed = results.find((result) => result.status === "rejected");
+	if (failed) showError(failed.reason);
+	return !failed;
 }
 
 export async function openInstanceFolder(id: string, sub?: InstanceSubfolder, select?: string) {
@@ -716,7 +986,8 @@ export async function removeInstance(id: string): Promise<boolean> {
 	try {
 		await instancesApi.remove(id);
 		applyList(state.instances.filter((i) => i.id !== id));
-		logTails.delete(id);
+		for (const pair of [...logTails.keys()]) if (pair.startsWith(`${id}\n`)) logTails.delete(pair);
+		forgetAccount(id);
 		if (instance) toast(i18n.t("toasts.deleted", { name: instance.name }));
 		return true;
 	} catch (err) {
@@ -773,7 +1044,9 @@ export function useNow(active: boolean, interval = 60_000): number {
 
 /* Диалоги сборок открываются с разных страниц и из тостов, поэтому общие. */
 
-export type InstanceDialogKind = "create" | "rename" | "reinstall" | "remove" | "stop" | "crash";
+/** `stopMany` — остановка, когда идёт несколько копий: список копий. */
+export type InstanceDialogKind =
+	"create" | "rename" | "reinstall" | "remove" | "stop" | "stopMany" | "stopAll" | "crash";
 
 export type CreatePreset = {
 	gameVersion?: string;
@@ -801,6 +1074,8 @@ export type InstanceDialogs = {
 	leaveAfterRemove: boolean;
 	returnFocus: HTMLElement | null;
 	createPreset: CreatePreset | null;
+	/** `stop` с одной копией: какую останавливать, даже если за это время запустится вторая. */
+	stopKey: string | null;
 };
 
 let dialogs: InstanceDialogs = {
@@ -812,6 +1087,7 @@ let dialogs: InstanceDialogs = {
 	leaveAfterRemove: false,
 	returnFocus: null,
 	createPreset: null,
+	stopKey: null,
 };
 const dialogListeners = new Set<() => void>();
 
@@ -821,18 +1097,23 @@ function setDialogs(next: InstanceDialogs) {
 }
 
 export function openInstanceDialog(
-	kind: Exclude<InstanceDialogKind, "crash">,
+	kind: Exclude<InstanceDialogKind, "crash" | "stopMany">,
 	instanceId: string | null,
 	options?: {
 		returnFocus?: HTMLElement | null;
 		leaveAfterRemove?: boolean;
 		createPreset?: CreatePreset | null;
+		/** `stop` одной копии — даже если у сборки идут другие. */
+		stopKey?: string;
 	},
 ) {
 	if (kind === "create") revalidateVersions();
+	const copies = kind === "stop" && instanceId ? copiesOf(instanceId) : [];
+	const single = options?.stopKey !== undefined;
 	setDialogs({
 		open: true,
-		kind,
+		kind: !single && copies.length > 1 ? "stopMany" : kind,
+		stopKey: options?.stopKey ?? (copies.length === 1 ? copies[0].key : null),
 		instanceId,
 		session: dialogs.session + 1,
 		crash: null,
@@ -846,14 +1127,33 @@ export function openCreateInstanceDialog(returnFocus?: HTMLElement | null, prese
 	openInstanceDialog("create", null, { returnFocus, createPreset: preset ?? null });
 }
 
+/** «Остановить все»: все копии всех сборок. */
+export function openStopAllDialog(returnFocus?: HTMLElement | null) {
+	setDialogs({
+		...dialogs,
+		open: true,
+		kind: "stopAll",
+		instanceId: null,
+		session: dialogs.session + 1,
+		crash: null,
+		leaveAfterRemove: false,
+		returnFocus: returnFocus ?? (document.activeElement as HTMLElement | null),
+		createPreset: null,
+		stopKey: null,
+	});
+}
+
 function logText(line: LogLine) {
 	return line.time ? `[${line.time}] ${line.text}` : line.text;
 }
 
-export async function openCrashDialog(id: string, exitCode: number | null) {
-	let lines = (logTails.get(id) ?? []).map(logText);
+/** `key` — копия игры; без него — последняя вышедшая. */
+export async function openCrashDialog(id: string, exitCode: number | null, key?: string) {
+	const exit = lastExitOf(id, key);
+	const copy = key ?? exit?.key;
+	let lines = (copy !== undefined ? (logTails.get(pairKey(id, copy)) ?? []) : []).map(logText);
 	try {
-		const log = await instancesApi.log(id);
+		const log = await instancesApi.log(id, copy);
 		if (log.length) lines = log.slice(-LOG_TAIL).map(logText);
 	} catch (err) {
 		console.error("instance_log", err);
@@ -866,12 +1166,13 @@ export async function openCrashDialog(id: string, exitCode: number | null) {
 		crash: {
 			exitCode,
 			lines,
-			account: state.lastExits[id]?.account ?? null,
-			recovered: state.lastExits[id]?.recovered === true,
+			account: exit?.account ?? null,
+			recovered: exit?.recovered === true,
 		},
 		leaveAfterRemove: false,
 		returnFocus: null,
 		createPreset: null,
+		stopKey: null,
 	});
 }
 
@@ -899,89 +1200,83 @@ export function getInstanceDialogs(): InstanceDialogs {
 	return dialogs;
 }
 
-/* Второй запуск с того же аккаунта: спросить, за кого играть. */
+/* С какого аккаунта сборку запускали последний раз: ядро этого не хранит. */
 
-const WARN_KEY = "warn-same-account";
-let warnSameAccount = readStorage(WARN_KEY) !== "off";
-const warnListeners = new Set<() => void>();
+const LAST_ACCOUNTS_KEY = "instance-accounts";
+// Устаревшая настройка «Предупреждать о второй игре с того же аккаунта»: её заменило окно выбора аккаунта.
+writeStorage("warn-same-account", null);
 
-function sameAccountWarning() {
-	return warnSameAccount;
+function readLastAccounts(): Record<string, string> {
+	try {
+		const parsed: unknown = JSON.parse(readStorage(LAST_ACCOUNTS_KEY) ?? "{}");
+		return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+	} catch {
+		return {};
+	}
 }
 
-export function setSameAccountWarning(on: boolean) {
-	warnSameAccount = on;
-	writeStorage(WARN_KEY, on ? null : "off");
-	for (const listener of warnListeners) listener();
+function rememberAccount(instanceId: string, accountId: string) {
+	const all = readLastAccounts();
+	if (all[instanceId] === accountId) return;
+	writeStorage(LAST_ACCOUNTS_KEY, JSON.stringify({ ...all, [instanceId]: accountId }));
 }
 
-export function useSameAccountWarning(): boolean {
-	return useSyncExternalStore(
-		(listener) => {
-			warnListeners.add(listener);
-			return () => warnListeners.delete(listener);
-		},
-		() => warnSameAccount,
-	);
+function forgetAccount(instanceId: string) {
+	const all = readLastAccounts();
+	if (!(instanceId in all)) return;
+	delete all[instanceId];
+	writeStorage(LAST_ACCOUNTS_KEY, JSON.stringify(all));
 }
 
-export type LaunchAsDialog = {
+export function lastAccountOf(instanceId: string): string | null {
+	return readLastAccounts()[instanceId] ?? null;
+}
+
+/* Окно «Играть в {name}»: выбор аккаунта при 2+ аккаунтах. */
+
+export type LaunchPick = {
 	open: boolean;
 	session: number;
 	instanceId: string | null;
-	/** Аккаунт, которым собирались запустить. */
-	accountId: string | null;
-	/** Выбран явно: он выделен по умолчанию, а не первый свободный. */
-	explicit: boolean;
 	world: string | null;
 	returnFocus: HTMLElement | null;
 };
 
-let launchAs: LaunchAsDialog = {
+let launchPick: LaunchPick = {
 	open: false,
 	session: 0,
 	instanceId: null,
-	accountId: null,
-	explicit: false,
 	world: null,
 	returnFocus: null,
 };
-const launchAsListeners = new Set<() => void>();
+const launchPickListeners = new Set<() => void>();
 
-function setLaunchAs(next: LaunchAsDialog) {
-	launchAs = next;
-	for (const listener of launchAsListeners) listener();
+function setLaunchPick(next: LaunchPick) {
+	launchPick = next;
+	for (const listener of launchPickListeners) listener();
 }
 
-function openLaunchAsDialog(
-	instanceId: string,
-	accountId: string,
-	explicit: boolean,
-	world: string | null,
-	returnFocus: HTMLElement | null,
-) {
-	setLaunchAs({
+function openLaunchPick(instanceId: string, world: string | null, returnFocus: HTMLElement | null) {
+	setLaunchPick({
 		open: true,
-		session: launchAs.session + 1,
+		session: launchPick.session + 1,
 		instanceId,
-		accountId,
-		explicit,
 		world,
 		returnFocus: returnFocus ?? (document.activeElement as HTMLElement | null),
 	});
 }
 
-export function closeLaunchAsDialog() {
-	setLaunchAs({ ...launchAs, open: false });
+export function closeLaunchPick() {
+	setLaunchPick({ ...launchPick, open: false });
 }
 
-export function useLaunchAsDialog(): LaunchAsDialog {
+export function useLaunchPick(): LaunchPick {
 	return useSyncExternalStore(
 		(listener) => {
-			launchAsListeners.add(listener);
-			return () => launchAsListeners.delete(listener);
+			launchPickListeners.add(listener);
+			return () => launchPickListeners.delete(listener);
 		},
-		() => launchAs,
+		() => launchPick,
 	);
 }
 

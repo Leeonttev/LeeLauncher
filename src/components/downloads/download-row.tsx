@@ -16,7 +16,7 @@ import { linkFocusRing, stretchedLink } from "@/components/instances/instance-li
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Download, Instance } from "@/lib/api";
-import { coverOf } from "@/lib/covers";
+import { coverArt } from "@/lib/covers";
 import { cancelDownload, dismissDownload, retryDownload, setDownloadsOpen } from "@/lib/downloads";
 import { errorText, toAppError } from "@/lib/errors";
 import { formatAgo, formatBytes, formatDuration } from "@/lib/format";
@@ -253,7 +253,7 @@ function RowIcon({ download, instance }: { download: Download; instance: Instanc
 		return <ProjectIcon url={download.iconUrl ?? null} type="modpack" size={40} />;
 	}
 	if (instance) {
-		return <InstanceThumb scene={coverOf(instance)} size={40} />;
+		return <InstanceThumb art={coverArt(instance)} size={40} />;
 	}
 	return (
 		<span

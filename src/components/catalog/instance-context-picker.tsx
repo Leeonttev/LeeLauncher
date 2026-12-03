@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { Instance } from "@/lib/api";
-import { coverOf } from "@/lib/covers";
+import { coverArt } from "@/lib/covers";
 import { compareRecent } from "@/lib/instances";
 import { versionLabel } from "@/lib/loaders";
 import { cn } from "@/lib/utils";
@@ -67,7 +67,7 @@ export function InstanceContextPicker({
 					setOpen(false);
 				}}
 			>
-				<InstanceThumb scene={coverOf(instance)} size={40} />
+				<InstanceThumb art={coverArt(instance)} size={40} />
 				<span className="min-w-0 flex-1">
 					<span
 						className={cn("block truncate text-sm/5", active ? "font-semibold" : "font-medium")}
@@ -106,7 +106,7 @@ export function InstanceContextPicker({
 					)}
 					{value && (
 						<InstanceThumb
-							scene={coverOf(value)}
+							art={coverArt(value)}
 							size={size === "compact" ? 24 : size === "page" ? 32 : 40}
 							className="rounded-full"
 						/>

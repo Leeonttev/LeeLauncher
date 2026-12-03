@@ -2,6 +2,15 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+/// Импорты установщика, которых нет в KnownDLLs.
+const DELAY_LOAD: &[&str] = &[
+	"d2d1.dll",
+	"dwrite.dll",
+	"dwmapi.dll",
+	"urlmon.dll",
+	"bcryptprimitives.dll",
+];
+
 fn main() {
 	let out = PathBuf::from(env::var("OUT_DIR").unwrap());
 	let app_toml = "../src-tauri/Cargo.toml";
@@ -43,6 +52,25 @@ fn main() {
 		None => Vec::new(),
 	};
 	fs::write(out.join("webview2.bin"), webview).unwrap();
+
+	// Установщик запускают из «Загрузок»: DLL рядом с ним не должны подхватываться.
+	// CRT — статический (`.cargo/config.toml`), иначе нужен VCRUNTIME140.dll рядом или в системе.
+	let static_crt = env::var("CARGO_CFG_TARGET_FEATURE")
+		.unwrap_or_default()
+		.split(',')
+		.any(|f| f == "crt-static");
+	if env::var("PROFILE").as_deref() == Ok("release") && !static_crt {
+		panic!("установщик собирается только со статическим CRT: cargo build из папки installer");
+	}
+	if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+		// Зависимости ищутся только в System32 (LOAD_LIBRARY_SEARCH_SYSTEM32).
+		println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+		// DLL не из KnownDLLs грузятся при первом вызове, уже после SetDefaultDllDirectories в main.
+		for dll in DELAY_LOAD {
+			println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+		}
+		println!("cargo:rustc-link-arg-bins=delayimp.lib");
+	}
 
 	println!("cargo:rerun-if-changed=installer.rc");
 	println!("cargo:rerun-if-changed=installer.manifest");

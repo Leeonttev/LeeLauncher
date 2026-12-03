@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-instance-change-version"
+description = "Enables the instance_change_version command without any pre-configured scope."
+commands.allow = ["instance_change_version"]
+
+[[permission]]
+identifier = "deny-instance-change-version"
+description = "Denies the instance_change_version command without any pre-configured scope."
+commands.deny = ["instance_change_version"]

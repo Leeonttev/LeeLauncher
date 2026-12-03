@@ -18,6 +18,7 @@ import {
 	type ResolveView,
 } from "@/lib/api";
 import {
+	checkContentUpdates,
 	fileRef,
 	findProjectItem,
 	getContentCache,
@@ -82,11 +83,15 @@ export type DepsDialog = {
 	returnFocus: HTMLElement | null;
 };
 
+/** `versionId: null` — версия ещё не выбрана (лучшая подходящая) или их несколько. */
+type Pending = { versionId: string | null };
+type PendingError = { error: AppError; versionId: string | null; retry: () => void };
+
 type UiState = {
-	/** Ключ `сборка:проект`. */
-	pending: Record<string, true>;
+	/** Ключ `сборка:проект`; проверять наличие ключа. */
+	pending: Record<string, Pending>;
 	/** Ошибка до появления задачи загрузок. */
-	errors: Record<string, AppError>;
+	errors: Record<string, PendingError>;
 	dialog: DepsDialog;
 };
 
@@ -182,9 +187,16 @@ function startTracking(download: Download, instanceId: string, title: string) {
 	else tracked.set(download.id, info);
 }
 
-function failed(key: string, err: unknown, retry: () => void) {
+function begin(key: string, versionId: string | null) {
+	set({ pending: { ...ui.pending, [key]: { versionId } }, errors: without(ui.errors, key) });
+}
+
+function failed(key: string, versionId: string | null, err: unknown, retry: () => void) {
 	const error = toAppError(err);
-	set({ pending: without(ui.pending, key), errors: { ...ui.errors, [key]: error } });
+	set({
+		pending: without(ui.pending, key),
+		errors: { ...ui.errors, [key]: { error, versionId, retry } },
+	});
 	toast.error(errorText(error), { action: { label: i18n.t("catalog.install.retry"), onClick: retry } });
 }
 
@@ -200,7 +212,11 @@ function applyResult(
 	if (result.download) startTracking(result.download, instanceId, title);
 	if (result.manual.length)
 		void openManualDialog(instanceId, pass ? result.manual : undefined, returnFocus);
-	else if (!result.download) void loadContent(instanceId);
+	else if (!result.download) {
+		void loadContent(instanceId);
+		// Обновлять было нечего: записанное обновление ядро сняло — ищем настоящее заново.
+		if (!pass && !result.failedSources?.length) void checkContentUpdates(instanceId, true);
+	}
 	if (!pass && result.manual.length) void loadManual(instanceId);
 	const text = failuresText(
 		uniqueFailures(result.failedSources),
@@ -258,13 +274,14 @@ export function failuresText(
 
 async function runInstall(target: InstallTarget, optional?: string[], returnFocus?: HTMLElement | null) {
 	const key = keyOf(target.instanceId, target.project.id);
-	set({ pending: { ...ui.pending, [key]: true }, errors: without(ui.errors, key) });
+	const versionId = target.versionId ?? null;
+	begin(key, versionId);
 	try {
 		const result = await catalogApi.install(target.instanceId, requestOf(target, optional));
 		set({ pending: without(ui.pending, key) });
 		applyResult(result, target.instanceId, target.project.title, true, returnFocus);
 	} catch (err) {
-		failed(key, err, () => void runInstall(target, optional));
+		failed(key, versionId, err, () => void runInstall(target, optional));
 	}
 }
 
@@ -274,16 +291,26 @@ export function manualDependencies(view: ResolveView) {
 	);
 }
 
+/** Проект уже ставится в сборку (запрос, окно зависимостей или задача): вторую версию не запускаем. */
+function projectBusy(instanceId: string, project: ProjectRef) {
+	if (keyOf(instanceId, project.id) in ui.pending) return true;
+	const dialog = ui.dialog.open ? ui.dialog.target : null;
+	if (dialog?.instanceId === instanceId && dialog.project.id === project.id) return true;
+	const downloads = getDownloads();
+	return projectIds(project).some((id) => activeTask(downloads, instanceId, id));
+}
+
 /** Окно зависимостей — только если есть что выбрать, конфликты, недостающее или файлы «только с сайта». */
 export async function installProject(target: InstallTarget, returnFocus?: HTMLElement | null) {
+	if (projectBusy(target.instanceId, target.project)) return;
 	const key = keyOf(target.instanceId, target.project.id);
-	if (ui.pending[key]) return;
-	set({ pending: { ...ui.pending, [key]: true }, errors: without(ui.errors, key) });
+	const versionId = target.versionId ?? null;
+	begin(key, versionId);
 	let view: ResolveView;
 	try {
 		view = await catalogApi.resolve(target.instanceId, requestOf(target));
 	} catch (err) {
-		failed(key, err, () => void installProject(target));
+		failed(key, versionId, err, () => void installProject(target));
 		return;
 	}
 	set({ pending: without(ui.pending, key) });
@@ -325,13 +352,14 @@ export async function updateProjectItem(
 	const projectId = item.project?.id;
 	if (!projectId) return;
 	const key = keyOf(instanceId, projectId);
-	set({ pending: { ...ui.pending, [key]: true }, errors: without(ui.errors, key) });
+	const versionId = item.update?.versionId ?? null;
+	begin(key, versionId);
 	try {
 		const result = await contentApi.update(instanceId, [fileRef(item)]);
 		set({ pending: without(ui.pending, key) });
 		applyResult(result, instanceId, item.project?.title ?? item.file, false, returnFocus, [item]);
 	} catch (err) {
-		failed(key, err, () => void updateProjectItem(instanceId, item, returnFocus));
+		failed(key, versionId, err, () => void updateProjectItem(instanceId, item, returnFocus));
 	}
 }
 
@@ -341,8 +369,8 @@ export function updateAllKey(instanceId: string) {
 
 export async function updateAllContent(instanceId: string, returnFocus?: HTMLElement | null) {
 	const key = updateAllKey(instanceId);
-	if (ui.pending[key]) return;
-	set({ pending: { ...ui.pending, [key]: true }, errors: without(ui.errors, key) });
+	if (key in ui.pending) return;
+	begin(key, null);
 	const entry = getContentCache()[instanceId];
 	const targets = entry?.status === "ready" ? entry.items.filter((item) => item.update) : [];
 	try {
@@ -357,12 +385,12 @@ export async function updateAllContent(instanceId: string, returnFocus?: HTMLEle
 			targets,
 		);
 	} catch (err) {
-		failed(key, err, () => void updateAllContent(instanceId, returnFocus));
+		failed(key, null, err, () => void updateAllContent(instanceId, returnFocus));
 	}
 }
 
 export function contentBusy(ui: UiState, downloads: DownloadsStore, instanceId: string, projectId: string) {
-	if (ui.pending[keyOf(instanceId, projectId)] || ui.pending[updateAllKey(instanceId)]) return true;
+	if (keyOf(instanceId, projectId) in ui.pending || updateAllKey(instanceId) in ui.pending) return true;
 	return downloads.items.some(
 		(d) =>
 			d.kind === "content" &&
@@ -387,8 +415,11 @@ export function useInstallUi(): UiState {
 
 export type InstallButtonState =
 	| { kind: "pick" }
-	| { kind: "install" }
+	/** `replaces` — у строки версии: какую установленную версию она заменит. */
+	| { kind: "install"; replaces?: string | null }
 	| { kind: "installing"; percent: number | null }
+	/** Ставится другая версия этого проекта; `versionNumber` — какая, если известно. */
+	| { kind: "busy"; versionNumber: string | null }
 	| { kind: "installed"; item: ContentItem | null }
 	| { kind: "update"; item: ContentItem | null }
 	/** `null` — нужен загрузчик модов (ванильная сборка). */
@@ -432,6 +463,10 @@ function incompatibleTarget(
 	return instance.gameVersion;
 }
 
+function projectIds(project: ProjectRef) {
+	return [project.id, ...(project.alsoOn ?? []).map((twin) => twin.id)];
+}
+
 function activeTask(downloads: DownloadsStore, instanceId: string, projectId: string) {
 	return downloads.items.find(
 		(d) =>
@@ -452,7 +487,10 @@ function failedTask(downloads: DownloadsStore, instanceId: string, projectId: st
 	);
 }
 
-/** С `versionId` «Установлена» — только если стоит именно эта версия. */
+/**
+ * С `versionId` — кнопка строки версии: «Установлена» — только если стоит именно эта версия,
+ * спиннер — только у версии, которая ставится, у остальных строк — «занято».
+ */
 export function installButtonState(args: {
 	project: ProjectRef & { install?: ContentInstallState };
 	instance: Instance | null;
@@ -464,24 +502,42 @@ export function installButtonState(args: {
 	versionId?: string;
 	versionInstalled?: boolean;
 }): InstallButtonState {
-	const { project, instance, content, downloads } = args;
+	const { project, instance, content, downloads, versionId } = args;
 	if (!instance) return { kind: "pick" };
 	const status = statusOf(instance, args.instances);
 	if (status === "queued" || status === "installing") return { kind: "waitInstance" };
 
 	const key = keyOf(instance.id, project.id);
 	const twins = project.alsoOn ?? [];
-	const task = [project.id, ...twins.map((twin) => twin.id)]
-		.map((id) => activeTask(downloads, instance.id, id))
-		.find(Boolean);
-	if (task) return { kind: "installing", percent: task.state === "running" ? task.percent : null };
-	if (args.ui.pending[key]) return { kind: "installing", percent: null };
-
 	// Проект мог встать из другого каталога.
 	const item =
 		findProjectItem(content, project.id) ??
 		twins.map((twin) => findProjectItem(content, twin.id)).find(Boolean) ??
 		null;
+	const ready = content?.status === "ready";
+	// `version.installed` из списка версий после установки не перечитывается: верим ему, пока нет списка сборки.
+	const rowInstalled =
+		versionId !== undefined &&
+		project.type !== "world" &&
+		(item?.project?.versionId === versionId || (!ready && Boolean(args.versionInstalled)));
+
+	const task = projectIds(project)
+		.map((id) => activeTask(downloads, instance.id, id))
+		.find(Boolean);
+	const pending = key in args.ui.pending ? args.ui.pending[key] : undefined;
+	if (task || pending) {
+		const installing: InstallButtonState = {
+			kind: "installing",
+			percent: task?.state === "running" ? task.percent : null,
+		};
+		if (versionId === undefined) return installing;
+		// `undefined` — ядро версию не сообщает; `null` — лучшая версия ещё выбирается.
+		const busyVersion = task ? task.content?.versionId : pending?.versionId;
+		if (busyVersion === versionId) return installing;
+		if (rowInstalled) return { kind: "installed", item };
+		return { kind: "busy", versionNumber: task?.content?.versionNumber ?? null };
+	}
+
 	if (project.type === "world") {
 		// Мир ставится копией; «Установлен» — если в сборке есть мир из этого проекта.
 		const worlds = args.worlds;
@@ -491,23 +547,24 @@ export function installButtonState(args: {
 						(w) => w.source?.projectId === project.id && w.source.source === project.source,
 					)
 				: project.install?.kind === "installed";
-		if (placed && !args.versionId) return { kind: "installed", item: null };
-	} else if (args.versionId) {
-		if (args.versionInstalled || item?.project?.versionId === args.versionId)
-			return { kind: "installed", item };
+		if (placed && versionId === undefined) return { kind: "installed", item: null };
+	} else if (versionId !== undefined) {
+		if (rowInstalled) return { kind: "installed", item };
 	} else if (item) {
 		return item.update ? { kind: "update", item } : { kind: "installed", item };
-	} else if (!content || content.status !== "ready") {
+	} else if (!ready) {
 		// Список сборки ещё не прочитан — верим поиску.
 		const kinds = [project.install?.kind, ...twins.map((twin) => twin.install?.kind)];
 		if (kinds.includes("installed")) return { kind: "installed", item: null };
 		if (kinds.includes("update")) return { kind: "update", item: null };
 	}
 
+	// Ошибка версии — только в её строке (и в шапке, где версии нет).
 	const error = args.ui.errors[key];
-	if (error) return { kind: "error", error, retry: () => void installProject(targetOf(args)) };
+	if (error && (versionId === undefined || error.versionId === versionId))
+		return { kind: "error", error: error.error, retry: error.retry };
 	const failedDownload = failedTask(downloads, instance.id, project.id);
-	if (failedDownload) {
+	if (failedDownload && (versionId === undefined || failedDownload.content?.versionId === versionId)) {
 		return {
 			kind: "error",
 			error: failedDownload.error ?? toAppError(null),
@@ -515,20 +572,15 @@ export function installButtonState(args: {
 		};
 	}
 
-	const fromSearch = args.versionId ? undefined : incompatibleTarget(project.install, instance);
+	const fromSearch = versionId !== undefined ? undefined : incompatibleTarget(project.install, instance);
 	if (fromSearch !== undefined) return { kind: "incompatible", target: fromSearch };
 	if (!project.install) {
 		const guess = incompatibilityOf(project, instance);
 		if (guess)
 			return { kind: "incompatible", target: guess.kind === "needs_loader" ? null : guess.target };
 	}
-	return project.siteOnly ? { kind: "siteOnly" } : { kind: "install" };
-}
-
-function targetOf(args: {
-	project: ProjectRef;
-	instance: Instance | null;
-	versionId?: string;
-}): InstallTarget {
-	return { instanceId: args.instance?.id ?? "", project: args.project, versionId: args.versionId };
+	if (project.siteOnly) return { kind: "siteOnly" };
+	const replaces =
+		versionId !== undefined && project.type !== "world" ? (item?.project?.versionNumber ?? null) : null;
+	return { kind: "install", replaces };
 }

@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { stretchedLink } from "@/components/instances/instance-link";
-import { InstanceCover, InstanceThumb } from "@/components/instances/instance-cover";
+import { CoverIcon, CoverImage, InstanceCover, InstanceThumb } from "@/components/instances/instance-cover";
 import { InstanceMeta } from "@/components/instances/instance-meta";
 import { onCoverButton, PlayButton } from "@/components/instances/play-button";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Instance } from "@/lib/api";
 import { useAppearance } from "@/lib/appearance";
-import { coverOf } from "@/lib/covers";
+import { coverArt, isPicture } from "@/lib/covers";
 import { openCreateInstanceDialog } from "@/lib/instances";
 import { versionLabel } from "@/lib/loaders";
 import { instancePath, navigate } from "@/lib/router";
@@ -23,6 +23,17 @@ const bannerFocusRing =
 
 const scrim =
 	"pointer-events-none absolute inset-0 bg-linear-to-r from-cover-scrim/80 via-cover-scrim/35 to-transparent";
+/** Своя картинка бывает светлой: затемнение сильнее и ещё снизу. */
+const pictureScrim =
+	"pointer-events-none absolute inset-0 bg-linear-to-r from-cover-scrim/80 via-cover-scrim/45 via-45% to-cover-scrim/10";
+const pictureScrimBottom =
+	"pointer-events-none absolute inset-0 bg-linear-to-t from-cover-scrim/45 to-transparent to-60%";
+/**
+ * Своя картинка во весь баннер (вид «Картинка») бывает со своим текстом и светлыми пятнами:
+ * под текстом не меньше 57 % чёрного — белый держит 4,5:1 даже на белом.
+ */
+const imageScrim =
+	"pointer-events-none absolute inset-0 bg-linear-to-r from-cover-scrim/90 via-cover-scrim/70 via-60% to-cover-scrim/45";
 
 export function HomeHero({
 	greeting,
@@ -38,6 +49,7 @@ export function HomeHero({
 	const { reduceMotion } = useAppearance();
 
 	const fade = { duration: reduceMotion ? 0 : 0.2 };
+	const art = coverArt(instance);
 
 	// Текст не позиционирован, чтобы `::after` ссылки растягивался на весь баннер; обложка лежит под ним (`-z-10` в `isolate`).
 	return (
@@ -57,13 +69,15 @@ export function HomeHero({
 					transition={fade}
 					className="absolute inset-0 -z-10"
 				>
-					<InstanceCover
-						scene={coverOf(instance)}
-						variant="wide"
-						parallax
-						className="absolute inset-0"
-					/>
-					<div aria-hidden className={scrim} />
+					<CoverImage art={art} variant="wide" parallax className="absolute inset-0" />
+					{isPicture(art) ? (
+						<>
+							<div aria-hidden className={art.kind === "image" ? imageScrim : pictureScrim} />
+							<div aria-hidden className={pictureScrimBottom} />
+						</>
+					) : (
+						<div aria-hidden className={scrim} />
+					)}
 				</motion.div>
 			</AnimatePresence>
 
@@ -72,21 +86,24 @@ export function HomeHero({
 				initial={{ opacity: 0 }}
 				animate={{ opacity: 1 }}
 				transition={fade}
-				className="min-w-0 flex-1"
+				className="flex min-w-0 flex-1 items-end gap-4"
 			>
-				<h1 className="truncate text-sm font-medium text-on-cover/80">{greeting}</h1>
-				<button
-					type="button"
-					data-link
-					// Без позиционирования, `filter` и `transform`: иначе `::after` ссылки сожмётся до кнопки.
-					className={cn("block max-w-full text-on-cover", stretchedLink)}
-					onClick={() => navigate(instancePath(instance.id))}
-				>
-					<span className="block truncate text-[28px]/[34px] font-semibold tracking-[-0.025em]">
-						{instance.name}
-					</span>
-				</button>
-				<InstanceMeta instance={instance} variant="banner" className="mt-1" />
+				{art.kind === "icon" && <CoverIcon src={art.icon} size={72} />}
+				<div className="min-w-0 flex-1">
+					<h1 className="truncate text-sm font-medium text-on-cover/80">{greeting}</h1>
+					<button
+						type="button"
+						data-link
+						// Без позиционирования, `filter` и `transform`: иначе `::after` ссылки сожмётся до кнопки.
+						className={cn("block max-w-full text-on-cover", stretchedLink)}
+						onClick={() => navigate(instancePath(instance.id))}
+					>
+						<span className="block truncate text-[28px]/[34px] font-semibold tracking-[-0.025em]">
+							{instance.name}
+						</span>
+					</button>
+					<InstanceMeta instance={instance} variant="banner" className="mt-1" />
+				</div>
 			</motion.div>
 
 			{instances.length > 1 && (
@@ -140,7 +157,7 @@ function OtherInstance({
 									setOpen(false);
 								}}
 							>
-								<InstanceThumb scene={coverOf(instance)} size={32} />
+								<InstanceThumb art={coverArt(instance)} size={32} />
 								<span className="min-w-0 flex-1">
 									<span className="block truncate text-sm/5 font-semibold">
 										{instance.name}

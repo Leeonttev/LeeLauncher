@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::covers::{CoverMode, CustomCover};
 use crate::error::{AppError, ErrorCode};
 use crate::fs_util;
 use crate::meta::LoaderKind;
@@ -203,6 +204,14 @@ pub struct Instance {
 	/// Обложка. В файле может не быть (старые сборки) — тогда [`InstanceCover::for_id`], см. [`load_one`].
 	#[serde(skip_deserializing, default = "placeholder_cover")]
 	pub cover: InstanceCover,
+	/// Что показывать: сцену `cover`, свою картинку или иконку модпака. Сцена остаётся запасной.
+	#[serde(default)]
+	pub cover_mode: CoverMode,
+	#[serde(default)]
+	pub custom_cover: Option<CustomCover>,
+	/// Иконка модпака (вид «Значок»), есть только у сборок из модпака со скачанной иконкой.
+	#[serde(default)]
+	pub modpack_cover: Option<CustomCover>,
 	/// Группа (один уровень). `null` — без группы.
 	#[serde(default)]
 	pub group: Option<String>,
@@ -278,6 +287,12 @@ pub struct InstancePatch {
 	pub jvm_args: Option<Option<String>>,
 	#[serde(default, deserialize_with = "nullable")]
 	pub resolution: Option<Option<GameWindow>>,
+	/// Обложка вместе со своей картинкой; применяет команда (нужны файлы).
+	#[serde(default)]
+	pub cover_choice: Option<crate::covers::CoverChoice>,
+	/// Только `null` — «Убрать картинку».
+	#[serde(default, deserialize_with = "nullable")]
+	pub custom_cover: Option<Option<serde_json::Value>>,
 }
 
 impl InstancePatch {
@@ -356,14 +371,24 @@ fn busy(id: &str) -> AppError {
 enum Activity {
 	/// Идёт установка; токен — её отмена.
 	Install(CancellationToken),
-	/// Игра запускается или запущена; токен — остановка процесса.
-	Run(CancellationToken),
+	/// Идут копии игры (по одной на аккаунт), в порядке запуска.
+	Run(Vec<RunCopy>),
 	/// Сборку копируют (`instance_duplicate`).
 	Copy,
 	/// Сборку удаляют (`instance_remove`): папка переименовывается.
 	Remove,
 	/// Меняются версия игры или загрузчик (`instance_update`).
 	Update,
+}
+
+/// Запущенная копия сборки: игра с одного аккаунта.
+#[derive(Debug, Clone)]
+struct RunCopy {
+	account_id: String,
+	/// Остановка процесса.
+	token: CancellationToken,
+	/// Процесс уже запущен (`running`); пока нет — другая копия не стартует.
+	started: bool,
 }
 
 /// Id сборки — имя её папки: только `a–z 0–9`, чтобы путь был безопасным.
@@ -402,6 +427,13 @@ fn write_instance(path: &Path, instance: &Instance) -> Result<(), AppError> {
 	let mut value = serde_json::to_value(&file).map_err(|e| AppError::storage(e.to_string()))?;
 	if let Some(map) = value.as_object_mut() {
 		map.remove("fontVulnerable");
+		for key in ["customCover", "modpackCover"] {
+			if let Some(cover) = map.get_mut(key).and_then(|c| c.as_object_mut()) {
+				for field in crate::covers::COMPUTED_FIELDS {
+					cover.remove(field);
+				}
+			}
+		}
 	}
 	let json = serde_json::to_vec_pretty(&value).map_err(|e| AppError::storage(e.to_string()))?;
 	fs_util::write_atomic(path, &json)
@@ -487,6 +519,22 @@ impl Instances {
 		}
 	}
 
+	/// Папки `cover/` загруженных сборок и файлы, на которые они ссылаются (для уборки).
+	pub fn cover_files(&self) -> Vec<(PathBuf, Vec<String>)> {
+		let Ok(items) = self.items.try_lock() else {
+			return Vec::new();
+		};
+		items
+			.iter()
+			.map(|i| {
+				(
+					crate::covers::instance_cover_dir(&self.layout, &i.id),
+					crate::covers::keys_of(i),
+				)
+			})
+			.collect()
+	}
+
 	/// Остатки `.trash-*` и `.copy-*` с прошлого запуска (отдаются один раз).
 	pub fn take_leftovers(&self) -> Vec<PathBuf> {
 		self.leftovers
@@ -497,6 +545,10 @@ impl Instances {
 
 	fn activity(&self, id: &str) -> Option<Activity> {
 		self.tasks.lock().ok().and_then(|t| t.get(id).cloned())
+	}
+
+	pub fn is_copying(&self, id: &str) -> bool {
+		matches!(self.activity(id), Some(Activity::Copy))
 	}
 
 	pub fn is_installing(&self, id: &str) -> bool {
@@ -513,6 +565,7 @@ impl Instances {
 			}
 			_ => false,
 		};
+		crate::covers::overlay(&self.layout, &mut instance);
 		instance
 	}
 
@@ -555,6 +608,9 @@ impl Instances {
 			game_version: game_version.to_owned(),
 			loader,
 			cover,
+			cover_mode: CoverMode::Scene,
+			custom_cover: None,
+			modpack_cover: None,
 			group,
 			created_at: now_iso(),
 			last_played_at: None,
@@ -641,6 +697,8 @@ impl Instances {
 					Some(cover) => InstanceCover::parse(cover)?,
 					None => InstanceCover::for_id(id),
 				};
+				// Выбор сцены показывает сцену; своя картинка и иконка модпака остаются.
+				inst.cover_mode = CoverMode::Scene;
 			}
 			if let Some(memory) = patch.memory {
 				inst.memory = memory.map(Memory::validate).transpose()?;
@@ -754,7 +812,12 @@ impl Instances {
 	}
 
 	async fn copy_instance(&self, id: &str, name: String) -> Result<Instance, AppError> {
-		let mut source = self.get(id).await?;
+		// Как в файле, без вычисляемых полей: копия получает те же `cover/` и режим обложки.
+		let mut source = {
+			let items = self.items.lock().await;
+			items.iter().find(|i| i.id == id).cloned()
+		}
+		.ok_or_else(|| not_found(id))?;
 		if source.install_state == InstallState::Installing {
 			source.install_state = if source.installed.is_some() {
 				InstallState::Installed
@@ -797,7 +860,7 @@ impl Instances {
 		.await
 		.map_err(|e| AppError::unknown(e.to_string()))??;
 		self.items.lock().await.push(instance.clone());
-		Ok(instance)
+		Ok(self.overlay(instance))
 	}
 
 	/// Сборка занята, пока жив guard.
@@ -851,35 +914,61 @@ impl Instances {
 		}
 	}
 
-	/// Начало запуска игры. Игра уже запущена — `already_running`, идёт установка — `instance_busy`.
+	/// Начало запуска копии игры с аккаунта `account_id`. Копия с этим аккаунтом уже идёт —
+	/// `already_running` (`details: "account"`); другая копия ещё не запустила процесс —
+	/// `instance_busy` (`details: "starting"`); идёт установка и т. п. — `instance_busy`.
 	/// Токен отменяется командой остановки.
-	pub fn begin_run(&self, id: &str) -> Result<CancellationToken, AppError> {
+	pub fn begin_run(&self, id: &str, account_id: &str) -> Result<CancellationToken, AppError> {
 		let mut tasks = self
 			.tasks
 			.lock()
 			.map_err(|_| AppError::unknown("tasks lock"))?;
-		match tasks.get(id) {
-			Some(Activity::Run(_)) => {
-				Err(AppError::coded(ErrorCode::AlreadyRunning, id.to_owned()))
+		let token = CancellationToken::new();
+		let copy = RunCopy {
+			account_id: account_id.to_owned(),
+			token: token.clone(),
+			started: false,
+		};
+		match tasks.get_mut(id) {
+			Some(Activity::Run(copies)) => {
+				if copies.iter().any(|c| c.account_id == account_id) {
+					return Err(AppError::coded(ErrorCode::AlreadyRunning, "account"));
+				}
+				if copies.iter().any(|c| !c.started) {
+					return Err(AppError::coded(ErrorCode::InstanceBusy, "starting"));
+				}
+				copies.push(copy);
 			}
-			Some(_) => Err(busy(id)),
+			Some(_) => return Err(busy(id)),
 			None => {
-				let token = CancellationToken::new();
-				tasks.insert(id.to_owned(), Activity::Run(token.clone()));
-				Ok(token)
+				tasks.insert(id.to_owned(), Activity::Run(vec![copy]));
+			}
+		}
+		Ok(token)
+	}
+
+	/// Процесс копии запущен: теперь может стартовать следующая копия.
+	pub fn run_started(&self, id: &str, account_id: &str) {
+		if let Ok(mut tasks) = self.tasks.lock()
+			&& let Some(Activity::Run(copies)) = tasks.get_mut(id)
+			&& let Some(copy) = copies.iter_mut().find(|c| c.account_id == account_id)
+		{
+			copy.started = true;
+		}
+	}
+
+	pub fn end_run(&self, id: &str, account_id: &str) {
+		if let Ok(mut tasks) = self.tasks.lock()
+			&& let Some(Activity::Run(copies)) = tasks.get_mut(id)
+		{
+			copies.retain(|c| c.account_id != account_id);
+			if copies.is_empty() {
+				tasks.remove(id);
 			}
 		}
 	}
 
-	pub fn end_run(&self, id: &str) {
-		if let Ok(mut tasks) = self.tasks.lock()
-			&& matches!(tasks.get(id), Some(Activity::Run(_)))
-		{
-			tasks.remove(id);
-		}
-	}
-
-	/// Игра запускается или запущена.
+	/// Хоть одна копия игры запускается или запущена.
 	pub fn is_running(&self, id: &str) -> bool {
 		matches!(self.activity(id), Some(Activity::Run(_)))
 	}
@@ -892,30 +981,54 @@ impl Instances {
 			.unwrap_or(false)
 	}
 
-	/// Останавливает все игры. Возвращает, сколько их было.
+	/// Сколько копий игр всех сборок запускается или запущено.
+	pub fn running_copies(&self) -> usize {
+		self.tasks
+			.lock()
+			.map(|tasks| {
+				tasks
+					.values()
+					.map(|a| match a {
+						Activity::Run(copies) => copies.len(),
+						_ => 0,
+					})
+					.sum()
+			})
+			.unwrap_or(0)
+	}
+
+	/// Останавливает все копии всех игр. Возвращает, сколько их было.
 	pub fn kill_all(&self) -> usize {
 		let Ok(tasks) = self.tasks.lock() else {
 			return 0;
 		};
 		let mut count = 0;
 		for activity in tasks.values() {
-			if let Activity::Run(token) = activity {
-				token.cancel();
-				count += 1;
+			if let Activity::Run(copies) = activity {
+				for copy in copies {
+					copy.token.cancel();
+					count += 1;
+				}
 			}
 		}
 		count
 	}
 
-	/// Останавливает игру. `true` — игра шла.
-	pub fn kill(&self, id: &str) -> bool {
-		match self.activity(id) {
-			Some(Activity::Run(token)) => {
-				token.cancel();
-				true
-			}
-			_ => false,
+	/// Останавливает копию с аккаунтом `account_id`, без него — все копии сборки.
+	/// Возвращает, сколько копий шло.
+	pub fn kill(&self, id: &str, account_id: Option<&str>) -> usize {
+		let Some(Activity::Run(copies)) = self.activity(id) else {
+			return 0;
+		};
+		let mut count = 0;
+		for copy in copies
+			.iter()
+			.filter(|c| account_id.is_none_or(|a| c.account_id == a))
+		{
+			copy.token.cancel();
+			count += 1;
 		}
+		count
 	}
 }
 
@@ -968,7 +1081,13 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 		if kind.is_dir() {
 			copy_dir(&entry.path(), &target)?;
 		} else if kind.is_file() {
-			std::fs::copy(entry.path(), &target)?;
+			match std::fs::copy(entry.path(), &target) {
+				// Файл убрали, пока шло копирование (прежняя картинка сборки) — в копии он не нужен.
+				Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+				other => {
+					other?;
+				}
+			}
 		}
 	}
 	Ok(())
@@ -1121,11 +1240,11 @@ mod tests {
 			.await
 			.unwrap();
 
-		let kill = instances.begin_run(&a.id).unwrap();
+		let kill = instances.begin_run(&a.id, "acc").unwrap();
 		// Разные сборки можно запускать одновременно.
-		instances.begin_run(&b.id).unwrap();
+		instances.begin_run(&b.id, "acc").unwrap();
 		assert_eq!(
-			instances.begin_run(&a.id).unwrap_err().code,
+			instances.begin_run(&a.id, "acc").unwrap_err().code,
 			ErrorCode::AlreadyRunning
 		);
 		for code in [
@@ -1154,20 +1273,67 @@ mod tests {
 		);
 		// Отмена установки не трогает игру, остановка — трогает.
 		assert!(!instances.cancel_task(&a.id));
-		assert!(instances.kill(&a.id));
+		assert_eq!(instances.kill(&a.id, None), 1);
 		assert!(kill.is_cancelled());
 		instances.end_task(&a.id);
 		assert!(instances.begin_task(&a.id).is_err());
-		instances.end_run(&a.id);
+		instances.end_run(&a.id, "acc");
 		let install = instances.begin_task(&a.id).unwrap();
 		assert_eq!(
-			instances.begin_run(&a.id).unwrap_err().code,
+			instances.begin_run(&a.id, "acc").unwrap_err().code,
 			ErrorCode::InstanceBusy
 		);
-		assert!(!instances.kill(&a.id));
-		instances.end_run(&a.id);
+		assert_eq!(instances.kill(&a.id, None), 0);
+		instances.end_run(&a.id, "acc");
 		assert!(instances.cancel_task(&a.id));
 		assert!(install.is_cancelled());
+	}
+
+	#[tokio::test]
+	async fn copies_with_different_accounts() {
+		let dir = tempfile::tempdir().unwrap();
+		let instances = Instances::load(Layout::new(dir.path().to_path_buf()));
+		let a = instances
+			.create("a", "1.20.1", vanilla(), None, None)
+			.await
+			.unwrap();
+
+		let one = instances.begin_run(&a.id, "one").unwrap();
+		// Пока первая копия не запустила процесс, вторая ждёт.
+		let err = instances.begin_run(&a.id, "two").unwrap_err();
+		assert_eq!(err.code, ErrorCode::InstanceBusy);
+		assert_eq!(err.details.as_deref(), Some("starting"));
+		instances.run_started(&a.id, "one");
+		let two = instances.begin_run(&a.id, "two").unwrap();
+		// Тот же аккаунт дважды — нельзя, и пока вторая копия запускается — тоже.
+		let err = instances.begin_run(&a.id, "one").unwrap_err();
+		assert_eq!(err.code, ErrorCode::AlreadyRunning);
+		assert_eq!(err.details.as_deref(), Some("account"));
+		assert_eq!(instances.running_copies(), 2);
+		// Пока идёт хоть одна копия, сборка занята.
+		assert_eq!(
+			instances.begin_task(&a.id).unwrap_err().code,
+			ErrorCode::InstanceBusy
+		);
+
+		assert_eq!(instances.kill(&a.id, Some("two")), 1);
+		assert!(two.is_cancelled() && !one.is_cancelled());
+		instances.end_run(&a.id, "two");
+		assert!(instances.is_running(&a.id));
+		assert_eq!(
+			instances.begin_task(&a.id).unwrap_err().code,
+			ErrorCode::InstanceBusy
+		);
+
+		let two = instances.begin_run(&a.id, "two").unwrap();
+		instances.run_started(&a.id, "two");
+		assert_eq!(instances.kill_all(), 2);
+		assert!(one.is_cancelled() && two.is_cancelled());
+		instances.end_run(&a.id, "one");
+		instances.end_run(&a.id, "two");
+		assert!(!instances.is_running(&a.id));
+		assert!(instances.tasks.lock().unwrap().is_empty());
+		instances.begin_task(&a.id).unwrap();
 	}
 
 	#[tokio::test]
@@ -1492,6 +1658,48 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn copying_blocks_cover_changes() {
+		let dir = tempfile::tempdir().unwrap();
+		let layout = Layout::new(dir.path().to_path_buf());
+		let instances = Instances::load(layout.clone());
+		let a = instances
+			.create("a", "1.20.1", vanilla(), None, None)
+			.await
+			.unwrap();
+		let bytes = crate::covers::process::tests::png(1920, 1080, 255);
+		let draft = crate::covers::prepare_bytes(
+			&layout,
+			&bytes,
+			crate::covers::process::Kind::Any,
+			"a.png",
+		)
+		.unwrap();
+		let choice = || crate::covers::CoverChoice::Custom {
+			token: Some(draft.token.clone()),
+			view: crate::covers::CoverView::Image,
+			focus: None,
+			zoom: None,
+		};
+		{
+			let _copying = instances.hold(&a.id, Activity::Copy).unwrap();
+			let err = crate::covers::apply_choice(&instances, &layout, &a.id, choice())
+				.await
+				.unwrap_err();
+			assert_eq!(err.code, ErrorCode::InstanceBusy);
+			assert!(!crate::covers::instance_cover_dir(&layout, &a.id).exists());
+		}
+		crate::covers::apply_choice(&instances, &layout, &a.id, choice())
+			.await
+			.unwrap();
+		let _copying = instances.hold(&a.id, Activity::Copy).unwrap();
+		let err = crate::covers::remove_custom(&instances, &layout, &a.id)
+			.await
+			.unwrap_err();
+		assert_eq!(err.code, ErrorCode::InstanceBusy);
+		assert!(instances.get(&a.id).await.unwrap().custom_cover.is_some());
+	}
+
+	#[tokio::test]
 	async fn copying_blocks_source() {
 		let dir = tempfile::tempdir().unwrap();
 		let layout = Layout::new(dir.path().to_path_buf());
@@ -1503,7 +1711,7 @@ mod tests {
 		{
 			let _copying = instances.hold(&a.id, Activity::Copy).unwrap();
 			for code in [
-				instances.begin_run(&a.id).unwrap_err().code,
+				instances.begin_run(&a.id, "acc").unwrap_err().code,
 				instances.begin_task(&a.id).unwrap_err().code,
 				instances.remove(&a.id).await.unwrap_err().code,
 				instances.duplicate(&a.id, "b").await.unwrap_err().code,
@@ -1512,11 +1720,11 @@ mod tests {
 			}
 			// Копирование — не установка и не игра.
 			assert!(!instances.cancel_task(&a.id));
-			assert!(!instances.kill(&a.id));
+			assert_eq!(instances.kill(&a.id, None), 0);
 		}
-		instances.end_run(&a.id);
-		instances.begin_run(&a.id).unwrap();
-		instances.end_run(&a.id);
+		instances.end_run(&a.id, "acc");
+		instances.begin_run(&a.id, "acc").unwrap();
+		instances.end_run(&a.id, "acc");
 
 		let b = instances.duplicate(&a.id, "b").await.unwrap();
 		assert!(instances.begin_task(&a.id).is_ok());
@@ -1561,7 +1769,7 @@ mod tests {
 		for activity in [Activity::Remove, Activity::Update] {
 			let held = instances.hold(&a.id, activity).unwrap();
 			for code in [
-				instances.begin_run(&a.id).unwrap_err().code,
+				instances.begin_run(&a.id, "acc").unwrap_err().code,
 				instances.begin_task(&a.id).unwrap_err().code,
 				instances.remove(&a.id).await.unwrap_err().code,
 			] {
@@ -1572,7 +1780,7 @@ mod tests {
 		}
 
 		// Во время игры можно переименовать, но не сменить версию; занятость после — снова игры.
-		instances.begin_run(&a.id).unwrap();
+		instances.begin_run(&a.id, "acc").unwrap();
 		let renamed = InstancePatch {
 			name: Some("b".into()),
 			game_version: Some("1.20.1".into()),
@@ -1591,8 +1799,8 @@ mod tests {
 				.code,
 			ErrorCode::InstanceBusy
 		);
-		assert!(instances.kill(&a.id));
-		instances.end_run(&a.id);
+		assert_eq!(instances.kill(&a.id, None), 1);
+		instances.end_run(&a.id, "acc");
 
 		// Смена версии без занятости проходит и освобождает сборку.
 		let changed = instances.update(&a.id, change).await.unwrap();
@@ -1605,7 +1813,7 @@ mod tests {
 			ErrorCode::Storage
 		);
 		assert!(instances.tasks.lock().unwrap().is_empty());
-		instances.begin_run(&a.id).unwrap();
+		instances.begin_run(&a.id, "acc").unwrap();
 	}
 
 	#[tokio::test]
@@ -1703,7 +1911,7 @@ mod tests {
 		assert_eq!(copy.group.as_deref(), Some("Мои моды"));
 
 		// Переименование: все три сборки группы, во время игры тоже.
-		instances.begin_run(&b.id).unwrap();
+		instances.begin_run(&b.id, "acc").unwrap();
 		let (changed, error) = instances
 			.set_group_of(" мои МОДЫ ", Some("Fabric".into()))
 			.await;

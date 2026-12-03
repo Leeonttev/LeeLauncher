@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AccountSwitcher } from "@/components/accounts/account-switcher";
 import { DownloadsButton } from "@/components/downloads/downloads-button";
+import { HistoryButtons } from "@/components/layout/history-buttons";
 import { NavTabs, SettingsButton } from "@/components/layout/nav-tabs";
 import { WindowButton, WindowGlyph } from "@/components/layout/window-controls";
 import { Lockup, Spark } from "@/components/brand/identity";
@@ -85,6 +86,7 @@ export function Titlebar({
 						className="flex h-full min-w-0 flex-1 items-center"
 					>
 						<Brand />
+						<HistoryButtons />
 						<NavTabs />
 						<div data-tauri-drag-region className="h-full flex-1" />
 						<div

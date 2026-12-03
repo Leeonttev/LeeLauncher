@@ -1,4 +1,11 @@
-import { INSTANCE_COVERS, type Instance, type InstanceCover } from "@/lib/api";
+import {
+	assetUrl,
+	INSTANCE_COVERS,
+	type CoverFocus,
+	type CustomCover,
+	type Instance,
+	type InstanceCover,
+} from "@/lib/api";
 
 export { INSTANCE_COVERS, type InstanceCover };
 
@@ -59,4 +66,87 @@ export function leastUsedCover(instances: Pick<Instance, "cover">[]): InstanceCo
 		if ((used.get(cover) ?? 0) < (used.get(best) ?? 0)) best = cover;
 	}
 	return best;
+}
+
+/** Что рисовать на месте обложки. Сцена есть всегда: она же запасная, если картинка не загрузилась. */
+export type CoverArt =
+	| { kind: "scene"; scene: InstanceCover }
+	| {
+			kind: "image";
+			scene: InstanceCover;
+			large: string;
+			small: string;
+			focus: CoverFocus;
+			zoom: number;
+	  }
+	| { kind: "icon"; scene: InstanceCover; icon: string; blur: string | null };
+
+type CoverSource = Pick<Instance, "cover" | "coverMode" | "customCover" | "modpackCover">;
+
+export function customArt(cover: CustomCover, scene: InstanceCover): CoverArt {
+	if (cover.missing || !cover.path) return { kind: "scene", scene };
+	if (cover.view === "icon")
+		return {
+			kind: "icon",
+			scene,
+			icon: assetUrl(cover.path),
+			blur: cover.blurPath ? assetUrl(cover.blurPath) : null,
+		};
+	return {
+		kind: "image",
+		scene,
+		large: assetUrl(cover.path),
+		small: assetUrl(cover.smallPath || cover.path),
+		focus: cover.focus,
+		zoom: cover.zoom,
+	};
+}
+
+export function coverArt(instance: CoverSource): CoverArt {
+	const scene = coverOf(instance);
+	if (instance.coverMode === "custom" && instance.customCover)
+		return customArt(instance.customCover, scene);
+	if (instance.coverMode === "modpack" && instance.modpackCover)
+		return customArt({ ...instance.modpackCover, view: "icon" }, scene);
+	return { kind: "scene", scene };
+}
+
+/** Своя картинка или иконка модпака: им нужно затемнение сильнее, чем у сцен. */
+export function isPicture(art: CoverArt): boolean {
+	return art.kind !== "scene";
+}
+
+/** Ключ для crossfade: смена картинки — новый ключ. */
+export function artKey(art: CoverArt): string {
+	if (art.kind === "image") return `image:${art.large}`;
+	if (art.kind === "icon") return `icon:${art.icon}`;
+	return `scene:${art.scene}`;
+}
+
+/**
+ * Какая часть картинки видна в месте с пропорцией `ratio` (ширина / высота) при `object-fit: cover`,
+ * `object-position` и `scale` вокруг точки фокуса. Доли 0–1 от картинки.
+ */
+export function visibleFrame(
+	image: { width: number; height: number },
+	ratio: number,
+	focus: CoverFocus,
+	zoom: number,
+): { x: number; y: number; w: number; h: number } {
+	const imageRatio = image.width / Math.max(1, image.height);
+	const w = Math.min(1, ratio / imageRatio) / zoom;
+	const h = Math.min(1, imageRatio / ratio) / zoom;
+	return { x: focus.x * (1 - w), y: focus.y * (1 - h), w, h };
+}
+
+export function focusStyle(focus: CoverFocus, zoom: number) {
+	const position = `${(focus.x * 100).toFixed(1)}% ${(focus.y * 100).toFixed(1)}%`;
+	return { objectPosition: position, transformOrigin: position, scale: String(zoom) };
+}
+
+const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
+
+export function isImagePath(path: string): boolean {
+	const lower = path.toLowerCase();
+	return IMAGE_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }

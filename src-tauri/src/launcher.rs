@@ -67,7 +67,8 @@ impl Launcher {
 			|r: reqwest::Result<reqwest::Client>| r.map_err(|e| AppError::unknown(e.to_string()));
 		let key = curseforge::api_key();
 		let mut dl = Downloader::new(
-			client(download::build_client_with(&curseforge::CDN_HOSTS))?,
+			download::build_clients(&curseforge::CDN_HOSTS)
+				.map_err(|e| AppError::unknown(e.to_string()))?,
 			download::CONCURRENCY,
 		);
 		let modrinth = modrinth::Modrinth::new(
@@ -108,7 +109,14 @@ impl Launcher {
 		let settings = SettingsStore::load(layout.settings_file());
 		dl.set_source(settings.get().download_source);
 		let instances = Instances::load(layout.clone());
-		spawn_cleanup(&layout, instances.take_leftovers());
+		crate::meta::forget_mirrored_roots(
+			&layout.cache_dir(),
+			&[
+				crate::meta::MANIFEST_CACHE,
+				crate::java::runtime::INDEX_CACHE,
+			],
+		);
+		spawn_cleanup(&layout, instances.take_leftovers(), instances.cover_files());
 		let running_file = layout.running_file();
 		Ok(Arc::new(Self {
 			meta: Meta::new(layout.clone(), dl.clone()),
@@ -172,7 +180,12 @@ fn remove_dirs_with_prefix(dir: &std::path::Path, prefix: &str) {
 const THUMBS_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Дочистка после прошлого запуска, в фоне.
-fn spawn_cleanup(layout: &Layout, leftovers: Vec<std::path::PathBuf>) {
+fn spawn_cleanup(
+	layout: &Layout,
+	leftovers: Vec<std::path::PathBuf>,
+	covers: Vec<(std::path::PathBuf, Vec<String>)>,
+) {
+	let covers_cache = crate::covers::cache_dir(layout);
 	let roots = [layout.meta_dir(), layout.java_dir()];
 	let java_dir = layout.java_dir();
 	let thumbs = layout.thumbs_dir();
@@ -185,6 +198,7 @@ fn spawn_cleanup(layout: &Layout, leftovers: Vec<std::path::PathBuf>) {
 			crate::java::runtime::cleanup(&java_dir);
 			remove_content_tmp(&instances_dir);
 			crate::modpacks::cleanup(&packs_dir, &instances_dir);
+			crate::covers::cleanup(&covers_cache, covers);
 			let parts = download::remove_stale_parts(&roots, STALE_PARTS_AGE);
 			if parts > 0 {
 				log::info!("удалено старых временных файлов загрузок: {parts}");

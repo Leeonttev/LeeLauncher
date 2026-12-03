@@ -231,20 +231,44 @@ function StateButton({
 			}
 			// Сборка видна в поле выбора рядом, поэтому в подписи её нет (имя — в `aria-label`).
 			const label = text(t("catalog.install.install"));
+			const replaces =
+				state.kind === "install" && state.replaces
+					? t("project.versions.replaces", { version: state.replaces })
+					: null;
+			const installTo = instance ? t("catalog.install.installTo", { name }) : undefined;
 			const button = (
 				<Button
 					variant={main ? "default" : "outline"}
 					className={base}
-					aria-label={instance ? t("catalog.install.installTo", { name }) : undefined}
+					aria-label={installTo && replaces ? `${installTo} · ${replaces}` : installTo}
 					onClick={needsPopover ? undefined : (e) => install(e.currentTarget)}
 				>
 					<Download />
 					{label}
 				</Button>
 			);
-			return needsPopover
-				? withTargetPopover(button)
+			if (needsPopover) return withTargetPopover(button);
+			return replaces
+				? withHint(button, replaces)
 				: withCompactHint(button, t("catalog.install.install"));
+		}
+		case "busy": {
+			const hint = state.versionNumber
+				? t("project.versions.busy", { version: state.versionNumber })
+				: t("project.versions.busyOther");
+			return withHint(
+				<Button
+					variant="secondary"
+					aria-disabled
+					aria-label={`${t("catalog.install.install")} · ${hint}`}
+					className={cn(base, muted, "opacity-75")}
+					onClick={() => setDownloadsOpen(true)}
+				>
+					<Download />
+					{text(t("catalog.install.install"))}
+				</Button>,
+				hint,
+			);
 		}
 		case "installing": {
 			const percent = state.percent === null ? null : Math.round(state.percent);

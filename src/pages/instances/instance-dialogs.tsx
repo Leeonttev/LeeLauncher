@@ -1,5 +1,6 @@
-import { Check, Copy, FolderOpen, LoaderCircle, OctagonX } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { Check, Copy, FolderOpen, LoaderCircle, OctagonX, Square } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -14,20 +15,28 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { AccountAvatar } from "@/components/accounts/account-avatar";
 import { GameAccount } from "@/components/instances/game-account";
 import { useShownAccount } from "@/components/instances/instance-text";
+import { useAccounts } from "@/lib/accounts";
+import { formatDuration } from "@/lib/format";
 import {
+	allCopies,
 	closeInstanceDialog,
-	gameAccountOf,
+	copiesOf,
 	installInstance,
+	processOf,
 	openInstanceFolder,
 	removeInstance,
 	restoreInstanceDialogFocus,
+	stopAllGames,
 	stopInstance,
 	updateInstance,
 	useInstanceDialogs,
 	useInstances,
+	useNow,
 	type InstanceDialogs as DialogsState,
+	type ProcessInfo,
 } from "@/lib/instances";
 import { navigate } from "@/lib/router";
 
@@ -38,6 +47,8 @@ export function InstanceDialogs() {
 		<>
 			<RenameDialog dialogs={dialogs} />
 			<ConfirmDialog dialogs={dialogs} />
+			<StopManyDialog dialogs={dialogs} />
+			<StopAllDialog dialogs={dialogs} />
 			<CrashDialog dialogs={dialogs} />
 		</>
 	);
@@ -134,7 +145,11 @@ function ConfirmDialog({ dialogs }: { dialogs: DialogsState }) {
 	const { t } = useTranslation();
 	const instance = useDialogInstance(dialogs);
 	const store = useInstances();
-	const gameAccount = useShownAccount(dialogs.instanceId ? gameAccountOf(dialogs.instanceId, store) : null);
+	const stopCopy =
+		dialogs.instanceId && dialogs.stopKey !== null
+			? processOf(dialogs.instanceId, dialogs.stopKey, store)
+			: null;
+	const gameAccount = useShownAccount(stopCopy?.account ?? null);
 	const [busy, setBusy] = useState(false);
 	const kind =
 		dialogs.kind === "stop" || dialogs.kind === "reinstall" || dialogs.kind === "remove"
@@ -167,7 +182,7 @@ function ConfirmDialog({ dialogs }: { dialogs: DialogsState }) {
 	const confirm = async () => {
 		if (!instance) return;
 		setBusy(true);
-		if (kind === "stop") await stopInstance(instance.id);
+		if (kind === "stop") await stopInstance(instance.id, dialogs.stopKey ?? undefined);
 		else if (kind === "reinstall") void installInstance(instance.id, "reinstall");
 		else if ((await removeInstance(instance.id)) && dialogs.leaveAfterRemove) {
 			navigate("/instances", { replace: true });
@@ -209,6 +224,226 @@ function ConfirmDialog({ dialogs }: { dialogs: DialogsState }) {
 				</AlertDialogFooter>
 			</AlertDialogContent>
 		</AlertDialog>
+	);
+}
+
+/** «Остановить все»: все игры всех сборок и аккаунтов. */
+function StopAllDialog({ dialogs }: { dialogs: DialogsState }) {
+	const { t } = useTranslation();
+	const store = useInstances();
+	const count = allCopies(store).length;
+	const [busy, setBusy] = useState(false);
+	const open = dialogs.open && dialogs.kind === "stopAll";
+
+	// Игры закончились сами, пока окно открыто.
+	useEffect(() => {
+		if (open && !busy && count === 0) closeInstanceDialog();
+	}, [open, busy, count]);
+
+	const confirm = async () => {
+		if (busy) return;
+		setBusy(true);
+		await stopAllGames();
+		setBusy(false);
+		closeInstanceDialog();
+	};
+
+	return (
+		<AlertDialog
+			open={open}
+			onOpenChange={(next) => {
+				if (!next && !busy) closeInstanceDialog();
+			}}
+		>
+			<AlertDialogContent
+				className="max-w-[400px] gap-6 sm:max-w-[400px] data-[size=default]:sm:max-w-[400px]"
+				onCloseAutoFocus={restoreInstanceDialogFocus}
+				onEscapeKeyDown={(e) => busy && e.preventDefault()}
+			>
+				<AlertDialogHeader className="gap-2">
+					<AlertDialogTitle>{t("sessions.stopAllConfirm.title")}</AlertDialogTitle>
+					<AlertDialogDescription className="text-sm text-muted-foreground">
+						{t("sessions.stopAllConfirm.description", { count: Math.max(count, 1) })}
+					</AlertDialogDescription>
+				</AlertDialogHeader>
+				<AlertDialogFooter>
+					<AlertDialogCancel
+						autoFocus
+						aria-disabled={busy || undefined}
+						onClick={(e) => busy && e.preventDefault()}
+					>
+						{t("common.cancel")}
+					</AlertDialogCancel>
+					<Button
+						variant="destructive"
+						aria-disabled={busy || undefined}
+						onClick={() => void confirm()}
+					>
+						{busy && <LoaderCircle className="animate-spin" />}
+						{t("sessions.stopAllConfirm.action")}
+					</Button>
+				</AlertDialogFooter>
+			</AlertDialogContent>
+		</AlertDialog>
+	);
+}
+
+/** Остановка, когда идёт несколько копий сборки: каждая отдельно или все сразу. */
+function StopManyDialog({ dialogs }: { dialogs: DialogsState }) {
+	const { t } = useTranslation();
+	const instance = useDialogInstance(dialogs);
+	const store = useInstances();
+	const copies = dialogs.instanceId ? copiesOf(dialogs.instanceId, store) : [];
+	const open = dialogs.open && dialogs.kind === "stopMany" && Boolean(instance);
+	const [stopping, setStopping] = useState<Record<string, true>>({});
+	const [stoppingAll, setStoppingAll] = useState(false);
+	const now = useNow(open);
+	const listRef = useRef<HTMLUListElement>(null);
+	const stopAllRef = useRef<HTMLButtonElement>(null);
+	const empty = copies.length === 0;
+
+	// Остановили все копии — окно больше не нужно.
+	useEffect(() => {
+		if (open && empty) closeInstanceDialog();
+	}, [open, empty]);
+
+	const stopOne = async (copy: ProcessInfo, button: HTMLElement) => {
+		if (!instance || stopping[copy.key] || stoppingAll) return;
+		// Строка исчезнет вместе с кнопкой: фокус — на кнопку соседней строки, иначе на «Остановить все».
+		if (button.contains(document.activeElement)) {
+			const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-stop-copy]") ?? [])];
+			const index = buttons.indexOf(button);
+			const next = buttons[index + 1] ?? buttons[index - 1] ?? null;
+			(next ?? stopAllRef.current)?.focus();
+		}
+		setStopping((prev) => ({ ...prev, [copy.key]: true }));
+		await stopInstance(instance.id, copy.key);
+		setStopping((prev) => {
+			const next = { ...prev };
+			delete next[copy.key];
+			return next;
+		});
+	};
+
+	const stopAll = async () => {
+		if (!instance || stoppingAll) return;
+		setStoppingAll(true);
+		await stopInstance(instance.id);
+		setStoppingAll(false);
+		closeInstanceDialog();
+	};
+
+	return (
+		<AlertDialog
+			open={open}
+			onOpenChange={(next) => {
+				if (!next && !stoppingAll) closeInstanceDialog();
+			}}
+		>
+			<AlertDialogContent
+				className="max-w-[460px] gap-6 sm:max-w-[460px] data-[size=default]:sm:max-w-[460px]"
+				onCloseAutoFocus={restoreInstanceDialogFocus}
+				onEscapeKeyDown={(e) => stoppingAll && e.preventDefault()}
+			>
+				<AlertDialogHeader className="gap-2">
+					<AlertDialogTitle className="break-words">
+						{t("instance.stopMany.title", { name: instance?.name ?? "" })}
+					</AlertDialogTitle>
+					<AlertDialogDescription className="text-sm text-muted-foreground">
+						{t("instance.stopMany.description", { count: Math.max(copies.length, 1) })}
+					</AlertDialogDescription>
+				</AlertDialogHeader>
+				<ul ref={listRef} className="-my-2 flex flex-col">
+					<AnimatePresence initial={false}>
+						{copies.map((copy) => (
+							<motion.li
+								key={copy.key}
+								exit={{ opacity: 0 }}
+								transition={{ duration: 0.12 }}
+								className="flex h-12 items-center gap-3"
+							>
+								<CopyRow
+									copy={copy}
+									now={now}
+									busy={Boolean(stopping[copy.key]) || stoppingAll}
+									onStop={(button) => void stopOne(copy, button)}
+								/>
+							</motion.li>
+						))}
+					</AnimatePresence>
+				</ul>
+				<AlertDialogFooter>
+					<AlertDialogCancel
+						autoFocus
+						aria-disabled={stoppingAll || undefined}
+						className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+					>
+						{t("common.cancel")}
+					</AlertDialogCancel>
+					<Button
+						ref={stopAllRef}
+						variant="destructive"
+						aria-disabled={stoppingAll || undefined}
+						className="aria-disabled:pointer-events-none"
+						onClick={() => void stopAll()}
+					>
+						{stoppingAll && <LoaderCircle className="animate-spin" />}
+						{t("instance.stopMany.stopAll")}
+					</Button>
+				</AlertDialogFooter>
+			</AlertDialogContent>
+		</AlertDialog>
+	);
+}
+
+function CopyRow({
+	copy,
+	now,
+	busy,
+	onStop,
+}: {
+	copy: ProcessInfo;
+	now: number;
+	busy: boolean;
+	onStop: (button: HTMLElement) => void;
+}) {
+	const { t } = useTranslation();
+	const accounts = useAccounts();
+	const account = copy.account;
+	const saved = account ? accounts.accounts.find((a) => a.id === account.id) : undefined;
+	const nick = account?.username ?? t("instance.stopMany.unknown");
+	const seconds = copy.startedAt ? Math.max(0, Math.floor((now - copy.startedAt) / 1000)) : 0;
+	return (
+		<>
+			{account && (
+				<AccountAvatar
+					account={saved ?? { ...account, needsRelogin: false }}
+					size={32}
+					showStatus={false}
+					surface="popover"
+				/>
+			)}
+			<span className="flex min-w-0 flex-1 flex-col">
+				<span className="truncate text-sm/5 font-medium">{nick}</span>
+				<span className="truncate text-xs text-muted-foreground tabular-nums">
+					{copy.phase === "running"
+						? t("instance.stopMany.playing", { duration: formatDuration(seconds) })
+						: t("instance.launching")}
+				</span>
+			</span>
+			<Button
+				variant="destructive"
+				size="sm"
+				aria-label={t("instance.stopMany.stopAs", { nick })}
+				data-stop-copy
+				aria-disabled={busy || undefined}
+				className="aria-disabled:pointer-events-none"
+				onClick={(e) => onStop(e.currentTarget)}
+			>
+				{busy ? <LoaderCircle className="animate-spin" /> : <Square />}
+				{t("instance.stopDialog.confirm")}
+			</Button>
+		</>
 	);
 }
 

@@ -447,10 +447,11 @@ impl Modrinth {
 			.collect())
 	}
 
+	/// Версии файлов по sha1. С фильтром — последние подходящие версии только этих каналов.
 	async fn hashes(
 		&self,
 		sha1s: &[String],
-		filter: Option<&VersionFilter>,
+		filter: Option<(&VersionFilter, &[VersionChannel])>,
 	) -> Result<HashMap<String, ContentVersion>, AppError> {
 		let mut out = HashMap::new();
 		for chunk in sha1s.chunks(BATCH * 5) {
@@ -459,15 +460,19 @@ impl Modrinth {
 					self.url(&["version_files"]),
 					json!({ "hashes": chunk, "algorithm": "sha1" }),
 				),
-				Some(f) => (
-					self.url(&["version_files", "update"]),
-					json!({
+				Some((f, channels)) => {
+					let mut body = json!({
 						"hashes": chunk,
 						"algorithm": "sha1",
 						"loaders": f.loaders,
 						"game_versions": f.game_versions,
-					}),
-				),
+					});
+					// Все каналы — поле не нужно (так же отвечает API без него).
+					if channels.len() < VersionChannel::ALL.len() {
+						body["version_types"] = json!(channels);
+					}
+					(self.url(&["version_files", "update"]), body)
+				}
 			};
 			let (raw, _): (HashMap<String, RawVersion>, bool) =
 				self.json(Request::Post(url, body), TTL_HASHES).await?;
@@ -584,7 +589,28 @@ impl ContentSource for Modrinth {
 		files: &'a [FileKey],
 		filter: &'a VersionFilter,
 	) -> BoxFuture<'a, HashMap<String, ContentVersion>> {
-		Box::pin(async move { self.hashes(&sha1s_of(files), Some(filter)).await })
+		Box::pin(async move {
+			let mut out = HashMap::new();
+			for channel in VersionChannel::ALL {
+				let group: Vec<FileKey> = files
+					.iter()
+					.filter(|f| f.channel.unwrap_or(VersionChannel::Release) == channel)
+					.cloned()
+					.collect();
+				let sha1s = sha1s_of(&group);
+				if sha1s.is_empty() {
+					continue;
+				}
+				let allowed = channel.allowed();
+				let found = self.hashes(&sha1s, Some((filter, allowed))).await?;
+				out.extend(
+					found
+						.into_iter()
+						.filter(|(_, v)| allowed.contains(&v.channel)),
+				);
+			}
+			Ok(out)
+		})
 	}
 }
 
@@ -1393,5 +1419,112 @@ mod tests {
 		assert!(page.offline);
 		let err = m.version("x").await.unwrap_err();
 		assert_eq!(err.code, ErrorCode::Network);
+	}
+
+	/// Сервер, который запоминает тела запросов целиком.
+	async fn serve_bodies(responses: Vec<String>) -> (String, Arc<Mutex<Vec<Value>>>) {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		let seen = Arc::new(Mutex::new(Vec::new()));
+		let log = seen.clone();
+		tokio::spawn(async move {
+			for response in responses {
+				let Ok((mut socket, _)) = listener.accept().await else {
+					return;
+				};
+				let mut data = Vec::new();
+				let mut buf = vec![0u8; 16 * 1024];
+				let body = loop {
+					let n = socket.read(&mut buf).await.unwrap_or(0);
+					if n == 0 {
+						break Vec::new();
+					}
+					data.extend_from_slice(&buf[..n]);
+					let text = String::from_utf8_lossy(&data).into_owned();
+					let Some(end) = text.find("\r\n\r\n") else {
+						continue;
+					};
+					let length = text[..end]
+						.lines()
+						.find_map(|l| {
+							let (name, value) = l.split_once(':')?;
+							name.eq_ignore_ascii_case("content-length")
+								.then(|| value.trim().parse::<usize>().ok())?
+						})
+						.unwrap_or(0);
+					if data.len() >= end + 4 + length {
+						break data[end + 4..end + 4 + length].to_vec();
+					}
+				};
+				log.lock()
+					.unwrap()
+					.push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+				let _ = socket.write_all(response.as_bytes()).await;
+				let _ = socket.shutdown().await;
+			}
+		});
+		(format!("http://{addr}"), seen)
+	}
+
+	fn version_json(id: &str, channel: &str, sha1: &str) -> Value {
+		json!({
+			"id": id, "project_id": "p1", "name": id, "version_number": id,
+			"version_type": channel, "game_versions": ["1.21.1"], "loaders": ["fabric"],
+			"date_published": "2024-01-01T00:00:00Z", "downloads": 1, "dependencies": [],
+			"files": [ { "hashes": { "sha1": sha1 }, "url": "https://cdn.modrinth.com/a.jar",
+				"filename": "a.jar", "primary": true, "size": 3 } ]
+		})
+	}
+
+	#[tokio::test]
+	async fn latest_asks_only_allowed_channels() {
+		let stable = "a".repeat(40);
+		let beta = "b".repeat(40);
+		let first =
+			json!({ stable.clone(): version_json("r2", "release", &"c".repeat(40)) }).to_string();
+		let second =
+			json!({ beta.clone(): version_json("b2", "beta", &"d".repeat(40)) }).to_string();
+		let (base, seen) = serve_bodies(vec![
+			response("200 OK", "", &first),
+			response("200 OK", "", &second),
+		])
+		.await;
+		let m = client(&base);
+		let files = vec![
+			FileKey {
+				channel: Some(VersionChannel::Release),
+				..FileKey::sha1(stable.clone())
+			},
+			FileKey {
+				channel: Some(VersionChannel::Beta),
+				..FileKey::sha1(beta.clone())
+			},
+		];
+		let filter = VersionFilter {
+			game_versions: vec!["1.21.1".into()],
+			loaders: vec!["fabric".into()],
+		};
+		let found = m.latest(&files, &filter).await.unwrap();
+		assert_eq!(found[&stable].id, "r2");
+		assert_eq!(found[&beta].id, "b2");
+		let bodies = seen.lock().unwrap().clone();
+		assert_eq!(bodies.len(), 2);
+		assert_eq!(bodies[0]["hashes"], json!([stable]));
+		assert_eq!(bodies[0]["version_types"], json!(["release"]));
+		assert_eq!(bodies[1]["hashes"], json!([beta]));
+		assert_eq!(bodies[1]["version_types"], json!(["release", "beta"]));
+
+		// Каталог прислал бету на запрос только стабильных — она отбрасывается.
+		let third =
+			json!({ stable.clone(): version_json("b3", "beta", &"e".repeat(40)) }).to_string();
+		let (base, seen) = serve_bodies(vec![response("200 OK", "", &third)]).await;
+		let m = client(&base);
+		let found = m
+			.latest(&[FileKey::sha1(stable.clone())], &filter)
+			.await
+			.unwrap();
+		// Канал неизвестен — спрашиваются только стабильные.
+		assert!(found.is_empty());
+		assert_eq!(seen.lock().unwrap()[0]["version_types"], json!(["release"]));
 	}
 }

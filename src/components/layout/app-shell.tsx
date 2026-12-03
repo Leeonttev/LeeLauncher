@@ -5,8 +5,11 @@ import { RemoveAccountDialog } from "@/components/accounts/remove-account-dialog
 import { DepsDialog } from "@/components/catalog/deps-dialog";
 import { DropOverlay } from "@/components/drop-overlay";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { useHistoryNavigation } from "@/hooks/use-history-navigation";
+import { useSettingsShortcut } from "@/hooks/use-settings-shortcut";
 import { ScrollContainerContext } from "@/components/layout/scroll-container";
 import { ManualDialog } from "@/components/manual/manual-dialog";
+import { CoverEditorDialog } from "@/components/instances/cover-editor-dialog";
 import { SkinDialogs } from "@/components/skins/skin-dialogs";
 import { SkinsLocked } from "@/components/skins/skins-locked";
 import { SkinsPageSkeleton } from "@/components/skins/skins-skeleton";
@@ -14,7 +17,7 @@ import { FailedFilesDialog } from "@/components/modpacks/failed-files-dialog";
 import { InstallModpackDialog } from "@/components/modpacks/install-modpack-dialog";
 import { UnlinkModpackDialog } from "@/components/modpacks/unlink-modpack-dialog";
 import { UpdateModpackDialog } from "@/components/modpacks/update-modpack-dialog";
-import { activeAccount, initAccounts, useAccounts } from "@/lib/accounts";
+import { initAccounts, useAccounts } from "@/lib/accounts";
 import { initCatalogSources } from "@/lib/catalog";
 import { initContent } from "@/lib/content";
 import { initGameLog } from "@/lib/game-log";
@@ -25,10 +28,18 @@ import { useAppearance } from "@/lib/appearance";
 import { initInstances } from "@/lib/instances";
 import { initManual } from "@/lib/manual";
 import { initMigrationNotice } from "@/lib/migration";
-import { useRoute, type SectionPath } from "@/lib/router";
+import {
+	getRoute,
+	scrollForCurrentRoute,
+	setScrollReader,
+	useRoute,
+	type RoutePath,
+	type SectionPath,
+} from "@/lib/router";
 import { initSkins } from "@/lib/skins";
 import { initServerPacksNotice } from "@/lib/security";
 import { initTrayNotice } from "@/lib/tray";
+import { initWhatsNew } from "@/lib/whats-new";
 import { cn } from "@/lib/utils";
 import { CatalogPage } from "@/pages/catalog/catalog-page";
 import { ProjectPage } from "@/pages/catalog/project-page";
@@ -38,19 +49,20 @@ import { GroupDialogs } from "@/pages/instances/group-dialogs";
 import { InstanceDialogs } from "@/pages/instances/instance-dialogs";
 import { InstancePage } from "@/pages/instances/instance-page";
 import { InstancesPage } from "@/pages/instances/instances-page";
-import { LaunchAsDialog } from "@/pages/instances/launch-as-dialog";
+import { LaunchPickDialog } from "@/pages/instances/launch-pick-dialog";
 import { SettingsPage } from "@/pages/settings/settings-page";
+import { WhatsNewPage } from "@/pages/whats-new/whats-new-page";
 
 /** Просмотр в 3D тяжёлый: грузится при первом входе на страницу. */
 const LazySkinsPage = lazy(() =>
 	import("@/pages/skins/skins-page").then((module) => ({ default: module.SkinsPage })),
 );
 
-/** У офлайн-аккаунта раздел закрыт, код страницы не грузится. */
+/** Без аккаунтов Microsoft раздел закрыт, код страницы не грузится. */
 function SkinsRoute() {
 	const accounts = useAccounts();
 	if (accounts.status === "idle" || accounts.status === "loading") return <SkinsPageSkeleton />;
-	if (activeAccount(accounts)?.kind === "offline") return <SkinsLocked />;
+	if (!accounts.accounts.some((account) => account.kind === "microsoft")) return <SkinsLocked />;
 	return (
 		<Suspense fallback={<SkinsPageSkeleton />}>
 			<LazySkinsPage />
@@ -68,19 +80,61 @@ const pages: Record<SectionPath, ComponentType> = {
 
 const easeOut = [0.22, 1, 0.36, 1] as const;
 
+const SCROLL_RESTORE_MS = 1000;
+
+/** Прокручиваются части страницы, а не холст. */
+function isFullHeight(route: RoutePath) {
+	return route === "/catalog" || route === "/skins" || route.startsWith("/settings");
+}
+
+/** Разделы настроек — одна страница: она не уходит и не появляется заново при смене раздела. */
+function pageKey(route: RoutePath) {
+	return route.startsWith("/settings") ? "/settings" : route;
+}
+
+/**
+ * Возвращает холст к месту после шага назад/вперёд. Содержимое может догружаться:
+ * пока высоты не хватает, повторяем по мере роста, не дольше секунды и до первой прокрутки пользователем.
+ */
+function restoreScroll(main: HTMLElement, top: number): () => void {
+	main.scrollTo({ top, behavior: "instant" });
+	if (top === 0) return () => {};
+	const content = main.firstElementChild;
+	const observer = new ResizeObserver(() => main.scrollTo({ top, behavior: "instant" }));
+	if (content) observer.observe(content);
+	const events = ["wheel", "keydown", "pointerdown", "touchstart"] as const;
+	const stop = () => {
+		observer.disconnect();
+		clearTimeout(timer);
+		for (const name of events) window.removeEventListener(name, stop, true);
+	};
+	const timer = setTimeout(stop, SCROLL_RESTORE_MS);
+	for (const name of events) window.addEventListener(name, stop, { capture: true, passive: true });
+	return stop;
+}
+
 export function AppShell() {
 	const { reduceMotion } = useAppearance();
 	const route = useRoute();
 	const scrollRef = useRef<HTMLElement>(null);
+	const stopRestore = useRef<(() => void) | null>(null);
 	const Page = route.startsWith("/instances/")
 		? InstancePage
 		: route.startsWith("/catalog/")
 			? ProjectPage
-			: pages[route as SectionPath];
+			: route.startsWith("/settings")
+				? SettingsPage
+				: route === "/whats-new"
+					? WhatsNewPage
+					: pages[route as SectionPath];
 	// Эти страницы рисуют отступы сами.
-	const fullBleed = route === "/" || route === "/skins" || route.startsWith("/instances/");
-	// Прокручиваются части страницы, а не холст.
-	const fullHeight = route === "/catalog" || route === "/skins";
+	const fullBleed =
+		route === "/" ||
+		route === "/skins" ||
+		route.startsWith("/instances/") ||
+		route.startsWith("/settings") ||
+		route === "/whats-new";
+	const fullHeight = isFullHeight(route);
 
 	useEffect(() => {
 		initAccounts();
@@ -96,7 +150,28 @@ export function AppShell() {
 		void initMigrationNotice();
 		initTrayNotice();
 		initServerPacksNotice();
+		initWhatsNew();
 	}, []);
+
+	useHistoryNavigation();
+	useSettingsShortcut();
+
+	useEffect(() => {
+		setScrollReader(() => scrollRef.current?.scrollTop ?? 0);
+		return () => {
+			setScrollReader(null);
+			stopRestore.current?.();
+		};
+	}, []);
+
+	const onPageExited = () => {
+		stopRestore.current?.();
+		stopRestore.current = null;
+		const main = scrollRef.current;
+		if (!main) return;
+		// У страниц на всю высоту холст не прокручивается, у них своя прокрутка.
+		stopRestore.current = restoreScroll(main, isFullHeight(getRoute()) ? 0 : scrollForCurrentRoute());
+	};
 
 	return (
 		<ScrollContainerContext value={scrollRef}>
@@ -111,9 +186,9 @@ export function AppShell() {
 				>
 					{/* Сдвиг страницы при появлении не должен давать полосу прокрутки. */}
 					<div className={cn("flex flex-col overflow-clip", fullHeight ? "h-full" : "min-h-full")}>
-						<AnimatePresence mode="wait" onExitComplete={() => scrollRef.current?.scrollTo(0, 0)}>
+						<AnimatePresence mode="wait" onExitComplete={onPageExited}>
 							<motion.div
-								key={route}
+								key={pageKey(route)}
 								initial={{ opacity: 0, y: 8 }}
 								animate={{
 									opacity: 1,
@@ -137,7 +212,7 @@ export function AppShell() {
 				<RemoveAccountDialog />
 				<CreateInstanceDialog />
 				<InstanceDialogs />
-				<LaunchAsDialog />
+				<LaunchPickDialog />
 				<GroupDialogs />
 				<DepsDialog />
 				<InstallModpackDialog />
@@ -145,6 +220,7 @@ export function AppShell() {
 				<UnlinkModpackDialog />
 				<FailedFilesDialog />
 				<ManualDialog />
+				<CoverEditorDialog />
 				<SkinDialogs />
 				<DropOverlay />
 			</div>

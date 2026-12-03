@@ -12,7 +12,7 @@ import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Instance } from "@/lib/api";
-import { coverOf } from "@/lib/covers";
+import { coverArt } from "@/lib/covers";
 import { statusOf, useInstances } from "@/lib/instances";
 import { versionLabel } from "@/lib/loaders";
 import { instancePath, navigate } from "@/lib/router";
@@ -36,7 +36,7 @@ export function InstanceRow({ instance }: { instance: Instance }) {
 						linkFocusRing,
 					)}
 				>
-					<InstanceThumb scene={coverOf(instance)} size={48} />
+					<InstanceThumb art={coverArt(instance)} size={48} />
 					<div className="min-w-0 flex-1">
 						<button
 							ref={titleRef}

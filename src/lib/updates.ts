@@ -1,17 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import {
-	downloadsApi,
-	updatesApi,
-	type Download,
-	type LastUpdate,
-	type UpdateInfo,
-	type UpdateProgress,
-} from "@/lib/api";
+import { downloadsApi, updatesApi, type Download, type UpdateInfo, type UpdateProgress } from "@/lib/api";
 import { getDownloads, subscribeDownloads } from "@/lib/downloads";
 import { toAppError, type AppError } from "@/lib/errors";
 import { i18n } from "@/lib/i18n";
 import { getInstances, stopInstance, subscribeInstances } from "@/lib/instances";
+import { navigate } from "@/lib/router";
 import { skinChangeBusy } from "@/lib/skins";
 
 const MINUTE = 60_000;
@@ -40,8 +34,6 @@ export type UpdatesStore = {
 	failures: number;
 	/** До перезапуска или следующей проверки, нашедшей обновление. */
 	skipped: boolean;
-	lastUpdate: LastUpdate | null;
-	notesOpen: boolean;
 	/** Ядро ответило `game_running`, а в сторе сборок игры нет (запущена до перезагрузки окна). */
 	coreGame: boolean;
 };
@@ -54,8 +46,6 @@ let state: UpdatesStore = {
 	error: null,
 	failures: 0,
 	skipped: false,
-	lastUpdate: null,
-	notesOpen: false,
 	coreGame: false,
 };
 const listeners = new Set<() => void>();
@@ -72,6 +62,11 @@ function subscribe(listener: () => void) {
 
 export function useUpdates(): UpdatesStore {
 	return useSyncExternalStore(subscribe, () => state);
+}
+
+/** Видна кнопка-напоминание в полосе заголовка (обновление отложено). */
+export function useUpdateReminderShown(): boolean {
+	return useSyncExternalStore(subscribe, () => Boolean(state.info && state.skipped && !state.visible));
 }
 
 let started = false;
@@ -177,14 +172,7 @@ async function check(startup: boolean) {
 	try {
 		const info = await updatesApi.check();
 		if (!info) return;
-		set({
-			info,
-			phase: "found",
-			progress: null,
-			error: null,
-			failures: 0,
-			skipped: false,
-		});
+		applyFound(info);
 		if (startup && !late) set({ visible: true });
 		else showWhenQuiet();
 	} catch (err) {
@@ -196,6 +184,36 @@ async function check(startup: boolean) {
 		if (wait) clearTimeout(wait);
 		checking = false;
 	}
+}
+
+function applyFound(info: UpdateInfo) {
+	set({
+		info,
+		phase: "found",
+		progress: null,
+		error: null,
+		failures: 0,
+		skipped: false,
+	});
+}
+
+/**
+ * «Проверить обновления» в настройках. Нашлось — сразу экран обновления: проверку попросили сами.
+ * Ошибки бросает как есть (`update_unavailable` — нет связи).
+ */
+export async function checkForUpdatesNow(): Promise<"latest" | "found"> {
+	if (state.info && (state.skipped || busyWithUpdate())) {
+		stopQuietTimer();
+		set({ visible: true, skipped: false });
+		return "found";
+	}
+	lastCheckAt = Date.now();
+	const info = await updatesApi.check();
+	if (!info) return "latest";
+	stopQuietTimer();
+	applyFound(info);
+	set({ visible: true });
+	return "found";
 }
 
 function isQuiet() {
@@ -305,21 +323,16 @@ async function showLastUpdate() {
 	try {
 		const last = await updatesApi.lastUpdate();
 		if (!last) return;
-		set({ lastUpdate: last });
 		toast.success(i18n.t("update.toast.title", { version: last.version }), {
 			description: i18n.t("update.toast.text"),
 			duration: 10_000,
 			action: last.notes?.trim()
-				? { label: i18n.t("update.toast.notes"), onClick: () => set({ notesOpen: true }) }
+				? { label: i18n.t("update.toast.notes"), onClick: () => navigate("/whats-new") }
 				: undefined,
 		});
 	} catch (err) {
 		console.warn("app_last_update", err);
 	}
-}
-
-export function setNotesOpen(open: boolean) {
-	set({ notesOpen: open });
 }
 
 /** Если в описании есть блоки `<!-- ru -->` и `<!-- en -->`, берётся блок языка интерфейса. */

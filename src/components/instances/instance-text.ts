@@ -2,23 +2,26 @@ import { useAccounts } from "@/lib/accounts";
 import type { GameAccountInfo, Instance } from "@/lib/api";
 import { formatDuration, formatWhenCapitalized } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
-import { gameAccountOf, showGameAccount, useNow, type InstancesStore } from "@/lib/instances";
+import { copiesOf, gameAccountsOf, showGameAccount, useNow, type InstancesStore } from "@/lib/instances";
 
-/** Аккаунт идущей игры, если ник нужно показать; иначе `null`. */
-export function useShownGameAccount(instanceId: string, store: InstancesStore): GameAccountInfo | null {
+/** Аккаунты идущих копий, если ники нужно показать; иначе пусто. Копий несколько — показываем всегда. */
+export function useShownGameAccounts(instanceId: string, store: InstancesStore): GameAccountInfo[] {
 	const accounts = useAccounts();
-	const account = gameAccountOf(instanceId, store);
-	return showGameAccount(account, accounts) ? account : null;
+	const all = gameAccountsOf(instanceId, store);
+	if (accounts.status !== "ready") return [];
+	if (all.length > 1) return all;
+	return all.filter((account) => showGameAccount(account, accounts));
 }
 
-/** То же для уже закрытой игры (аккаунт из события выхода). */
+/** То же для одной копии или уже закрытой игры (аккаунт из события выхода). */
 export function useShownAccount(account: GameAccountInfo | null): GameAccountInfo | null {
 	const accounts = useAccounts();
 	return showGameAccount(account, accounts) ? account : null;
 }
 
+/** Время от запуска самой ранней копии. */
 export function useSessionSeconds(instance: Instance, store: InstancesStore): number | null {
-	const startedAt = store.processes[instance.id]?.startedAt ?? null;
+	const startedAt = copiesOf(instance.id, store)[0]?.startedAt ?? null;
 	const now = useNow(startedAt !== null);
 	if (startedAt === null) return null;
 	return Math.max(0, Math.floor((now - startedAt) / 1000));

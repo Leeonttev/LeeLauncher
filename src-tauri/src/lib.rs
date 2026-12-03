@@ -1,6 +1,7 @@
 mod accounts;
 mod app;
 mod content;
+mod covers;
 mod download;
 mod downloads;
 mod error;
@@ -116,6 +117,7 @@ pub fn run() {
 			instances::commands::instance_group_remove,
 			instances::commands::instance_install,
 			instances::commands::instance_install_cancel,
+			instances::commands::instance_change_version,
 			instances::commands::instance_open_folder,
 			instances::commands::java_list,
 			instances::commands::java_check,
@@ -162,6 +164,8 @@ pub fn run() {
 			gamedata::commands::instance_worlds,
 			gamedata::commands::instance_world_remove,
 			gamedata::commands::instance_screenshots,
+			covers::commands::cover_prepare,
+			covers::commands::cover_prepare_url,
 			gamedata::commands::instance_screenshot_copy,
 			gamedata::commands::instance_screenshot_remove,
 			gamedata::commands::instance_log_file,
@@ -251,6 +255,12 @@ pub fn run() {
 					}
 				}
 			});
+			// Свои картинки сборок: папки `cover/` открываются для asset protocol (черновики — при подготовке).
+			for instance in tauri::async_runtime::block_on(launcher.instances.list()) {
+				if instance.custom_cover.is_some() || instance.modpack_cover.is_some() {
+					covers::allow_instance(app.handle(), &launcher.layout, &instance.id);
+				}
+			}
 			app.manage(presence::Presence::start(launcher.clone()));
 			app.manage(tray::Tray::default());
 			app.manage(launcher);

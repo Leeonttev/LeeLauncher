@@ -12,6 +12,12 @@ pub fn created(pid: u32) -> Option<u64> {
 	imp::created(pid)
 }
 
+/// Сам процесс и все его потомки: окно игры бывает у дочерней Java.
+#[cfg(windows)]
+pub fn family(pid: u32) -> Vec<u32> {
+	imp::family(pid)
+}
+
 /// Процесс игры, за которым следим после перезапуска лаунчера. Открытый дескриптор
 /// не даёт системе выдать этот PID другому процессу.
 pub struct Watched(imp::Watched);
@@ -183,6 +189,14 @@ mod imp {
 
 	pub fn created(pid: u32) -> Option<u64> {
 		open(pid, PROCESS_QUERY_LIMITED_INFORMATION).map(|p| p.created)
+	}
+
+	pub fn family(pid: u32) -> Vec<u32> {
+		let mut out = vec![pid];
+		if let Some(root) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+			out.extend(descendants(&root).iter().map(|p| p.pid));
+		}
+		out
 	}
 
 	pub struct Watched(Proc);

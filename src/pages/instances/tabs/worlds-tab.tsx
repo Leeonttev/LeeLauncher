@@ -39,7 +39,8 @@ import { SOURCE_NAMES } from "@/lib/catalog";
 import { errorText } from "@/lib/errors";
 import { formatAgo } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
-import { launchInstance, openInstanceFolder, statusOf, useInstances } from "@/lib/instances";
+import { useAccounts } from "@/lib/accounts";
+import { copyStarting, launchInstance, openInstanceFolder, statusOf, useInstances } from "@/lib/instances";
 import { cn } from "@/lib/utils";
 import { loadWorlds, removeWorld, useWorlds } from "@/lib/worlds";
 import { isDeleteKey } from "@/lib/platform";
@@ -52,6 +53,14 @@ export function WorldsTab({ instance }: { instance: Instance }) {
 	const store = useInstances();
 	const status = statusOf(instance, store);
 	const running = status === "running" || status === "launching";
+	const accounts = useAccounts();
+	// Идущая сборка с 2+ аккаунтами: в мир можно зайти ещё одной копией (аккаунт — в окне запуска).
+	const canPlay =
+		status === "installed" ||
+		(status === "running" &&
+			accounts.status === "ready" &&
+			accounts.accounts.length >= 2 &&
+			!copyStarting(instance.id, store));
 	const [query, setQuery] = useState("");
 	const [removing, setRemoving] = useState<World | null>(null);
 	const loading = !worlds || worlds.status === "loading";
@@ -115,7 +124,7 @@ export function WorldsTab({ instance }: { instance: Instance }) {
 						key={world.folder}
 						instance={instance}
 						world={world}
-						canPlay={status === "installed"}
+						canPlay={canPlay}
 						running={running}
 						onRemove={setRemoving}
 					/>

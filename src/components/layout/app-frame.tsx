@@ -5,7 +5,6 @@ import { Titlebar } from "@/components/layout/titlebar";
 import { LanguageOnboarding } from "@/components/onboarding/language-onboarding";
 import { QuitDialog } from "@/components/quit-dialog";
 import { UpdateGate } from "@/components/updates/update-gate";
-import { UpdateNotesDialog } from "@/components/updates/update-notes-dialog";
 import { useLanguage } from "@/lib/i18n";
 import { initUpdates, useUpdates } from "@/lib/updates";
 
@@ -54,7 +53,6 @@ export function AppFrame() {
 					</motion.div>
 				)}
 			</AnimatePresence>
-			<UpdateNotesDialog />
 			<QuitDialog />
 		</div>
 	);

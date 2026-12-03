@@ -45,14 +45,46 @@ export function ariaShortcut(key: string): string {
 /** `aria-keyshortcuts` для клавиши удаления. */
 export const ariaDeleteKey = isMac ? "Delete Backspace" : "Delete";
 
+type ShortcutEvent = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">;
+
+/** Alt/Option + стрелка влево или вправо без других модификаторов. */
+export function isAltArrow(
+	event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">,
+) {
+	return (
+		(event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+		event.altKey &&
+		!event.ctrlKey &&
+		!event.metaKey &&
+		!event.shiftKey
+	);
+}
+
+/** Перенос в списке: Alt/Option + ↑ — −1, + ↓ — 1, иначе 0. */
+export function altVerticalStep(
+	event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">,
+): -1 | 0 | 1 {
+	if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return 0;
+	return event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+}
+
+export const ariaMoveShortcut = "Alt+ArrowUp Alt+ArrowDown";
+
 /** «Назад»: Alt+←, на Mac ещё ⌘[ (как в Safari и Finder). */
-export function isBackShortcut(
-	event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
-): boolean {
-	if (event.key === "ArrowLeft" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey)
-		return true;
+export function isBackShortcut(event: ShortcutEvent): boolean {
+	if (event.key === "ArrowLeft" && isAltArrow(event)) return true;
 	return isMac && event.code === "BracketLeft" && isPrimaryMod(event);
 }
 
-/** `aria-keyshortcuts` для «Назад». */
-export const ariaBackShortcut = isMac ? "Alt+ArrowLeft Meta+BracketLeft" : "Alt+ArrowLeft";
+/** «Вперёд»: Alt+→, на Mac ещё ⌘]. */
+export function isForwardShortcut(event: ShortcutEvent): boolean {
+	if (event.key === "ArrowRight" && isAltArrow(event)) return true;
+	return isMac && event.code === "BracketRight" && isPrimaryMod(event);
+}
+
+/** `aria-keyshortcuts` для «Назад» и «Вперёд»: главное сочетание первым. */
+export const ariaBackShortcut = isMac ? "Meta+BracketLeft Alt+ArrowLeft" : "Alt+ArrowLeft";
+export const ariaForwardShortcut = isMac ? "Meta+BracketRight Alt+ArrowRight" : "Alt+ArrowRight";
+
+export const backShortcutLabel = isMac ? "⌘[" : "Alt+←";
+export const forwardShortcutLabel = isMac ? "⌘]" : "Alt+→";

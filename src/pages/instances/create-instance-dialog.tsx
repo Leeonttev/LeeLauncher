@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 import { Info, LoaderCircle, OctagonX, WifiOff } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AutoHeight } from "@/components/auto-height";
@@ -20,7 +20,8 @@ import { Switch } from "@/components/ui/switch";
 import { LOADER_KINDS, type LoaderKind } from "@/lib/api";
 import { toAppError } from "@/lib/errors";
 import { groupErrorText } from "@/lib/groups";
-import { leastUsedCover, type InstanceCover } from "@/lib/covers";
+import { useCoverStudio } from "@/lib/cover-editor";
+import { leastUsedCover } from "@/lib/covers";
 import {
 	closeInstanceDialog,
 	createInstance,
@@ -34,14 +35,9 @@ import {
 import { LOADER_NAMES } from "@/lib/loaders";
 import { instancePath, navigate } from "@/lib/router";
 import { readStorage, writeStorage } from "@/lib/storage";
-import {
-	prefetchLoaderGameVersions,
-	retryVersions,
-	useGameVersions,
-	useLoaderGameVersions,
-	useLoaderVersions,
-} from "@/lib/versions";
-import { VersionCombobox, type VersionOption } from "@/pages/instances/version-combobox";
+import { prefetchLoaderGameVersions, retryVersions } from "@/lib/versions";
+import { VersionCombobox } from "@/pages/instances/version-combobox";
+import { useGameVersionOptions, useLoaderVersionOptions } from "@/pages/instances/version-options";
 import { segmentGroup, segmentItem, segmentThumb } from "@/components/segment";
 import { SlidingMarker } from "@/components/sliding-marker";
 
@@ -91,8 +87,8 @@ function CreateForm() {
 	// Предвыбор читается один раз: у формы `key={session}`.
 	const [preset] = useState(() => getInstanceDialogs().createPreset);
 	// Наименее занятая обложка, уходит в ядро явно.
-	const [cover, setCover] = useState<InstanceCover>(
-		() => preset?.cover ?? leastUsedCover(getInstances().instances),
+	const studio = useCoverStudio(
+		useState(() => preset?.cover ?? leastUsedCover(getInstances().instances))[0],
 	);
 	const [loader, setLoader] = useState<LoaderKind>(() => preset?.loader ?? defaultLoader());
 	// Только на эту сессию: в настройку пишет лишь переключатель.
@@ -117,69 +113,27 @@ function CreateForm() {
 	// Заранее, чтобы смена загрузчика сразу знала версию и форма менялась один раз.
 	useEffect(prefetchLoaderGameVersions, []);
 
-	const gameVersions = useGameVersions();
-	const loaderGames = useLoaderGameVersions(loader);
-
-	const versionOptions = useMemo<VersionOption[] | null>(() => {
-		if (gameVersions?.status !== "ready" || loaderGames?.status !== "ready") return null;
-		const supported = loader === "vanilla" ? null : new Set(loaderGames.value.items);
-		const latest = gameVersions.value.latest.release;
-		return gameVersions.value.versions
-			.filter((v) => v.kind === "release" || (snapshots && v.kind === "snapshot"))
-			.filter((v) => !supported || supported.has(v.id))
-			.map((v) => ({
-				id: v.id,
-				badges: [
-					...(v.id === latest ? [{ label: t("createInstance.badge.latest"), accent: true }] : []),
-					...(v.kind === "snapshot" ? [{ label: t("createInstance.badge.snapshot") }] : []),
-					...(v.downloaded ? [{ label: t("createInstance.badge.downloaded") }] : []),
-				],
-			}));
-	}, [gameVersions, loaderGames, loader, snapshots, t]);
-
-	const defaultVersion = useMemo(() => {
-		if (!versionOptions || gameVersions?.status !== "ready") return null;
-		const releases = new Set(
-			gameVersions.value.versions.filter((v) => v.kind === "release").map((v) => v.id),
-		);
-		return versionOptions.find((o) => releases.has(o.id))?.id ?? versionOptions[0]?.id ?? null;
-	}, [versionOptions, gameVersions]);
+	const games = useGameVersionOptions(loader, snapshots);
+	const versionOptions = games.options;
+	const defaultVersion = games.defaultVersion;
 
 	const pickedSupported = Boolean(pickedVersion && versionOptions?.some((o) => o.id === pickedVersion));
 	const gameVersion = pickedSupported ? pickedVersion : defaultVersion;
-	// Подсказка — только если версию убрал загрузчик, а не фильтр снапшотов.
-	const droppedByLoader =
-		loader !== "vanilla" &&
-		loaderGames?.status === "ready" &&
-		!loaderGames.value.items.includes(pickedVersion ?? "");
 	const switchedFrom =
-		pickedVersion && versionOptions && !pickedSupported && droppedByLoader ? pickedVersion : null;
-
-	const loaderVersions = useLoaderVersions(loader, gameVersion);
-	const loaderKey = `${loader}:${gameVersion}`;
-	const loaderOptions = useMemo<VersionOption[] | null>(() => {
-		if (loaderVersions?.status !== "ready") return null;
-		const hasStability = loaderVersions.value.items.some((v) => v.stable);
-		return loaderVersions.value.items.map((v) => ({
-			id: v.id,
-			badges: [
-				...(v.recommended ? [{ label: t("createInstance.badge.recommended"), accent: true }] : []),
-				...(hasStability && !v.stable ? [{ label: t("createInstance.badge.beta") }] : []),
-			],
-		}));
-	}, [loaderVersions, t]);
-	const recommendedLoader =
-		loaderVersions?.status === "ready"
-			? ((loaderVersions.value.items.find((v) => v.recommended) ?? loaderVersions.value.items[0])?.id ??
-				null)
+		pickedVersion && versionOptions && !pickedSupported && games.droppedByLoader(pickedVersion)
+			? pickedVersion
 			: null;
+
+	const loaders = useLoaderVersionOptions(loader, gameVersion);
+	const loaderKey = `${loader}:${gameVersion}`;
+	const loaderOptions = loaders.options;
 	const loaderVersion =
 		pickedLoaderVersion?.key === loaderKey && loaderOptions?.some((o) => o.id === pickedLoaderVersion.id)
 			? pickedLoaderVersion.id
-			: recommendedLoader;
+			: loaders.recommended;
 
-	const listsFailed = gameVersions?.status === "error" || loaderGames?.status === "error";
-	const listsLoading = !listsFailed && !versionOptions;
+	const listsFailed = games.failed;
+	const listsLoading = games.loading;
 
 	// Пока грузятся версии нового загрузчика, автоназвание держится на прошлой, а не пустеет.
 	const [heldVersion, setHeldVersion] = useState<string | null>(null);
@@ -190,12 +144,9 @@ function CreateForm() {
 	const nameEmpty = name.trim() === "";
 	// Пустое автоназвание, пока грузятся списки, — не ошибка.
 	const showNameError = customName !== null && nameEmpty && (nameBlurred || submitted);
-	const loaderFailed = loader !== "vanilla" && loaderVersions?.status === "error";
-	const loaderLoading = loader !== "vanilla" && !loaderFailed && !loaderOptions;
-	const offlineNow =
-		(gameVersions?.status === "ready" && gameVersions.value.offline) ||
-		(loaderGames?.status === "ready" && loaderGames.value.offline) ||
-		(loader !== "vanilla" && loaderVersions?.status === "ready" && loaderVersions.value.offline);
+	const loaderFailed = loaders.failed;
+	const loaderLoading = loaders.loading;
+	const offlineNow = games.offline || loaders.offline;
 	// Пока списки грузятся, держим последнее известное значение.
 	const [heldOffline, setHeldOffline] = useState(false);
 	const offlineKnown = !listsLoading && !loaderLoading;
@@ -221,7 +172,7 @@ function CreateForm() {
 				name: name.trim(),
 				gameVersion,
 				loader: { kind: loader, version: loader === "vanilla" ? null : loaderVersion },
-				cover,
+				coverChoice: studio.choice(),
 				group,
 			});
 			preset?.afterCreate?.(instance);
@@ -254,10 +205,10 @@ function CreateForm() {
 					{/* Кнопки вне `fieldset`, чтобы фокус не терялся. */}
 					<fieldset disabled={busy} className="contents">
 						<CoverStudio
-							cover={cover}
-							onCoverChange={setCover}
+							studio={studio}
 							eyebrow={t("createInstance.title")}
 							title={name}
+							disabled={busy}
 						/>
 					</fieldset>
 

@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::content::install::{ContentRequest, ContentTask};
 use crate::download::Snapshot;
 use crate::error::AppError;
-use crate::instances::install::{InstallMode, InstallStage};
+use crate::instances::install::{InstallMode, InstallStage, VersionChange};
 use crate::modpacks::launchers::LauncherKind;
 use crate::modpacks::{PackAction, PackRequest, PackTask};
 
@@ -98,6 +98,8 @@ pub enum Target {
 	Instance {
 		id: String,
 		mode: InstallMode,
+		/// Смена версии игры или загрузчика: повтор ставит ту же новую версию.
+		change: Option<VersionChange>,
 	},
 	Java {
 		major: u32,
@@ -160,6 +162,9 @@ pub struct Download {
 	pub instance_id: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub mode: Option<DownloadMode>,
+	/// `instance_install`: смена версии — какая версия ставится (и при повторе).
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub change: Option<VersionChange>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub java_major: Option<u32>,
 	/// `content`: что ставится.
@@ -355,7 +360,7 @@ impl Downloads {
 		};
 		let id = format!("{prefix}-{n}");
 		let (instance_id, mode, java_major, stage) = match &target {
-			Target::Instance { id, mode } => (
+			Target::Instance { id, mode, .. } => (
 				Some(id.clone()),
 				Some((*mode).into()),
 				None,
@@ -388,6 +393,10 @@ impl Downloads {
 			Target::Content { info, .. } => Some(info.clone()),
 			_ => None,
 		};
+		let change = match &target {
+			Target::Instance { change, .. } => change.clone(),
+			_ => None,
+		};
 		let pack: Option<PackTask> = match &target {
 			Target::Pack { info, .. } => Some(info.clone()),
 			_ => None,
@@ -397,6 +406,7 @@ impl Downloads {
 			kind,
 			instance_id,
 			mode,
+			change,
 			java_major,
 			content,
 			title: pack.as_ref().map(|p| p.title.clone()),
@@ -676,6 +686,15 @@ impl Downloads {
 		})
 	}
 
+	/// У сборки уже ставится или обновляется этот проект: вторая задача писала бы в те же файлы.
+	pub fn has_active_project(&self, instance_id: &str, project_id: &str) -> bool {
+		self.lock().entries.iter().any(|e| {
+			!e.task.state.is_done()
+				&& matches!(&e.target, Target::Content { instance_id: id, info, .. }
+					if id == instance_id && info.project_id.as_deref() == Some(project_id))
+		})
+	}
+
 	/// У сборки идёт установка или обновление модпака (или перенос): ставить контент нельзя.
 	pub fn has_active_pack(&self, instance_id: &str) -> bool {
 		self.lock().entries.iter().any(|e| {
@@ -749,6 +768,7 @@ mod tests {
 		Target::Instance {
 			id: id.into(),
 			mode: InstallMode::Install,
+			change: None,
 		}
 	}
 
@@ -779,6 +799,7 @@ mod tests {
 		assert_eq!(json["state"], "queued");
 		assert!(json["percent"].is_null() && json["speed"].is_null() && json["etaSecs"].is_null());
 		assert!(json.get("startedAt").is_none() && json.get("javaMajor").is_none());
+		assert!(json.get("change").is_none());
 
 		// Java: 100 надо скачать, 300 уже было.
 		d.progress(
@@ -839,6 +860,60 @@ mod tests {
 	}
 
 	#[test]
+	fn version_change_in_json_and_retry() {
+		use crate::instances::Loader;
+		use crate::meta::LoaderKind;
+		let change = VersionChange {
+			game_version: "1.21.4".into(),
+			loader: Loader {
+				kind: LoaderKind::Fabric,
+				version: Some("0.16.10".into()),
+			},
+		};
+		let target = Target::Instance {
+			id: "abc".into(),
+			mode: InstallMode::Install,
+			change: Some(change.clone()),
+		};
+		let d = Downloads::default();
+		let id = d.begin(target.clone(), CancellationToken::new());
+		let json = serde_json::to_value(d.get(&id).unwrap()).unwrap();
+		assert_eq!(json["kind"], "instance_install");
+		assert_eq!(
+			json["change"],
+			serde_json::json!({
+				"gameVersion": "1.21.4",
+				"loader": { "kind": "fabric", "version": "0.16.10" },
+			})
+		);
+		// Повтор ставит ту же версию и снова показывает её в задаче.
+		d.finish(&id, Err(AppError::new(ErrorCode::DownloadFailed)));
+		let retry = d.retry_target(&id).unwrap();
+		assert_eq!(retry, target);
+		let again = d.begin(retry, CancellationToken::new());
+		assert_eq!(d.get(&again).unwrap().change, Some(change));
+
+		let vanilla = VersionChange {
+			game_version: "1.20.1".into(),
+			loader: Loader {
+				kind: LoaderKind::Vanilla,
+				version: None,
+			},
+		};
+		let id = d.begin(
+			Target::Instance {
+				id: "def".into(),
+				mode: InstallMode::Install,
+				change: Some(vanilla),
+			},
+			CancellationToken::new(),
+		);
+		let json = serde_json::to_value(d.get(&id).unwrap()).unwrap();
+		assert!(json["change"]["loader"]["version"].is_null());
+		assert_eq!(json["change"]["loader"]["kind"], "vanilla");
+	}
+
+	#[test]
 	fn cancel_removes_and_failed_stays() {
 		let d = Downloads::default();
 		let token = CancellationToken::new();
@@ -863,6 +938,55 @@ mod tests {
 		let again = d.begin(Target::Java { major: 21 }, CancellationToken::new());
 		let ids: Vec<_> = d.list().into_iter().map(|t| t.id).collect();
 		assert_eq!(ids, vec![again]);
+	}
+
+	fn content(instance_id: &str, project_id: Option<&str>, version: Option<&str>) -> Target {
+		use crate::content::SourceKind;
+		use crate::content::install::{ContentAction, InstallRequest};
+		Target::Content {
+			instance_id: instance_id.into(),
+			request: ContentRequest::Install(InstallRequest {
+				source: SourceKind::Modrinth,
+				project_id: project_id.unwrap_or("p").into(),
+				version_id: version.map(Into::into),
+				project_type: None,
+				world: None,
+				optional: Vec::new(),
+			}),
+			info: ContentTask {
+				action: ContentAction::Install,
+				source: SourceKind::Modrinth,
+				project_id: project_id.map(Into::into),
+				project_title: Some("Mod".into()),
+				icon_url: None,
+				version_id: version.map(Into::into),
+				version_number: version.map(|v| format!("{v}-number")),
+				extra_count: 0,
+			},
+		}
+	}
+
+	#[test]
+	fn content_task_shows_version_and_blocks_same_project() {
+		let d = Downloads::default();
+		let id = d.begin(
+			content("inst", Some("sodium"), Some("v2")),
+			CancellationToken::new(),
+		);
+		let json = serde_json::to_value(d.get(&id).unwrap()).unwrap();
+		assert_eq!(json["content"]["versionId"], "v2");
+		assert_eq!(json["content"]["versionNumber"], "v2-number");
+		assert!(d.has_active_project("inst", "sodium"));
+		assert!(!d.has_active_project("inst", "iris"));
+		assert!(!d.has_active_project("other", "sodium"));
+
+		// Обновление нескольких файлов проекта не называет.
+		let many = d.begin(content("inst", None, None), CancellationToken::new());
+		let json = serde_json::to_value(d.get(&many).unwrap()).unwrap();
+		assert!(json["content"]["versionId"].is_null() && json["content"]["projectId"].is_null());
+
+		d.finish(&id, Err(AppError::new(ErrorCode::DownloadFailed)));
+		assert!(!d.has_active_project("inst", "sodium"));
 	}
 
 	#[test]

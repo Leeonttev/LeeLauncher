@@ -884,12 +884,28 @@ impl CurseForge {
 		if projects.is_empty() {
 			return Ok(HashMap::new());
 		}
+		// Несколько файлов одного проекта — общий набор каналов, по самому нестабильному из них.
+		let mut channels: HashMap<u64, VersionChannel> = HashMap::new();
+		for f in files {
+			if let Some(id) = f.project_id.as_deref().and_then(numeric) {
+				let channel = f.channel.unwrap_or(VersionChannel::Release);
+				channels
+					.entry(id)
+					.and_modify(|c| *c = c.loosest(channel))
+					.or_insert(channel);
+			}
+		}
 		let mods = self.raw_mods(&projects).await?;
 		let mut picked: HashMap<u64, u64> = HashMap::new();
 		let mut infos: HashMap<u64, ModInfo> = HashMap::new();
 		for m in &mods {
 			infos.insert(m.id, m.info());
-			if let Some(file) = pick_latest(&m.latest_files_indexes, filter) {
+			let allowed = channels
+				.get(&m.id)
+				.copied()
+				.unwrap_or(VersionChannel::Release)
+				.allowed();
+			if let Some(file) = pick_latest(&m.latest_files_indexes, filter, allowed) {
 				picked.insert(m.id, file);
 			}
 		}
@@ -906,7 +922,14 @@ impl CurseForge {
 				.await?;
 			for f in got {
 				let info = infos.get(&f.mod_id).cloned();
-				if let Some(v) = f.into_version(info.as_ref()) {
+				let allowed = channels
+					.get(&f.mod_id)
+					.copied()
+					.unwrap_or(VersionChannel::Release)
+					.allowed();
+				if let Some(v) = f.into_version(info.as_ref())
+					&& allowed.contains(&v.channel)
+				{
 					by_project.insert(v.project_id.clone(), v);
 				}
 			}
@@ -946,10 +969,15 @@ pub const NO_KEY: &str = "no_key";
 pub const DENIED: &str = "denied";
 
 /// Последний подходящий файл: версия игры из фильтра, загрузчик из фильтра (у ресурспаков,
-/// шейдеров и т. п. загрузчика нет — подходит любой); новее — больший `fileId`.
-fn pick_latest(indexes: &[RawFileIndex], filter: &VersionFilter) -> Option<u64> {
+/// шейдеров и т. п. загрузчика нет — подходит любой), канал из `allowed`; новее — больший `fileId`.
+fn pick_latest(
+	indexes: &[RawFileIndex],
+	filter: &VersionFilter,
+	allowed: &[VersionChannel],
+) -> Option<u64> {
 	indexes
 		.iter()
+		.filter(|i| allowed.contains(&channel_of(i.release_type)))
 		.filter(|i| {
 			filter.game_versions.is_empty() || filter.game_versions.contains(&i.game_version)
 		})
@@ -1164,6 +1192,17 @@ struct RawFileIndex {
 	file_id: u64,
 	#[serde(default)]
 	mod_loader: Option<u32>,
+	#[serde(default)]
+	release_type: u8,
+}
+
+/// `releaseType` CurseForge: 1 — релиз, 2 — бета, 3 — альфа.
+fn channel_of(release_type: u8) -> VersionChannel {
+	match release_type {
+		2 => VersionChannel::Beta,
+		3 => VersionChannel::Alpha,
+		_ => VersionChannel::Release,
+	}
 }
 
 #[derive(Debug, Deserialize)]
@@ -1431,11 +1470,7 @@ impl RawFile {
 			project_id: self.mod_id.to_string(),
 			version_number: name.clone(),
 			name,
-			channel: match self.release_type {
-				2 => VersionChannel::Beta,
-				3 => VersionChannel::Alpha,
-				_ => VersionChannel::Release,
-			},
+			channel: channel_of(self.release_type),
 			loaders: loaders_of(&self.game_versions, class),
 			game_versions: self
 				.game_versions
@@ -1691,14 +1726,31 @@ mod tests {
 			loaders: l.iter().map(|s| (*s).to_owned()).collect(),
 		};
 		let idx = &raw.latest_files_indexes;
-		assert_eq!(pick_latest(idx, &filter(&["1.20.1"], &["forge"])), Some(10));
+		let any = &VersionChannel::ALL;
 		assert_eq!(
-			pick_latest(idx, &filter(&["1.20.1"], &["neoforge", "forge"])),
+			pick_latest(idx, &filter(&["1.20.1"], &["forge"]), any),
+			Some(10)
+		);
+		assert_eq!(
+			pick_latest(idx, &filter(&["1.20.1"], &["neoforge", "forge"]), any),
 			Some(12)
 		);
-		assert_eq!(pick_latest(idx, &filter(&["1.19.2"], &[])), Some(9));
-		assert_eq!(pick_latest(idx, &filter(&["1.21"], &["forge"])), None);
-		assert_eq!(pick_latest(idx, &filter(&["1.20.1"], &["fabric"])), None);
+		assert_eq!(pick_latest(idx, &filter(&["1.19.2"], &[]), any), Some(9));
+		assert_eq!(pick_latest(idx, &filter(&["1.21"], &["forge"]), any), None);
+		assert_eq!(
+			pick_latest(idx, &filter(&["1.20.1"], &["fabric"]), any),
+			None
+		);
+		// Бета новее (больший `fileId`), но у стабильной версии обновление — только стабильное.
+		let stable = VersionChannel::Release.allowed();
+		let beta = VersionChannel::Beta.allowed();
+		let both = filter(&["1.20.1"], &["neoforge", "forge"]);
+		assert_eq!(pick_latest(idx, &both, stable), Some(10));
+		assert_eq!(pick_latest(idx, &both, beta), Some(12));
+		assert_eq!(
+			pick_latest(idx, &filter(&["1.20.1"], &["neoforge"]), stable),
+			None
+		);
 
 		let cats: Vec<RawCategory> = serde_json::from_value(json!([
 			{ "id": 6, "slug": "mc-mods", "isClass": true, "classId": null },
@@ -1877,12 +1929,14 @@ mod tests {
 				sha1: SHA1.into(),
 				fingerprint: Some(3_376_380_438),
 				project_id: None,
+				channel: None,
 			},
 			// Тот же отпечаток, другой sha1 — не совпадение.
 			FileKey {
 				sha1: "0000000000000000000000000000000000000000".into(),
 				fingerprint: Some(3_376_380_438),
 				project_id: None,
+				channel: None,
 			},
 			FileKey::sha1("ffffffffffffffffffffffffffffffffffffffff"),
 		];
@@ -1935,10 +1989,12 @@ mod tests {
 			game_versions: vec!["1.20.1".into()],
 			loaders: vec!["neoforge".into()],
 		};
+		// Для NeoForge последний файл — бета: она предлагается только вместо беты.
 		let key = FileKey {
 			sha1: "abc".into(),
 			fingerprint: None,
 			project_id: Some("1".into()),
+			channel: Some(VersionChannel::Beta),
 		};
 		let found = cf.latest_impl(&[key], &filter).await.unwrap();
 		assert_eq!(found["abc"].id, "12");

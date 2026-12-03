@@ -58,6 +58,7 @@ pub enum ErrorCode {
 	UpdateBadSignature,
 	UpdateInProgress,
 	GameRunning,
+	CoverRejected,
 }
 
 impl ErrorCode {
@@ -99,7 +100,7 @@ impl ErrorCode {
 			Self::JavaInvalid => "По этому пути нет рабочей Java",
 			Self::ProcessorFailed => "Не удалось установить загрузчик",
 			Self::NotInstalled => "Сборка ещё не установлена",
-			Self::AlreadyRunning => "Игра уже запущена",
+			Self::AlreadyRunning => "Эта сборка уже запущена с этого аккаунта",
 			Self::LaunchFailed => "Не удалось запустить игру",
 			Self::InvalidValue => "Недопустимое значение",
 			Self::NoAccount => "Добавьте аккаунт, чтобы играть",
@@ -121,6 +122,7 @@ impl ErrorCode {
 				"Автор запретил скачивать этот файл в лаунчерах. Скачайте его на сайте"
 			}
 			Self::SkinNotFound => "Скин не найден",
+			Self::CoverRejected => "Эта картинка не подходит для обложки",
 			Self::SkinRejected => "Mojang не принял этот скин",
 			Self::SkinTooOften => "Скин сейчас нельзя сменить. Подождите немного",
 			Self::SkinPreviousUnknown => {

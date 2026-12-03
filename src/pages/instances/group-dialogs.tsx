@@ -29,7 +29,7 @@ import {
 	useGroupDialogs,
 	type GroupDialogs as DialogsState,
 } from "@/lib/groups";
-import { coverOf } from "@/lib/covers";
+import { coverArt } from "@/lib/covers";
 import {
 	moveInstanceToGroup,
 	moveInstancesToGroup,
@@ -296,7 +296,7 @@ function InstancePicker({
 								disabled={disabled}
 								onCheckedChange={(checked) => onChange(instance.id, checked === true)}
 							/>
-							<InstanceThumb scene={coverOf(instance)} size={32} />
+							<InstanceThumb art={coverArt(instance)} size={32} />
 							<span className="min-w-0 flex-1">
 								<span className="block truncate text-sm/5 font-medium">{instance.name}</span>
 								{instance.group && (

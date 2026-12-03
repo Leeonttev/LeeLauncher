@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { AppIcon } from "@/components/brand/identity";
 import { ErrorDetails } from "@/components/error-details";
 import { InstanceThumb } from "@/components/instances/instance-cover";
+import { coverArt } from "@/lib/covers";
 import { MarkdownView } from "@/components/markdown";
 import {
 	AlertDialog,
@@ -22,7 +23,7 @@ import { initDownloads, useDownloads } from "@/lib/downloads";
 import type { AppError } from "@/lib/errors";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
-import { initInstances, useInstances } from "@/lib/instances";
+import { allCopies, initInstances, useInstances } from "@/lib/instances";
 import {
 	RELEASES_URL,
 	activeTasks,
@@ -87,6 +88,8 @@ export function UpdateGate() {
 	if (!info) return null;
 
 	const gameIds = Object.keys(instancesStore.processes);
+	// Копии одной сборки — отдельные игры.
+	const copyCount = allCopies(instancesStore).length;
 	const games = gameIds
 		.map((id) => instancesStore.instances.find((i) => i.id === id))
 		.filter((i): i is Instance => Boolean(i));
@@ -138,7 +141,7 @@ export function UpdateGate() {
 				<GameRow
 					key="game"
 					games={games}
-					count={gameIds.length}
+					count={copyCount}
 					onStop={gameIds.length > 0 ? () => setConfirm("stop") : null}
 				/>,
 			);
@@ -274,7 +277,7 @@ export function UpdateGate() {
 
 			<ConfirmDialogs
 				kind={confirm}
-				gameCount={gameIds.length}
+				gameCount={copyCount}
 				onClose={() => setConfirm(null)}
 				returnFocus={mainRef}
 			/>
@@ -373,7 +376,7 @@ function GameRow({
 				: t("update.game", { name });
 	return (
 		<div className="flex items-center gap-3 border-y border-border py-3">
-			{first && <InstanceThumb scene={first.cover} size={40} />}
+			{first && <InstanceThumb art={coverArt(first)} size={40} />}
 			<div className="min-w-0 flex-1">
 				<p className="truncate text-sm font-semibold">{heading}</p>
 				<p className="text-[13px]/[18px] text-muted-foreground">{t("update.gameText")}</p>

@@ -607,12 +607,48 @@ pub struct Project {
 	pub best_version: Option<ContentVersion>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VersionChannel {
 	Release,
 	Beta,
 	Alpha,
+}
+
+impl VersionChannel {
+	pub const ALL: [VersionChannel; 3] = [Self::Release, Self::Beta, Self::Alpha];
+
+	fn rank(self) -> u8 {
+		match self {
+			Self::Release => 0,
+			Self::Beta => 1,
+			Self::Alpha => 2,
+		}
+	}
+
+	/// Можно ли предложить версию канала `candidate` как обновление установленной версии этого
+	/// канала: обновление не делает файл менее стабильным.
+	pub fn allows(self, candidate: VersionChannel) -> bool {
+		candidate.rank() <= self.rank()
+	}
+
+	/// Каналы, из которых берутся обновления установленной версии этого канала.
+	pub fn allowed(self) -> &'static [VersionChannel] {
+		match self {
+			Self::Release => &[Self::Release],
+			Self::Beta => &[Self::Release, Self::Beta],
+			Self::Alpha => &Self::ALL,
+		}
+	}
+
+	/// Менее стабильный из двух.
+	pub fn loosest(self, other: VersionChannel) -> VersionChannel {
+		if other.rank() > self.rank() {
+			other
+		} else {
+			self
+		}
+	}
 }
 
 /// Где нужен файл версии (CurseForge: метки `Client`/`Server` в списке версий).
@@ -816,12 +852,21 @@ pub fn compatibility(
 	None
 }
 
-/// Самая подходящая версия: первая стабильная, иначе первая бета, иначе первая (список — новые первыми).
+/// Самая подходящая версия: самая новая стабильная, иначе самая новая бета, иначе самая новая.
+/// Порядок списка не важен; при одинаковой дате — первая по порядку.
 pub fn pick_best(versions: &[ContentVersion]) -> Option<&ContentVersion> {
-	[VersionChannel::Release, VersionChannel::Beta]
-		.iter()
-		.find_map(|ch| versions.iter().find(|v| v.channel == *ch))
-		.or_else(|| versions.first())
+	VersionChannel::ALL.iter().find_map(|ch| {
+		versions
+			.iter()
+			.filter(|v| v.channel == *ch)
+			.reduce(|best, v| {
+				if v.published_at > best.published_at {
+					v
+				} else {
+					best
+				}
+			})
+	})
 }
 
 /// RFC 3339 → Unix мс (0, если не разобралось).
@@ -839,6 +884,9 @@ pub struct FileKey {
 	pub fingerprint: Option<u32>,
 	/// Проект этого каталога (для `latest`).
 	pub project_id: Option<String>,
+	/// Канал установленной версии (для `latest`): обновление берётся из [`VersionChannel::allowed`].
+	/// `None` — неизвестен, считается стабильным.
+	pub channel: Option<VersionChannel>,
 }
 
 impl FileKey {
@@ -886,6 +934,7 @@ pub trait ContentSource: Send + Sync {
 		files: &'a [FileKey],
 	) -> BoxFuture<'a, HashMap<String, ContentVersion>>;
 	/// Последние подходящие версии для файлов этого каталога: sha1 → версия (та же — обновления нет).
+	/// Канал — только из [`VersionChannel::allowed`] канала файла.
 	fn latest<'a>(
 		&'a self,
 		files: &'a [FileKey],
@@ -1165,6 +1214,24 @@ pub mod tests {
 		assert_eq!(pick_best(&list[..2]).unwrap().id, "b");
 		assert_eq!(pick_best(&list[..1]).unwrap().id, "a");
 		assert!(pick_best(&[]).is_none());
+		// Список не по порядку: самая новая стабильная, бета новее не мешает.
+		let at = |id: &str, ch, t| {
+			let mut v = version(id, ch, "1.20.1", "fabric");
+			v.published_at = t;
+			v
+		};
+		let list = vec![
+			at("r1", VersionChannel::Release, 1),
+			at("b3", VersionChannel::Beta, 3),
+			at("r2", VersionChannel::Release, 2),
+		];
+		assert_eq!(pick_best(&list).unwrap().id, "r2");
+		assert!(VersionChannel::Beta.allows(VersionChannel::Release));
+		assert!(!VersionChannel::Release.allows(VersionChannel::Beta));
+		assert_eq!(
+			VersionChannel::Release.loosest(VersionChannel::Alpha),
+			VersionChannel::Alpha
+		);
 
 		let filter = VersionFilter {
 			game_versions: vec!["1.20.1".into()],

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cover-prepare-url"
+description = "Enables the cover_prepare_url command without any pre-configured scope."
+commands.allow = ["cover_prepare_url"]
+
+[[permission]]
+identifier = "deny-cover-prepare-url"
+description = "Denies the cover_prepare_url command without any pre-configured scope."
+commands.deny = ["cover_prepare_url"]

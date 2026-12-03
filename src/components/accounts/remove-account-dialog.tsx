@@ -18,7 +18,6 @@ import {
 	reloadAccounts,
 	restoreDialogFocus,
 	useAccountDialogs,
-	useAccounts,
 } from "@/lib/accounts";
 import { accountsApi } from "@/lib/api";
 import { errorText, toAppError } from "@/lib/errors";
@@ -26,13 +25,9 @@ import { errorText, toAppError } from "@/lib/errors";
 export function RemoveAccountDialog() {
 	const { t } = useTranslation();
 	const { remove } = useAccountDialogs();
-	const store = useAccounts();
 	const [busy, setBusy] = useState(false);
 	const account = remove.account;
 	if (!account) return null;
-
-	const removingActive = account.id === store.activeId;
-	const nextActive = removingActive ? store.accounts.find((a) => a.id !== account.id) : undefined;
 
 	const confirm = async () => {
 		setBusy(true);
@@ -72,9 +67,6 @@ export function RemoveAccountDialog() {
 									? t("accounts.remove.descriptionMicrosoft")
 									: t("accounts.remove.descriptionOffline")}
 							</p>
-							{nextActive && (
-								<p>{t("accounts.remove.nextActive", { username: nextActive.username })}</p>
-							)}
 						</div>
 					</AlertDialogDescription>
 				</AlertDialogHeader>

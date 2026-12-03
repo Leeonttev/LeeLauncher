@@ -29,6 +29,7 @@ import {
 	takeOffSkin,
 	useSkins,
 	type SkinsStore,
+	skinsAccount,
 } from "@/lib/skins";
 
 /** Пока диалог закрывается, его содержимое не должно опустеть. */
@@ -80,13 +81,13 @@ function RenameDialog({ store }: { store: SkinsStore }) {
 			>
 				<DialogTitle className="pr-10">{t("skins.rename.title")}</DialogTitle>
 				<DialogDescription className="sr-only">
-					{shown ? skinDisplayName(shown.skin, getAccounts().activeId) : null}
+					{shown ? skinDisplayName(shown.skin, skinsAccount()?.id ?? null) : null}
 				</DialogDescription>
 				{shown && (
 					<RenameForm
 						key={shown.session}
 						id={shown.skin.id}
-						current={skinDisplayName(shown.skin, getAccounts().activeId)}
+						current={skinDisplayName(shown.skin, skinsAccount()?.id ?? null)}
 						busy={busy}
 						setBusy={setBusy}
 					/>
@@ -234,7 +235,9 @@ function RemoveDialog({ store }: { store: SkinsStore }) {
 						{history
 							? t("skins.removeHistory.title")
 							: t("skins.remove.title", {
-									name: shown ? skinDisplayName(shown.skin, getAccounts().activeId) : "",
+									name: shown
+										? skinDisplayName(shown.skin, skinsAccount()?.id ?? null)
+										: "",
 								})}
 					</AlertDialogTitle>
 					<AlertDialogDescription className="text-sm text-muted-foreground">

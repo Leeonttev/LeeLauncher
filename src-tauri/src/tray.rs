@@ -47,7 +47,7 @@ struct Hidden {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct QuitRequested {
-	/// Сколько игр запускается или идёт.
+	/// Сколько копий игр запускается или идёт.
 	games: usize,
 }
 
@@ -231,14 +231,7 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
 fn quit<R: Runtime>(app: &AppHandle<R>) {
 	let games = app
 		.try_state::<Arc<Launcher>>()
-		.map(|l| {
-			let running = l.games.running().len();
-			if running == 0 && l.instances.any_running() {
-				1
-			} else {
-				running
-			}
-		})
+		.map(|l| l.games.running().len().max(l.instances.running_copies()))
 		.unwrap_or(0);
 	if games == 0 {
 		log::info!("выход из трея");

@@ -1,8 +1,8 @@
 import { ArrowUpRight, Info, OctagonX, Unlink } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { CoverRadioGroup } from "@/components/instances/cover-picker";
+import { CoverRow } from "@/components/instances/cover-row";
 import { GroupCombobox } from "@/components/instances/group-combobox";
 import { JavaSelect } from "@/components/instances/java-select";
 import { MemoryField } from "@/components/instances/memory-field";
@@ -18,9 +18,7 @@ import { openProject, SOURCE_NAMES } from "@/lib/catalog";
 import { formatDate, formatMemory } from "@/lib/format";
 import { catalogLink, openUnlinkModpack } from "@/lib/modpacks";
 import { defaultMemory, initGameSettings, useGameSettings } from "@/lib/game-settings";
-import { coverOf, type InstanceCover } from "@/lib/covers";
 import {
-	getInstances,
 	INSTANCE_JAVA_FIELD_ID,
 	isBusy,
 	openInstanceDialog,
@@ -29,6 +27,7 @@ import {
 	useInstances,
 } from "@/lib/instances";
 import { instanceJavaMajor } from "@/lib/loaders";
+import { InstanceVersionRows } from "@/pages/instances/instance-version";
 import { SettingRow } from "@/pages/settings/setting-row";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -95,8 +94,12 @@ export function InstanceSettings({ instance }: { instance: Instance }) {
 					title={t("instance.settings.cover.title")}
 					description={t("instance.settings.cover.description")}
 				>
-					<CoverRow instance={instance} />
+					<CoverRow instance={instance} labelledBy="instance-cover" />
 				</SettingRow>
+			</Section>
+
+			<Section id="instance-version" title={t("instance.settings.version.section")}>
+				<InstanceVersionRows instance={instance} />
 			</Section>
 
 			<Section id="instance-game" title={t("instance.settings.game")}>
@@ -205,58 +208,6 @@ function NameField({ instance }: { instance: Instance }) {
 			)}
 		</div>
 	);
-}
-
-/** Стрелками можно пройти несколько вариантов, сохранится последний. */
-const COVER_SAVE_DELAY = 300;
-
-function savedCover(id: string): InstanceCover | null {
-	const instance = getInstances().instances.find((i) => i.id === id);
-	return instance ? coverOf(instance) : null;
-}
-
-function saveCover(id: string, cover: InstanceCover) {
-	if (savedCover(id) === cover) return Promise.resolve(true);
-	return updateInstance(id, { cover }).then(Boolean);
-}
-
-function CoverRow({ instance }: { instance: Instance }) {
-	const saved = coverOf(instance);
-	const [draft, setDraft] = useState(saved);
-	const [lastSaved, setLastSaved] = useState(saved);
-	const pending = useRef<{ timer: number; cover: InstanceCover } | null>(null);
-	const id = instance.id;
-
-	if (saved !== lastSaved) {
-		setLastSaved(saved);
-		setDraft(saved);
-	}
-
-	// Уходя со страницы, не теряем выбор, который ещё ждёт сохранения.
-	useEffect(
-		() => () => {
-			const job = pending.current;
-			if (!job) return;
-			clearTimeout(job.timer);
-			pending.current = null;
-			void saveCover(id, job.cover);
-		},
-		[id],
-	);
-
-	const change = (cover: InstanceCover) => {
-		setDraft(cover);
-		if (pending.current) clearTimeout(pending.current.timer);
-		const timer = window.setTimeout(() => {
-			pending.current = null;
-			void saveCover(id, cover).then((ok) => {
-				if (!ok) setDraft(savedCover(id) ?? cover);
-			});
-		}, COVER_SAVE_DELAY);
-		pending.current = { timer, cover };
-	};
-
-	return <CoverRadioGroup value={draft} labelledBy="instance-cover" layout="row" onChange={change} />;
 }
 
 function MemoryRow({ instance }: { instance: Instance }) {

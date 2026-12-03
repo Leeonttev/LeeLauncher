@@ -1,4 +1,14 @@
-import { Braces, Download, Globe, OctagonX, Package, Palette, Sparkles, Upload } from "lucide-react";
+import {
+	Braces,
+	Download,
+	Globe,
+	ImagePlus,
+	OctagonX,
+	Package,
+	Palette,
+	Sparkles,
+	Upload,
+} from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { createElement, type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,13 +21,14 @@ import { overlayOpen } from "@/hooks/use-create-shortcut";
 import { contentApi, fileDrop, type ContentType, type Instance } from "@/lib/api";
 import { useAppearance } from "@/lib/appearance";
 import { applyAddedContent } from "@/lib/content";
-import { coverOf } from "@/lib/covers";
+import { coverDropTarget, dropInstanceCover } from "@/lib/cover-editor";
+import { coverArt, isImagePath } from "@/lib/covers";
 import { errorText, toAppError } from "@/lib/errors";
 import { formatAgo } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
 import { compareRecent, getInstances, useInstances } from "@/lib/instances";
 import { versionLabel } from "@/lib/loaders";
-import { activeAccount, getAccounts } from "@/lib/accounts";
+import { getAccounts } from "@/lib/accounts";
 import { addManualFiles, manualDialogTarget } from "@/lib/manual";
 import { openModpackFile } from "@/lib/modpacks";
 import { getRoute, instanceIdOf } from "@/lib/router";
@@ -49,7 +60,7 @@ function isZip(path: string) {
 
 /** На «Скинах» файлы идут в библиотеку; `.mrpack` без PNG по-прежнему ставится как модпак. */
 function isSkinDrop(paths: string[]) {
-	if (getRoute() !== "/skins" || activeAccount(getAccounts())?.kind === "offline") return false;
+	if (getRoute() !== "/skins" || !getAccounts().accounts.some((a) => a.kind === "microsoft")) return false;
 	return paths.some((path) => path.toLowerCase().endsWith(".png")) || !paths.some(isModpackFile);
 }
 
@@ -92,6 +103,12 @@ function currentInstance(): Instance | null {
 	return id ? (getInstances().instances.find((i) => i.id === id) ?? null) : null;
 }
 
+/** На странице сборки одни картинки — это её обложка. */
+function instanceCoverDrop(paths: string[]): Instance | null {
+	if (!paths.length || !paths.every(isImagePath) || overlayOpen()) return null;
+	return currentInstance();
+}
+
 export function DropOverlay() {
 	const { t } = useTranslation();
 	const { reduceMotion } = useAppearance();
@@ -102,6 +119,8 @@ export function DropOverlay() {
 		manual: boolean;
 		skin: boolean;
 		skinWrong?: boolean;
+		/** Картинка: на «Студию» (только над её левой колонкой) или в обложку открытой сборки. */
+		cover?: "studio" | "instance";
 		area?: Area;
 	} | null>(null);
 	const [step, setStep] = useState<Step | null>(null);
@@ -157,6 +176,22 @@ export function DropOverlay() {
 						});
 						return;
 					}
+					const studio = coverDropTarget();
+					if (studio) {
+						// Не картинка — слой не появляется.
+						accepted = event.paths.some(isImagePath);
+						if (accepted)
+							setDragging({
+								count: event.paths.length,
+								name: null,
+								modpack: null,
+								manual: false,
+								skin: false,
+								cover: "studio",
+								area: studio.area(),
+							});
+						return;
+					}
 					if (isSkinDrop(event.paths)) {
 						accepted = event.paths.length > 0 && !overlayOpen();
 						if (accepted)
@@ -169,6 +204,19 @@ export function DropOverlay() {
 								skinWrong: !event.paths.some((path) => path.toLowerCase().endsWith(".png")),
 								area: skinDropArea(),
 							});
+						return;
+					}
+					const coverInstance = instanceCoverDrop(event.paths);
+					if (coverInstance) {
+						accepted = true;
+						setDragging({
+							count: event.paths.length,
+							name: coverInstance.name,
+							modpack: null,
+							manual: false,
+							skin: false,
+							cover: "instance",
+						});
 						return;
 					}
 					const modpack = findModpack(event.paths);
@@ -199,8 +247,19 @@ export function DropOverlay() {
 						void addManualFiles(event.paths);
 						return;
 					}
+					const studio = coverDropTarget();
+					if (studio) {
+						const image = event.paths.find(isImagePath);
+						if (image) studio.drop(image);
+						return;
+					}
 					if (isSkinDrop(event.paths)) {
 						void addSkinFiles(event.paths);
+						return;
+					}
+					const coverInstance = instanceCoverDrop(event.paths);
+					if (coverInstance) {
+						void dropInstanceCover(coverInstance, event.paths[0]);
 						return;
 					}
 					const modpack = findModpack(event.paths);
@@ -214,8 +273,11 @@ export function DropOverlay() {
 						return;
 					}
 					const instance = currentInstance();
-					if (instance) void add(instance.id, event.paths);
-					else show({ kind: "instance", paths: event.paths });
+					if (instance) {
+						// Картинки вместе с модами в сборку не идут: обложка — только картинкой отдельно.
+						const files = event.paths.filter((path) => !isImagePath(path));
+						if (files.length) void add(instance.id, files);
+					} else show({ kind: "instance", paths: event.paths });
 				}
 			})
 			.then((fn) => {
@@ -234,7 +296,24 @@ export function DropOverlay() {
 	return (
 		<>
 			<AnimatePresence>
-				{dragging && (
+				{dragging?.cover === "studio" && (
+					<motion.div
+						key="drop-cover"
+						initial={{ opacity: 0 }}
+						animate={{ opacity: 1 }}
+						exit={{ opacity: 0 }}
+						transition={{ duration: reduceMotion ? 0 : 0.12 }}
+						className="pointer-events-none fixed z-[60] flex flex-col items-center justify-center bg-popover/80 px-6 text-center outline-2 -outline-offset-[10px] outline-primary backdrop-blur-sm outline-dashed"
+						style={dragging.area}
+					>
+						<span className="flex size-14 items-center justify-center rounded-2xl bg-primary-soft text-primary-text">
+							<ImagePlus className="size-6" />
+						</span>
+						<p className="mt-4 text-sm font-semibold">{t("drop.cover")}</p>
+						<p className="mt-1 text-[13px]/[18px] text-muted-foreground">{t("drop.coverHint")}</p>
+					</motion.div>
+				)}
+				{dragging && dragging.cover !== "studio" && (
 					<motion.div
 						key="drop"
 						initial={{ opacity: 0 }}
@@ -265,6 +344,8 @@ export function DropOverlay() {
 							>
 								{dragging.skinWrong ? (
 									<OctagonX className="size-6" />
+								) : dragging.cover ? (
+									<ImagePlus className="size-6" />
 								) : dragging.skin ? (
 									<Upload className="size-6" />
 								) : dragging.modpack && !dragging.manual ? (
@@ -276,24 +357,28 @@ export function DropOverlay() {
 							<h2 className="mt-5 text-lg/6 font-semibold text-balance">
 								{dragging.skinWrong
 									? t("skins.drop.wrongTitle")
-									: dragging.skin
-										? t("skins.drop.title")
-										: dragging.manual
-											? t("manual.dropTitle")
-											: dragging.modpack
-												? t("drop.modpackTitle")
-												: dragging.name
-													? t("drop.title", { name: dragging.name })
-													: t("drop.titleAny")}
+									: dragging.cover
+										? t("drop.coverInstance", { name: dragging.name ?? "" })
+										: dragging.skin
+											? t("skins.drop.title")
+											: dragging.manual
+												? t("manual.dropTitle")
+												: dragging.modpack
+													? t("drop.modpackTitle")
+													: dragging.name
+														? t("drop.title", { name: dragging.name })
+														: t("drop.titleAny")}
 							</h2>
 							<p className="mt-2 max-w-full truncate text-sm text-muted-foreground">
-								{dragging.skin
-									? t("skins.drop.hint")
-									: dragging.manual
-										? t("manual.strip.hint")
-										: dragging.modpack
-											? t("drop.modpackHint", { file: dragging.modpack })
-											: t("drop.hint", { count: dragging.count })}
+								{dragging.cover
+									? t("drop.coverHint")
+									: dragging.skin
+										? t("skins.drop.hint")
+										: dragging.manual
+											? t("manual.strip.hint")
+											: dragging.modpack
+												? t("drop.modpackHint", { file: dragging.modpack })
+												: t("drop.hint", { count: dragging.count })}
 							</p>
 						</div>
 					</motion.div>
@@ -404,7 +489,7 @@ function InstanceStep({ names, onPick }: { names: string; onPick: (id: string) =
 							className={rowClass}
 							onClick={() => onPick(instance.id)}
 						>
-							<InstanceThumb scene={coverOf(instance)} size={32} />
+							<InstanceThumb art={coverArt(instance)} size={32} />
 							<span className="min-w-0 flex-1">
 								<span className="block truncate text-sm/5 font-semibold">
 									{instance.name}

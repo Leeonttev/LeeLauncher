@@ -853,6 +853,8 @@ function VersionText({ item, game }: { item: ContentItem; game: string }) {
 	if (!project) return null;
 	const short = shortVersion(project.versionNumber, game);
 	const via = item.update?.via ?? null;
+	const channel = item.update?.channel;
+	const unstable = channel === "beta" || channel === "alpha" ? channel : null;
 	return (
 		<Tooltip>
 			<TooltipTrigger asChild>
@@ -864,6 +866,9 @@ function VersionText({ item, game }: { item: ContentItem; game: string }) {
 							<span className="text-primary-text">
 								{shortVersion(item.update.number, game)}
 							</span>
+							{unstable && (
+								<span className="text-warning">{t(`content.updateChannel.${unstable}`)}</span>
+							)}
 							{via && <span>{t("content.updateVia", { source: SOURCE_NAMES[via] })}</span>}
 						</>
 					)}

@@ -285,6 +285,7 @@ async fn live_curseforge_content() {
 		sha1: list[0].sha1.clone(),
 		fingerprint: Some(fp),
 		project_id: Some("238222".into()),
+		channel: None,
 	}];
 	let found = source.identify(&keys).await.unwrap();
 	assert_eq!(found[&list[0].sha1].project_id, "238222");

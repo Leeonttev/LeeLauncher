@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { appApi } from "@/lib/api";
 import { errorText, toAppError } from "@/lib/errors";
-import { gameAccountOf, useInstances } from "@/lib/instances";
+import { allCopies, useInstances } from "@/lib/instances";
 
 /** «Выйти» в трее, пока идут игры. Живёт в `AppFrame`: оболочки может не быть (экран обновления). */
 export function QuitDialog() {
@@ -39,10 +39,11 @@ export function QuitDialog() {
 		};
 	}, []);
 
-	const running = Object.keys(store.processes);
-	const single =
-		games === 1 && running.length === 1 ? store.instances.find((i) => i.id === running[0]) : undefined;
-	const account = single ? gameAccountOf(single.id, store) : null;
+	// `games` от ядра — число копий; одна известная копия — с названием и ником.
+	const copies = allCopies(store);
+	const only = games === 1 && copies.length === 1 ? copies[0] : null;
+	const single = only ? store.instances.find((i) => i.id === only.instanceId) : undefined;
+	const account = only?.copy.account ?? null;
 	const description = single
 		? account
 			? t("quit.descriptionNamedAs", { name: single.name, nick: account.username })

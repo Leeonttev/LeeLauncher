@@ -9,6 +9,7 @@ export const en: Translation = {
 		remove: "Remove",
 		tryAgain: "Try again",
 		details: "Details",
+		less: "Hide",
 		copy: "Copy",
 		copied: "Copied",
 		openLinkFailed: "Couldn't open the link",
@@ -44,8 +45,11 @@ export const en: Translation = {
 		catalog: "Catalog",
 		skins: "Skins",
 		settings: "Settings",
+		settingsNew: "Settings — what's new in {version}",
 		instancesPlaying: "Instances · playing: {name}",
 		instancesPlayingMany: "Instances · games running: {count}",
+		back: "Back",
+		forward: "Forward",
 	},
 	home: {
 		greeting: "Hi, {username}",
@@ -177,11 +181,18 @@ export const en: Translation = {
 			historyTitle: "History is empty",
 			historyText: "The launcher saves skins your account has worn here",
 		},
+		account: {
+			label: "Skin for",
+			aria: "Skin for account",
+			playing: "playing",
+			single: "Skin of {nick}",
+			offlineNote: "Accounts without a license can't change their skin",
+			inGameHint: "{nick} is playing now. The new skin will appear after rejoining the world or server",
+		},
 		locked: {
 			title: "Microsoft account required",
 			text: "Skins are only available with a licensed Microsoft account",
 			add: "Add Microsoft account",
-			switchTo: "Switch to {nick}",
 		},
 		notFound: "Nothing found",
 		clearSearch: "Clear search",
@@ -243,21 +254,66 @@ export const en: Translation = {
 	},
 	settings: {
 		title: "Settings",
-		description: "Game, appearance and app info",
+		navLabel: "Settings sections",
+		search: {
+			placeholder: "Search",
+			found: "Found: {count} · Esc to clear",
+			empty: "Nothing found for “{query}”",
+			emptyHint: "Try another word: “memory”, “theme”, “Java”",
+			openSection: "Open section",
+			matches_one: "{count} match",
+			matches_other: "{count} matches",
+		},
+		sections: {
+			appearance: {
+				title: "Appearance",
+				description: "Theme, language and motion",
+			},
+			game: {
+				title: "Game",
+				description: "Memory, game window and Discord status",
+			},
+			java: {
+				title: "Java",
+				description:
+					"The launcher picks and downloads Java itself. Change it only if the game won't start",
+			},
+			security: {
+				title: "Security",
+				description: "Protection from known Minecraft and Java vulnerabilities",
+			},
+			advanced: {
+				title: "Advanced",
+				description: "Folders and the launcher log",
+			},
+			about: {
+				title: "About",
+			},
+		},
+		keywords: {
+			theme: "theme, dark, light, night, appearance, color, тема, тёмная, светлая",
+			language: "language, english, russian, язык, русский, английский",
+			reduceMotion: "animation, motion, effects, анимация, движение",
+			memory: "memory, ram, gigabytes, xmx, память, оперативка, озу",
+			windowBranding: "window, title, icon, nickname, окно, заголовок, значок",
+			discord: "discord, status, rich presence, friends, дискорд, статус",
+			java: "java, jdk, jre, runtime, version, джава",
+			java4shell: "cve, vulnerability, java4shell, protection, security, уязвимость, защита",
+			protectPacks:
+				"resource pack, resource packs, server, font, minecraft2shell, vulnerability, protection, ресурспак",
+			folders: "folder, logs, log, path, папка, логи",
+		},
 		game: {
-			title: "Game",
 			loadFailed: "Couldn't load game settings",
 			memory: {
 				title: "Default memory",
-				description: "For new instances and those set to use the default",
-				total: "This computer has {total} of RAM",
+				description: "For new instances. Each instance can have its own",
+				hint: "This computer has {total} · we suggest {recommended}",
 				tooMuch: "Little memory left for the system — your computer may slow down",
 				unit: "GB",
 				inputLabel: "Memory in gigabytes",
 			},
 			java: {
-				title: "Java",
-				description: "The launcher downloads the right Java for each game version",
 				rescan: "Scan again",
 				scanning: "Scanning…",
 				for25: "for 26.1 and newer",
@@ -281,20 +337,46 @@ export const en: Translation = {
 			},
 			java4shell: {
 				title: "Java4Shell protection",
-				description:
-					"For Java 17 and newer, adds arguments that turn off the vulnerable part (CVE-2026-114938). Turn it off only if you know your Java is already patched",
+				description: "Closes a vulnerability in Java 17 and newer",
+				details:
+					"The launcher adds arguments that switch off the vulnerable code (CVE-2026-114938). Turn this off only if you know your Java is already fixed",
 			},
 			protectPacks: {
-				title: "Server resource pack protection",
+				title: "Harmful resource pack protection",
 				description:
-					"For versions with the vulnerability, the launcher turns off automatic acceptance of server resource packs before launch, so the game will ask you first. On servers that require a pack, you can still accept it manually",
+					"For vulnerable versions the game will ask before accepting a server resource pack",
+				details:
+					"In some Minecraft versions a malicious font in a resource pack can harm your computer (minecraft2shell). For these versions the launcher turns off automatic acceptance of server resource packs. If a server requires a pack, you can still accept it manually",
 			},
-			dataFolder: {
+			windowBranding: {
+				title: "Instance name and icon in the game window",
+				description: "Shows which instance is open and on which account",
+			},
+		},
+		security: {
+			allOn: "Both protections are on",
+			allOnHint: "The launcher closes known vulnerabilities by itself — nothing to do",
+			oneOff: "One protection is off",
+			allOff: "Both protections are off",
+			offHint: "Turn them back on unless you're sure you don't need them",
+			off: "Protection is off",
+		},
+		advanced: {
+			data: {
 				title: "Data folder",
+				description: "Instances, Java, accounts and launcher settings",
 			},
-			sameAccountWarning: {
-				title: "Warn about a second game on the same account",
-				description: "A server disconnects one of two games on the same account",
+			logs: {
+				title: "Launcher logs",
+				description: "Useful when you report a problem",
+			},
+			instances: {
+				title: "Instances",
+				description: "Worlds, mods and screenshots of all instances",
+			},
+			java: {
+				title: "Java",
+				description: "Java downloaded by the launcher",
 			},
 		},
 		discord: {
@@ -303,41 +385,62 @@ export const en: Translation = {
 			notRunning: "Discord isn't running — the status will appear once you open it",
 			presence: {
 				title: "Discord status",
-				description: "Your Discord friends will see that you're playing in LeeLauncher",
+				description: "Friends will see what you're playing",
 			},
 			showInstance: {
 				title: "Show instance name",
 				description: 'Otherwise the status will just say "Minecraft"',
 			},
 		},
-		interface: {
-			title: "Interface",
-		},
 		language: {
 			title: "Language",
-			description: "Used for menus, buttons and messages",
+			description: "Menus, buttons and messages",
 		},
 		theme: {
 			title: "Theme",
-			description: "How the launcher looks",
+			description: "Light, dark or match your system",
 			light: "Light",
 			dark: "Dark",
 			system: "Match system",
 		},
 		reduceMotion: {
 			title: "Reduce motion",
-			description:
-				"Turns off movement in the interface. Until you change it, the launcher follows your system setting.",
+			description: "Removes movement in the interface",
 		},
 		about: {
-			title: "About",
-			version: "Version {version}",
-			versionUnknown: "Version unknown",
 			tagline: "Open-source Minecraft launcher. No ads, no tracking.",
+			version: "Version {version}",
 			license: "License",
 			author: "Author",
 			sourceCode: "Source code",
 		},
+	},
+	whatsNew: {
+		title: "What's new",
+		description: "How LeeLauncher changed, version by version",
+		versionUnknown: "Version unknown",
+		since_one: "{count} version came out since last time — it's marked New",
+		since_other: "{count} versions came out since last time — they're marked New",
+		badgeNew: "New",
+		badgeCurrent: "Current",
+		groups: {
+			new: "New",
+			improved: "Improved",
+			fixed: "Fixed",
+		},
+		changes_one: "{count} change",
+		changes_other: "{count} changes",
+		collapse: "Collapse",
+		earlier: "Earlier versions · {count}",
+		end: "That's every version",
+		empty: "No changelog yet",
+		check: "Check for updates",
+		checking: "Checking…",
+		checkIdle: "Checked on launch and every two hours",
+		checkedAt: "You're up to date · checked {when}",
+		justNow: "just now",
+		atTime: "at {time}",
+		unavailable: "Can't reach GitHub. Try again later",
 	},
 	accounts: {
 		kind: {
@@ -347,18 +450,29 @@ export const en: Translation = {
 		needsRelogin: "Sign-in expired",
 		switcher: {
 			addAccount: "Add account",
-			notSelected: "No account selected",
-			selectAccount: "Select an account",
 			tooltip: "{username} · {status}",
 			ariaLabel: "Account: {username}, {status}. Open account list",
+			title: "Accounts",
+			count_one: "{count} account",
+			count_other: "{count} accounts",
+			playing: "playing: {count}",
+			aria: "Accounts: {count}. {playing}",
+			ariaPlaying: "Playing: {list}",
+			ariaItem: "{nick} in “{name}”",
 		},
 		menu: {
 			label: "Accounts",
-			removeTooltip: "Remove (Del)",
 			add: "Add account",
-			inGame: "In game · {name}",
-			inGameCount_one: "In game · {count} instance",
-			inGameCount_other: "In game · {count} instances",
+			free: "{status} · free",
+			actions: "Actions for {username}",
+			skins: "Skins",
+			relogin: "Sign in again",
+			remove: "Remove",
+			removed: "Removed from the launcher",
+			moveUp: "Move up",
+			moveDown: "Move down",
+			moved: "{nick}: position {position} of {count}",
+			drag: "Drag to reorder",
 		},
 		remove: {
 			title: "Remove {username}?",
@@ -366,7 +480,6 @@ export const en: Translation = {
 				"The account will be removed from the launcher. You can add it back by signing in with Microsoft. Your instances and worlds will stay.",
 			descriptionOffline:
 				"The account will be removed from the launcher. You can add it again with the same username. Your instances and worlds will stay.",
-			nextActive: "{username} will become the active account.",
 			confirm: "Remove",
 		},
 		add: {
@@ -404,7 +517,7 @@ export const en: Translation = {
 			},
 			behindHint: "The sign-in window may have opened behind the launcher.",
 			success: {
-				added: "Account added and selected",
+				added: "Account added",
 				refreshed: "Signed in again",
 			},
 			error: {
@@ -472,19 +585,25 @@ export const en: Translation = {
 			lastPlayed: "{when} · {total}",
 			playing: "Playing · {duration}",
 			playingAs: "Playing as {nick} · {duration}",
+			playingMany: "{count} playing · {duration}",
+			playingManyAs: "{count} playing: {nicks}",
 			installFailed: "Installation failed",
 			aria: {
 				play: "Play {name}",
+				playAgain: "Play {name} again",
 				install: "Install {name}",
 				retry: "Retry installing {name}",
 				stop: "Stop {name}",
 				stopAs: "Stop {name} ({nick})",
+				stopMany_one: "Stop {name} ({count} copy)",
+				stopMany_other: "Stop {name} ({count} copies)",
 				cancel: "Cancel installing {name}",
 			},
 		},
 	},
 	instance: {
 		play: "Play",
+		playAgain: "Play again",
 		install: "Install",
 		launching: "Starting…",
 		stop: "Stop",
@@ -506,8 +625,15 @@ export const en: Translation = {
 			toNewGroup: "To a new folder…",
 			newGroup: "New folder…",
 			removeFromGroup: "Remove from folder",
-			playAs: "Play as…",
-			accountInGame: "in game",
+		},
+		stopMany: {
+			title: "Stop {name}?",
+			description_one: "{count} copy is running. The game will close right away without saving.",
+			description_other: "{count} copies are running. The game will close right away without saving.",
+			playing: "Playing {duration}",
+			stopAs: "Stop {nick}'s game",
+			stopAll: "Stop all",
+			unknown: "Unknown account",
 		},
 		stopDialog: {
 			title: "Stop the game?",
@@ -567,7 +693,14 @@ export const en: Translation = {
 			},
 			cover: {
 				title: "Cover",
-				description: "Shown on the card and on Home",
+				description:
+					"Shown on the card, the banner and in lists. Your own: PNG, JPEG, WebP or GIF, at least 640 × 360",
+				adjust: "Adjust framing",
+				replace: "Replace…",
+				remove: "Remove image",
+				file: "{name} · {width} × {height}",
+				missing: "The image file is missing — showing the {scene} scene",
+				pickAgain: "Choose again",
 			},
 			game: "Game",
 			memory: {
@@ -613,6 +746,43 @@ export const en: Translation = {
 			},
 			busyRunning: "Close the game first",
 			busyInstalling: "Wait for the installation to finish",
+			version: {
+				section: "Version",
+				loader: {
+					title: "Loader",
+					description:
+						"Without a loader it's plain Minecraft. Mods only work with the loader they were made for",
+				},
+				game: {
+					title: "Minecraft version",
+					description: "Mods and resource packs are made for a specific game version",
+				},
+				loaderVersion: {
+					title: "{loader} version",
+					description: "The recommended one fits unless a mod asks for another",
+				},
+				current: "Current version",
+				pending: "New version",
+				installing: "Installing the new version",
+				apply: "Change version",
+				revert: "Revert",
+				cancel: "Cancel",
+				busyContent: "Wait for this instance's downloads to finish",
+				modpackNote:
+					"The {title} modpack sets the version. Updating the modpack brings its version back",
+				confirm: {
+					title: "Change the instance version?",
+					game: "Minecraft {from} → {to}",
+					loader: "{from} → {to}",
+					text: "Missing files download while the instance stays on its current version. Mods, worlds and settings stay in place",
+					gameWarning:
+						"Mods for Minecraft {from} may not work on {to}, and a world opened in the new version may not open in the old one",
+					loaderWarning: "Mods for {from} don't work with {to}",
+					vanillaWarning: "Without a loader, mods won't load",
+					downgradeWarning: "This is an older {loader} version: some mods may need a newer one",
+					submit: "Change",
+				},
+			},
 		},
 	},
 	downloads: {
@@ -771,6 +941,34 @@ export const en: Translation = {
 		submit: "Create",
 		submitting: "Creating…",
 	},
+	coverEditor: {
+		title: "Custom image",
+		description:
+			"Drag the point onto what matters — it stays in frame on the card, the banner and in lists",
+		iconDescription: "Square image: the icon sits in the middle on a blurred copy of itself",
+		view: {
+			label: "Display as",
+			icon: "As icon",
+			image: "As picture",
+			imageTooSmall: "A picture needs at least 640 × 360",
+		},
+		frame: {
+			card: "Card",
+			banner: "Banner",
+			square: "Icon",
+		},
+		focus: "Focal point",
+		focusValue: "{x} across, {y} down",
+		zoom: "Zoom",
+		zoomOut: "Zoom out",
+		zoomIn: "Zoom in",
+		reset: "Reset",
+		preview: "How it will look",
+		otherFile: "Another file…",
+		done: "Done",
+		lowRes: "This image is small ({width} × {height}) and will look soft on a wide banner. 1920 × 1080 or larger works best",
+		animated: "Animation isn't kept — the first frame is used",
+	},
 	covers: {
 		meadow: "Meadow",
 		forest: "Forest",
@@ -783,6 +981,17 @@ export const en: Translation = {
 		caves: "Caves",
 		volcano: "Volcano",
 		cosmos: "Space",
+		custom: {
+			tile: "Custom",
+			add: "Choose your own image…",
+			name: "Custom image",
+			hint: "Custom image · adjust framing",
+			adjust: "Adjust",
+			reading: "Reading the image…",
+		},
+		modpack: {
+			name: "Modpack icon",
+		},
 	},
 	quit: {
 		title: "Quit LeeLauncher?",
@@ -884,24 +1093,49 @@ export const en: Translation = {
 			text: "Your instances and accounts are safe",
 			notes: "What's new",
 		},
-		notesDialog: "What's new in {version}",
 	},
-	launchAs: {
-		title: "{nick} is already playing",
-		description:
-			"{name} is already running on this account. If both games join the same server, the server will disconnect one of them. Singleplayer is fine.",
-		pick: "Play as",
-		busy: "Playing {name}",
-		dontAsk: "Don't ask again",
-		confirm: "Play",
+	sessions: {
+		title: "Playing now",
+		count_one: "{count} game",
+		count_other: "{count} games",
+		log: "Log of “{name}” ({nick})",
+		stop: "Stop “{name}” ({nick})",
+		stopAll: "Stop all",
+		stopAllConfirm: {
+			title: "Stop all games?",
+			description_one: "{count} game will close. Unsaved progress will be lost",
+			description_other: "{count} games will close. Unsaved progress will be lost",
+			action: "Stop all",
+		},
+	},
+	launchPick: {
+		title: "Play {name}",
+		description: "Choose which account to play with",
+		label: "Account",
+		here: "Already playing here",
+		elsewhere: "Playing {name}",
+		elsewhereMany_one: "Playing in {count} instance",
+		elsewhereMany_other: "Playing in {count} instances",
+		copyNote: "This instance is already running. Another copy will use as much memory again",
+		allBusy: "All accounts are already playing this instance",
+		addAccount: "Add account",
+		play: "Play",
+		waitFirst: "Wait for the first copy to start",
 	},
 	toasts: {
+		coverRemoved: "Custom image removed",
 		region: "Notifications",
 		close: "Close notification",
 		installed: "{name} is installed",
 		installFailed: "Couldn't install {name}",
+		versionChanged: "{name}: now {version}",
+		versionChangeFailed: "Couldn't change the version of {name}",
 		session: "Session: {duration}",
 		sessionAs: "{name} · {nick}",
+		sameAccountHere: "{nick} is already playing this instance",
+		sameAccountHereHint: "Choose another account for the second copy",
+		memory: "You may run out of memory",
+		memoryHint: "The copies will use {used} of {total}. Games may lag",
 		crashed: "The game crashed",
 		duplicated: "Instance duplicated",
 		deleted: "{name} deleted",
@@ -1230,6 +1464,10 @@ export const en: Translation = {
 		},
 		withDeps: "Version {version} · for {target} · with {name}",
 		withDepsMany: "Version {version} · for {target} · plus {count} more",
+		notStable: {
+			beta: "No stable version for {target} — a beta will be installed",
+			alpha: "No stable version for {target} — an alpha will be installed",
+		},
 		latest: {
 			title: "Latest versions",
 			all: "All versions · {count}",
@@ -1293,6 +1531,9 @@ export const en: Translation = {
 				downloads: "Downloads",
 			},
 			installed: "Installed",
+			busy: "Installing {version}",
+			busyOther: "Another version is installing",
+			replaces: "Replaces installed {version}",
 			more: "Show more",
 			changelog: "Changelog",
 			noChangelog: "The author didn't write a changelog",
@@ -1389,6 +1630,10 @@ export const en: Translation = {
 		updateCoveredPartial_other:
 			"{source} is unavailable — {count} files checked via {via}, the rest weren't updated",
 		updateVia: "from {source}",
+		updateChannel: {
+			beta: "beta",
+			alpha: "alpha",
+		},
 		updateViaHint:
 			"Update found on {via}: {source} is unavailable right now. After updating, the mod will get updates from {via}",
 		empty: {
@@ -1469,6 +1714,7 @@ export const en: Translation = {
 		lastShort: "Last run · {when}",
 		crashed: "The game crashed · code {code}",
 		crashedNoCode: "The game crashed",
+		copies: "Game copy",
 		areaLabel: "Game log",
 		empty: {
 			title: "No log yet",
@@ -1479,6 +1725,9 @@ export const en: Translation = {
 		},
 	},
 	drop: {
+		cover: "Drop to use as the cover",
+		coverHint: "PNG, JPEG, WebP or GIF",
+		coverInstance: "Drop to make it the cover of {name}",
 		title: "Drop to add to {name}",
 		titleAny: "Drop to add files",
 		hint_one: "{count} file · .jar to mods, .zip to resource packs, shaders or data packs",
@@ -1653,6 +1902,15 @@ export const en: Translation = {
 		},
 	},
 	errorDetails: {
+		cover: {
+			format: "Use a PNG, JPEG, WebP or GIF image",
+			too_small: "The image is too small: it needs to be at least 640 × 360",
+			too_large: "The image is too large: up to 20 MB and 8000 pixels per side",
+			corrupt: "Couldn't read the image: the file looks damaged",
+			expired: "Please choose the image again",
+			view: "This image can only be used as an icon",
+			url: "The modpack icon can't be downloaded from this address",
+		},
 		skinName: "A skin name must be 1 to 48 characters, with no control characters",
 		rosetta:
 			"This Minecraft version needs Rosetta. To install it, open Terminal and run softwareupdate --install-rosetta",
@@ -1662,6 +1920,7 @@ export const en: Translation = {
 		modpack: "This is a modpack — it's installed as a new instance",
 	},
 	errors: {
+		cover_rejected: "This image can't be used",
 		invalid_username: "Username must be 3–16 characters: Latin letters, numbers and _",
 		duplicate: "This account is already added",
 		cancelled: "Sign-in cancelled",
@@ -1690,7 +1949,7 @@ export const en: Translation = {
 		java_invalid: "There's no working Java at this path",
 		processor_failed: "Couldn't install the mod loader",
 		not_installed: "The instance isn't installed yet",
-		already_running: "This instance is already running",
+		already_running: "This instance is already running on this account",
 		launch_failed: "Couldn't start the game",
 		no_account: "Add an account to play",
 		disk_full: "Not enough disk space. Free up some space and try again",

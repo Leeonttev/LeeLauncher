@@ -1,316 +1,235 @@
-import { FolderOpen, LoaderCircle, OctagonX, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Info, OctagonX, TriangleAlert } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { JavaSelect } from "@/components/instances/java-select";
 import { MemoryField } from "@/components/instances/memory-field";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import type { JavaInstall } from "@/lib/api";
-import { useDownloads } from "@/lib/downloads";
-import { errorText } from "@/lib/errors";
+import type { Settings } from "@/lib/api";
 import { formatMemory } from "@/lib/format";
 import {
 	defaultMemory,
 	initGameSettings,
-	JAVA_MAJORS,
-	openAppFolder,
 	reloadSettings,
-	rescanJava,
-	settingsJavaFieldId,
-	SETTINGS_JAVA_ROWS_ID,
-	updateJava,
 	updateSettings,
 	useGameSettings,
-	type JavaMajor,
 } from "@/lib/game-settings";
-import { setSameAccountWarning, useSameAccountWarning } from "@/lib/instances";
-import { cn } from "@/lib/utils";
-import { SettingRow } from "@/pages/settings/setting-row";
+import { saveDiscord, useDiscordStatus } from "@/pages/settings/discord-status";
+import { SettingsItem, SettingsGroup, SettingsRows, SettingsSectionView } from "@/pages/settings/setting-row";
 
-export function GameSection() {
-	const { t } = useTranslation();
-	const game = useGameSettings();
+type BooleanSetting = {
+	[K in keyof Settings]-?: NonNullable<Settings[K]> extends boolean ? K : never;
+}[keyof Settings];
 
-	useEffect(() => initGameSettings(), []);
-
+/** Строка с переключателем настройки ядра. Без `disabled` на время записи: фокус бы пропал. */
+export function SettingSwitchRow({
+	id,
+	setting,
+	title,
+	description,
+	details,
+	note,
+}: {
+	id: string;
+	setting: BooleanSetting;
+	title: string;
+	description: string;
+	details?: string;
+	/** Под пояснением, если переключатель выключен. */
+	note?: (checked: boolean) => ReactNode;
+}) {
+	const settings = useGameSettings().settings;
+	const [saving, setSaving] = useState(false);
+	const ready = settings.status === "ready" && settings.value !== null;
+	const checked = settings.value?.[setting] ?? true;
 	return (
-		<section aria-labelledby="settings-game" className="mt-10">
-			<h2 id="settings-game" className="text-xl/[26px] font-semibold tracking-[-0.015em]">
-				{t("settings.game.title")}
-			</h2>
-			{game.settings.status === "error" && (
-				<div className="mt-4 flex items-center gap-2">
-					<OctagonX className="shrink-0 text-destructive" />
-					<span className="text-[13px]/[18px]">{t("settings.game.loadFailed")}</span>
-					<Button variant="ghost" size="sm" onClick={reloadSettings}>
-						{t("common.retry")}
-					</Button>
-				</div>
-			)}
-			<div className="mt-2 divide-y divide-border">
-				<MemoryRow />
-				<JavaRows />
-				<Java4ShellRow />
-				<ProtectPacksRow />
-				<SameAccountRow />
-				<DataFolderRow />
-			</div>
-		</section>
+		<SettingsItem
+			htmlFor={id}
+			title={title}
+			description={description}
+			details={details}
+			note={ready ? note?.(checked) : undefined}
+		>
+			<Switch
+				id={id}
+				checked={checked}
+				disabled={!ready}
+				onCheckedChange={(next) => {
+					if (saving) return;
+					setSaving(true);
+					void updateSettings({ [setting]: next }).finally(() => setSaving(false));
+				}}
+			/>
+		</SettingsItem>
 	);
 }
 
-function MemoryRow() {
+export function SettingsLoadError() {
+	const { t } = useTranslation();
+	const settings = useGameSettings().settings;
+	if (settings.status !== "error") return null;
+	return (
+		<div className="mt-4 flex items-center gap-2">
+			<OctagonX className="shrink-0 text-destructive" />
+			<span className="text-[13px]/[18px]">{t("settings.game.loadFailed")}</span>
+			<Button variant="ghost" size="sm" onClick={reloadSettings}>
+				{t("common.retry")}
+			</Button>
+		</div>
+	);
+}
+
+export function MemoryRow() {
 	const { t } = useTranslation();
 	const game = useGameSettings();
 	const memory = defaultMemory(game);
 	const loaded =
 		game.settings.status === "ready" && game.memory.status !== "loading" && game.memory.status !== "idle";
 	const totalMb = loaded ? (game.memory.value?.totalMb ?? 0) : null;
+	const recommendedMb = game.memory.value?.recommendedMaxMb ?? null;
+	const tooMuch = memory && totalMb ? memory.maxMb > totalMb * 0.75 : false;
+
+	useEffect(() => initGameSettings(), []);
 
 	return (
-		<SettingRow
+		<SettingsItem
 			titleId="settings-memory"
 			title={t("settings.game.memory.title")}
 			description={t("settings.game.memory.description")}
+			note={
+				tooMuch ? (
+					<p className="mt-1 flex items-center gap-1.5 text-xs/4 text-warning">
+						<TriangleAlert className="size-3.5 shrink-0" />
+						{t("settings.game.memory.tooMuch")}
+					</p>
+				) : totalMb && recommendedMb ? (
+					<p className="mt-1 text-xs/4 text-muted-foreground">
+						{t("settings.game.memory.hint", {
+							total: formatMemory(totalMb),
+							recommended: formatMemory(recommendedMb),
+						})}
+					</p>
+				) : null
+			}
 		>
 			<MemoryField
+				compact
 				valueMb={memory?.maxMb ?? 2048}
 				totalMb={memory ? totalMb : null}
 				labelledBy="settings-memory"
-				hint={totalMb ? t("settings.game.memory.total", { total: formatMemory(totalMb) }) : ""}
+				hint=""
 				onCommit={(mb) =>
 					void updateSettings({
 						defaultMemory: { minMb: Math.min(memory?.minMb ?? 512, mb), maxMb: mb },
 					})
 				}
 			/>
-		</SettingRow>
+		</SettingsItem>
 	);
 }
 
-function JavaRows() {
+export function WindowBrandingRow() {
 	const { t } = useTranslation();
-	const game = useGameSettings();
-	const scanning = game.java.status === "loading" || game.java.status === "idle";
-	const settingsLoading = game.settings.status !== "ready";
-
 	return (
-		<div id={SETTINGS_JAVA_ROWS_ID} className="scroll-mt-4 py-5">
-			<div className="flex items-start gap-6">
-				<div className="min-w-0 flex-1">
-					<h3 className="text-sm font-medium">{t("settings.game.java.title")}</h3>
-					<p className="mt-0.5 max-w-prose text-[13px]/[18px] text-muted-foreground">
-						{t("settings.game.java.description")}
-					</p>
-				</div>
-				<Button variant="outline" size="sm" disabled={scanning} onClick={() => void rescanJava()}>
-					{scanning ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-					{scanning ? t("settings.game.java.scanning") : t("settings.game.java.rescan")}
-				</Button>
-			</div>
-			<div className="mt-4 divide-y divide-border">
-				{JAVA_MAJORS.map((major) =>
-					scanning || settingsLoading ? (
-						<div key={major} className="py-3">
-							<Skeleton className="h-9 w-full" />
-						</div>
-					) : (
-						<JavaMajorRow
-							key={major}
-							major={major}
-							path={game.settings.value?.javaPaths[String(major)] ?? null}
-							installs={game.java.value ?? []}
-						/>
-					),
-				)}
-			</div>
-		</div>
+		<SettingSwitchRow
+			id="settings-window-branding"
+			setting="gameWindowBranding"
+			title={t("settings.game.windowBranding.title")}
+			description={t("settings.game.windowBranding.description")}
+		/>
 	);
 }
 
-function JavaMajorRow({
-	major,
-	path,
-	installs,
-}: {
-	major: JavaMajor;
-	path: string | null;
-	installs: JavaInstall[];
-}) {
-	const { t } = useTranslation();
-	const label = `Java ${major}`;
-	let status: string;
-	let missing = false;
-	if (path) {
-		const found = installs.find((java) => java.path === path);
-		missing = !found;
-		status = found
-			? t("settings.game.java.statusFound", { version: found.version })
-			: t("settings.game.java.statusMissing");
-	} else {
-		const managed = installs.find((java) => java.managed && java.major === major);
-		status = managed
-			? t("settings.game.java.statusManaged", { version: managed.version })
-			: t("settings.game.java.statusPending");
-	}
-
-	const update = installs.find((java) => java.managed && java.major === major && java.updateAvailable);
-	const updating = useDownloads().items.some(
-		(task) =>
-			task.kind === "java" &&
-			task.javaMajor === major &&
-			(task.state === "queued" || task.state === "running"),
-	);
-
-	return (
-		<div className="flex items-center gap-4 py-3">
-			<div className="w-44 shrink-0">
-				<p className="text-sm/5 font-medium">{label}</p>
-				<p className="text-xs/4 text-muted-foreground">{t(`settings.game.java.for${major}`)}</p>
-			</div>
-			<div className="min-w-0 flex-1">
-				<p
-					className={cn(
-						"flex items-center gap-1.5 text-[13px]/[18px]",
-						missing ? "text-destructive" : "text-muted-foreground",
-					)}
-				>
-					{missing && <OctagonX className="shrink-0" />}
-					<span className="truncate">{status}</span>
-				</p>
-				{update?.updateAvailable && (
-					<p className="truncate text-xs/4 text-primary-text">
-						{t("settings.game.java.updateAvailable", { version: update.updateAvailable })}
-					</p>
-				)}
-			</div>
-			{update && (
-				<Button
-					variant="outline"
-					size="sm"
-					aria-disabled={updating || undefined}
-					aria-label={
-						updating
-							? t("settings.game.java.updatingLabel", { major })
-							: t("settings.game.java.updateLabel", { major })
-					}
-					onClick={() => !updating && void updateJava(major)}
-				>
-					{updating ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-					{updating ? t("settings.game.java.updating") : t("settings.game.java.update")}
-				</Button>
-			)}
-			<JavaSelect
-				id={settingsJavaFieldId(major)}
-				value={path}
-				installs={installs}
-				major={major}
-				autoLabel={t("settings.game.java.auto")}
-				autoNote={t("settings.game.java.recommended")}
-				ariaLabel={label}
-				className="w-72"
-				onChange={(next) => void updateSettings({ javaPaths: { [String(major)]: next } })}
-			/>
-		</div>
-	);
-}
-
-function Java4ShellRow() {
-	const { t } = useTranslation();
+function useDiscordRows() {
 	const settings = useGameSettings().settings;
-	const [saving, setSaving] = useState(false);
-	const checked = settings.value?.java4shellMitigation ?? true;
+	const { discord, checking } = useDiscordStatus();
+	const value = settings.value;
+	const unavailable = discord.status === "ready" && !discord.value.configured;
+	const ready =
+		settings.status === "ready" && value !== null && discord.status !== "loading" && !unavailable;
+	const presence = value?.discordPresence ?? true;
+	const showInstance = value?.discordShowInstance ?? true;
+	const notRunning =
+		!checking &&
+		discord.status === "ready" &&
+		discord.value.configured &&
+		!discord.value.connected &&
+		presence;
+	return { unavailable, ready, presence, showInstance, notRunning };
+}
+
+function StatusNote({ children }: { children: ReactNode }) {
 	return (
-		<SettingRow
-			inline
-			htmlFor="settings-java4shell"
-			title={t("settings.game.java4shell.title")}
-			description={t("settings.game.java4shell.description")}
+		<p className="mt-1 flex items-center gap-1.5 text-xs/4 text-muted-foreground">
+			<Info className="size-3.5 shrink-0" />
+			{children}
+		</p>
+	);
+}
+
+export function DiscordPresenceRow() {
+	const { t } = useTranslation();
+	const { unavailable, ready, presence, notRunning } = useDiscordRows();
+	useEffect(() => initGameSettings(), []);
+	return (
+		<SettingsItem
+			htmlFor="discord-presence"
+			title={t("settings.discord.presence.title")}
+			description={t("settings.discord.presence.description")}
+			note={
+				unavailable ? (
+					<StatusNote>{t("settings.discord.unavailable")}</StatusNote>
+				) : notRunning ? (
+					<StatusNote>{t("settings.discord.notRunning")}</StatusNote>
+				) : null
+			}
 		>
 			<Switch
-				id="settings-java4shell"
-				checked={checked}
-				disabled={settings.status !== "ready"}
-				onCheckedChange={(next) => {
-					if (saving) return;
-					setSaving(true);
-					void updateSettings({ java4shellMitigation: next }).finally(() => setSaving(false));
-				}}
+				id="discord-presence"
+				checked={ready && presence}
+				disabled={!ready}
+				onCheckedChange={(checked) => void saveDiscord({ discordPresence: checked })}
 			/>
-		</SettingRow>
+		</SettingsItem>
 	);
 }
 
-function ProtectPacksRow() {
+export function DiscordShowInstanceRow() {
 	const { t } = useTranslation();
-	const settings = useGameSettings().settings;
-	const [saving, setSaving] = useState(false);
-	const checked = settings.value?.protectServerPacks ?? true;
+	const { ready, presence, showInstance } = useDiscordRows();
 	return (
-		<SettingRow
-			inline
-			htmlFor="settings-protect-packs"
-			title={t("settings.game.protectPacks.title")}
-			description={t("settings.game.protectPacks.description")}
+		<SettingsItem
+			htmlFor="discord-show-instance"
+			title={t("settings.discord.showInstance.title")}
+			description={t("settings.discord.showInstance.description")}
 		>
 			<Switch
-				id="settings-protect-packs"
-				checked={checked}
-				disabled={settings.status !== "ready"}
-				onCheckedChange={(next) => {
-					if (saving) return;
-					setSaving(true);
-					void updateSettings({ protectServerPacks: next }).finally(() => setSaving(false));
-				}}
+				id="discord-show-instance"
+				checked={ready && presence && showInstance}
+				disabled={!ready || !presence}
+				onCheckedChange={(checked) => void saveDiscord({ discordShowInstance: checked })}
 			/>
-		</SettingRow>
+		</SettingsItem>
 	);
 }
 
-function SameAccountRow() {
+export function GameSection({ headingId }: { headingId: string }) {
 	const { t } = useTranslation();
-	const warn = useSameAccountWarning();
+	useEffect(() => initGameSettings(), []);
 	return (
-		<SettingRow
-			inline
-			htmlFor="settings-same-account"
-			title={t("settings.game.sameAccountWarning.title")}
-			description={t("settings.game.sameAccountWarning.description")}
+		<SettingsSectionView
+			id={headingId}
+			title={t("settings.sections.game.title")}
+			description={t("settings.sections.game.description")}
 		>
-			<Switch id="settings-same-account" checked={warn} onCheckedChange={setSameAccountWarning} />
-		</SettingRow>
-	);
-}
-
-function DataFolderRow() {
-	const { t } = useTranslation();
-	const paths = useGameSettings().paths;
-
-	return (
-		<div className="flex items-center gap-6 py-5">
-			<div className="min-w-0 flex-1">
-				<h3 className="text-sm font-medium">{t("settings.game.dataFolder.title")}</h3>
-				{paths.value ? (
-					<p
-						title={paths.value.data}
-						className="mt-0.5 truncate font-mono text-[13px]/[18px] text-muted-foreground select-text"
-					>
-						{paths.value.data}
-					</p>
-				) : paths.status === "error" && paths.error ? (
-					<p className="mt-0.5 flex items-start gap-1.5 text-[13px]/[18px] text-destructive">
-						<OctagonX className="mt-px shrink-0" />
-						<span className="min-w-0">{errorText(paths.error)}</span>
-					</p>
-				) : (
-					<Skeleton className="mt-0.5 h-[18px] w-72" />
-				)}
-			</div>
-			<Button variant="outline" size="sm" onClick={() => void openAppFolder("data")}>
-				<FolderOpen />
-				{t("common.openFolder")}
-			</Button>
-		</div>
+			<SettingsLoadError />
+			<SettingsRows>
+				<MemoryRow />
+				<WindowBrandingRow />
+			</SettingsRows>
+			<SettingsGroup title={t("settings.discord.title")}>
+				<DiscordPresenceRow />
+				<DiscordShowInstanceRow />
+			</SettingsGroup>
+		</SettingsSectionView>
 	);
 }

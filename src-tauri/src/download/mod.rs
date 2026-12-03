@@ -27,9 +27,21 @@ const SLOW_WINDOW: Duration = Duration::from_secs(20);
 /// Прогресс отправляется не чаще этого.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-/// HTTP-клиент для файлов: без общего тайм-аута (большие файлы качаются долго), но с тайм-аутом чтения.
+/// HTTP-клиент для проверяемых файлов (по хешу или подписи): без общего тайм-аута (большие
+/// файлы качаются долго), но с тайм-аутом чтения; перенаправления — на любой хост, но не на `http`.
 pub fn build_client() -> reqwest::Result<reqwest::Client> {
-	build_client_with(&[])
+	build(Trust::Verified, &[])
+}
+
+/// Насколько можно доверять тому, куда приведёт перенаправление.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trust {
+	/// Ответ ничем не проверяется: только тот же хост и без перехода с `https` на `http`.
+	Strict,
+	/// Ответ сверяется с хешем: любой хост, но без перехода с `https` на `http`.
+	Verified,
+	/// Зеркало с проверкой хеша: узлы OpenBMCLAPI бывают `http`.
+	Mirror,
 }
 
 fn host_in(url: &url::Url, hosts: &[&str]) -> bool {
@@ -42,25 +54,40 @@ fn secret_allowed(url: &url::Url, hosts: &[&str]) -> bool {
 	url.scheme() == "https" && host_in(url, hosts)
 }
 
-/// С хостов секретного заголовка перенаправляем только на них же и только по `https`.
-fn redirect_allowed(previous: &[url::Url], target: &url::Url, secret_hosts: &[&str]) -> bool {
-	let from_secret = previous.iter().any(|u| host_in(u, secret_hosts));
-	!from_secret || secret_allowed(target, secret_hosts)
+fn redirect_allowed(
+	trust: Trust,
+	previous: &[url::Url],
+	target: &url::Url,
+	secret_hosts: &[&str],
+) -> bool {
+	// reqwest переносит заголовки при перенаправлении: с хостов секрета — только на них же.
+	if previous.iter().any(|u| host_in(u, secret_hosts)) && !secret_allowed(target, secret_hosts) {
+		return false;
+	}
+	let downgrade = target.scheme() != "https" && previous.iter().any(|u| u.scheme() == "https");
+	let same_host = || {
+		previous
+			.first()
+			.and_then(url::Url::host_str)
+			.zip(target.host_str())
+			.is_some_and(|(from, to)| from.eq_ignore_ascii_case(to))
+	};
+	match trust {
+		Trust::Mirror => true,
+		Trust::Verified => !downgrade,
+		Trust::Strict => !downgrade && same_host(),
+	}
 }
 
-/// С секретным заголовком для хостов. reqwest переносит заголовки при перенаправлении,
-/// поэтому с этих хостов на чужие и на `http` не переходим.
-pub fn build_client_with(
-	secret_hosts: &'static [&'static str],
-) -> reqwest::Result<reqwest::Client> {
+fn build(trust: Trust, secret_hosts: &'static [&'static str]) -> reqwest::Result<reqwest::Client> {
 	let policy = reqwest::redirect::Policy::custom(move |attempt| {
 		if attempt.previous().len() >= 10 {
 			return attempt.error("слишком много перенаправлений");
 		}
-		if !redirect_allowed(attempt.previous(), attempt.url(), secret_hosts) {
-			attempt.error("перенаправление с CDN на другой хост или на http")
-		} else {
+		if redirect_allowed(trust, attempt.previous(), attempt.url(), secret_hosts) {
 			attempt.follow()
+		} else {
+			attempt.error("перенаправление на другой хост или на http")
 		}
 	});
 	reqwest::Client::builder()
@@ -69,6 +96,22 @@ pub fn build_client_with(
 		.read_timeout(Duration::from_secs(30))
 		.redirect(policy)
 		.build()
+}
+
+/// Клиенты загрузчика: у reqwest политика перенаправлений одна на клиент, а нужны разные.
+pub struct Clients {
+	strict: reqwest::Client,
+	verified: reqwest::Client,
+	mirror: reqwest::Client,
+}
+
+/// `secret_hosts` — хосты секретного заголовка ([`HostHeader`]).
+pub fn build_clients(secret_hosts: &'static [&'static str]) -> reqwest::Result<Clients> {
+	Ok(Clients {
+		strict: build(Trust::Strict, secret_hosts)?,
+		verified: build(Trust::Verified, secret_hosts)?,
+		mirror: build(Trust::Mirror, secret_hosts)?,
+	})
 }
 
 /// Заголовок для запросов к этим хостам (ключ API CDN CurseForge). Значение помечено секретным.
@@ -249,22 +292,36 @@ impl Progress {
 	}
 }
 
+type MirrorFn = dyn Fn(&str) -> Option<String> + Send + Sync;
+
 #[derive(Clone)]
 pub struct Downloader {
-	client: reqwest::Client,
+	clients: Arc<Clients>,
 	limit: Arc<Semaphore>,
 	source: Arc<RwLock<DownloadSource>>,
 	header: Option<Arc<HostHeader>>,
+	mirror: Arc<MirrorFn>,
 }
 
 impl Downloader {
-	pub fn new(client: reqwest::Client, concurrency: usize) -> Self {
+	pub fn new(clients: Clients, concurrency: usize) -> Self {
 		Self {
-			client,
+			clients: Arc::new(clients),
 			limit: Arc::new(Semaphore::new(concurrency)),
 			source: Arc::new(RwLock::new(DownloadSource::default())),
 			header: None,
+			mirror: Arc::new(mirrors::mirror_url),
 		}
+	}
+
+	/// Своё зеркало вместо BMCLAPI (тесты на локальном сервере).
+	#[cfg(test)]
+	fn with_mirror(
+		mut self,
+		mirror: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+	) -> Self {
+		self.mirror = Arc::new(mirror);
+		self
 	}
 
 	/// Запросы к хостам `header.hosts` получают этот заголовок.
@@ -273,8 +330,13 @@ impl Downloader {
 		self
 	}
 
-	fn get(&self, url: &str) -> reqwest::RequestBuilder {
-		let builder = self.client.get(url);
+	fn get(&self, trust: Trust, url: &str) -> reqwest::RequestBuilder {
+		let client = match trust {
+			Trust::Strict => &self.clients.strict,
+			Trust::Verified => &self.clients.verified,
+			Trust::Mirror => &self.clients.mirror,
+		};
+		let builder = client.get(url);
 		match &self.header {
 			Some(h) if url::Url::parse(url).is_ok_and(|u| secret_allowed(&u, h.hosts)) => {
 				builder.header(h.name.clone(), h.value.clone())
@@ -289,9 +351,22 @@ impl Downloader {
 		}
 	}
 
-	fn candidates(&self, url: &str) -> Vec<String> {
+	/// Адреса по порядку и клиент для каждого. Без хеша и для корней доверия — только
+	/// официальный адрес и строгий клиент: подменённый ответ было бы нечем поймать.
+	fn candidates(&self, url: &str, sha1: Option<&str>) -> Vec<(String, Trust)> {
+		let verified = sha1.is_some() && !mirrors::is_trust_root(url);
 		let source = self.source.read().map(|s| *s).unwrap_or_default();
-		mirrors::candidates(url, source)
+		mirrors::order(url, (self.mirror)(url), source, verified)
+			.into_iter()
+			.map(|candidate| {
+				let trust = match (verified, candidate == url) {
+					(false, _) => Trust::Strict,
+					(true, true) => Trust::Verified,
+					(true, false) => Trust::Mirror,
+				};
+				(candidate, trust)
+			})
+			.collect()
 	}
 
 	/// Небольшой файл целиком в память (метаданные): повторы и зеркала, проверка sha1 при наличии.
@@ -302,14 +377,14 @@ impl Downloader {
 		cancel: &CancellationToken,
 	) -> Result<Vec<u8>, DownloadError> {
 		let mut last = None;
-		for candidate in self.candidates(url) {
+		for (candidate, trust) in self.candidates(url, sha1) {
 			for attempt in 0..ATTEMPTS_PER_URL {
 				if cancel.is_cancelled() {
 					return Err(DownloadError::Cancelled);
 				}
 				let result = tokio::select! {
 					_ = cancel.cancelled() => return Err(DownloadError::Cancelled),
-					r = self.get_bytes(&candidate) => r,
+					r = self.get_bytes(trust, &candidate) => r,
 				};
 				let err = match result {
 					Ok(bytes) => match sha1 {
@@ -338,9 +413,9 @@ impl Downloader {
 		}))
 	}
 
-	async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, DownloadError> {
+	async fn get_bytes(&self, trust: Trust, url: &str) -> Result<Vec<u8>, DownloadError> {
 		let resp = self
-			.get(url)
+			.get(trust, url)
 			.timeout(Duration::from_secs(60))
 			.send()
 			.await
@@ -432,10 +507,10 @@ impl Downloader {
 			progress.file_done();
 			return Ok(false);
 		}
-		let candidates = self.candidates(&job.url);
+		let candidates = self.candidates(&job.url, job.sha1.as_deref());
 		let mut last = None;
 		let mut counted_total = job.size.is_some();
-		for (index, url) in candidates.iter().enumerate() {
+		for (index, (url, trust)) in candidates.iter().enumerate() {
 			let has_next = index + 1 < candidates.len();
 			for attempt in 0..ATTEMPTS_PER_URL {
 				if cancel.is_cancelled() {
@@ -444,6 +519,7 @@ impl Downloader {
 				let mut written = 0u64;
 				let result = self
 					.try_file(
+						*trust,
 						url,
 						job,
 						progress,
@@ -491,6 +567,7 @@ impl Downloader {
 	#[allow(clippy::too_many_arguments)]
 	async fn try_file(
 		&self,
+		trust: Trust,
 		url: &str,
 		job: &Job,
 		progress: &Progress,
@@ -501,7 +578,7 @@ impl Downloader {
 	) -> Result<(), DownloadError> {
 		let mut resp = tokio::select! {
 			_ = cancel.cancelled() => return Err(DownloadError::Cancelled),
-			r = self.get(url).send() => r.map_err(|e| net_error(url, e))?,
+			r = self.get(trust, url).send() => r.map_err(|e| net_error(url, e))?,
 		};
 		let status = resp.status();
 		if !status.is_success() {
@@ -725,27 +802,200 @@ mod tests {
 		assert!(!secret_allowed(&u("http://edge.forgecdn.net/a.jar"), hosts));
 		assert!(!secret_allowed(&u("https://evil.example/a.jar"), hosts));
 		let from = [u("https://edge.forgecdn.net/a.jar")];
-		assert!(redirect_allowed(
-			&from,
-			&u("https://edge.forgecdn.net/b.jar"),
-			hosts
+		for trust in [Trust::Strict, Trust::Verified, Trust::Mirror] {
+			assert!(redirect_allowed(
+				trust,
+				&from,
+				&u("https://edge.forgecdn.net/b.jar"),
+				hosts
+			));
+			assert!(!redirect_allowed(
+				trust,
+				&from,
+				&u("http://edge.forgecdn.net/b.jar"),
+				hosts
+			));
+			assert!(!redirect_allowed(
+				trust,
+				&from,
+				&u("https://evil.example/b.jar"),
+				hosts
+			));
+		}
+	}
+
+	#[test]
+	fn redirects_by_trust() {
+		let u = |s: &str| url::Url::parse(s).unwrap();
+		let from = [u("https://piston-meta.mojang.com/a.json")];
+		let allowed = |trust, to: &str| redirect_allowed(trust, &from, &u(to), &[]);
+		// https → http нельзя никому, кроме зеркала с проверкой хеша.
+		assert!(!allowed(
+			Trust::Strict,
+			"http://piston-meta.mojang.com/a.json"
 		));
-		assert!(!redirect_allowed(
-			&from,
-			&u("http://edge.forgecdn.net/b.jar"),
-			hosts
+		assert!(!allowed(Trust::Verified, "http://mirror.example/a.json"));
+		assert!(allowed(Trust::Mirror, "http://node.example/a.json"));
+		// Без хеша — только тот же хост.
+		assert!(allowed(
+			Trust::Strict,
+			"https://PISTON-META.mojang.com/b.json"
 		));
-		assert!(!redirect_allowed(
-			&from,
-			&u("https://evil.example/b.jar"),
-			hosts
-		));
-		let other = [u("https://piston-data.mojang.com/a")];
-		assert!(redirect_allowed(
-			&other,
-			&u("http://mirror.example/a"),
-			hosts
-		));
+		assert!(!allowed(Trust::Strict, "https://evil.example/a.json"));
+		assert!(allowed(Trust::Verified, "https://cdn.example/a.json"));
+	}
+
+	/// Сервер, который на любой запрос отвечает `respond(путь)` и запоминает пути.
+	async fn serve(
+		respond: impl Fn(&str) -> String + Send + Sync + 'static,
+	) -> (String, Arc<Mutex<Vec<String>>>) {
+		use tokio::io::{AsyncReadExt, AsyncWriteExt};
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		let seen = Arc::new(Mutex::new(Vec::new()));
+		let log = seen.clone();
+		let respond = Arc::new(respond);
+		tokio::spawn(async move {
+			while let Ok((mut sock, _)) = listener.accept().await {
+				let log = log.clone();
+				let respond = respond.clone();
+				tokio::spawn(async move {
+					let mut buf = [0u8; 4096];
+					let n = sock.read(&mut buf).await.unwrap_or(0);
+					let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+					let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+					log.lock().unwrap().push(path.clone());
+					let _ = sock.write_all(respond(&path).as_bytes()).await;
+				});
+			}
+		});
+		(format!("http://127.0.0.1:{}", addr.port()), seen)
+	}
+
+	fn ok(body: &str) -> String {
+		format!(
+			"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+			body.len()
+		)
+	}
+
+	fn not_found() -> String {
+		"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+	}
+
+	/// Официальный сервер не отвечает (404), зеркало отдаёт `body`.
+	async fn official_and_mirror(
+		body: &'static str,
+		source: DownloadSource,
+	) -> (Downloader, String, Arc<Mutex<Vec<String>>>) {
+		let (official, _) = serve(|_| not_found()).await;
+		let (mirror, mirror_seen) = serve(move |_| ok(body)).await;
+		let prefix = format!("{official}/");
+		let dl = Downloader::new(build_clients(&[]).unwrap(), 4).with_mirror(move |url| {
+			url.strip_prefix(&prefix)
+				.map(|rest| format!("{mirror}/{rest}"))
+		});
+		dl.set_source(source);
+		(dl, official, mirror_seen)
+	}
+
+	#[tokio::test]
+	async fn unverified_never_goes_to_mirror() {
+		let cancel = CancellationToken::new();
+		for source in [DownloadSource::Auto, DownloadSource::Mirror] {
+			let (dl, official, mirror_seen) = official_and_mirror("evil", source).await;
+			assert!(
+				dl.bytes(&format!("{official}/meta.json"), None, &cancel)
+					.await
+					.is_err()
+			);
+			// Корень доверия не идёт на зеркало и с хешем.
+			let root = format!("{official}/mc/game/version_manifest_v2.json");
+			assert!(
+				dl.bytes(&root, Some(&hex_sha1(b"evil")), &cancel)
+					.await
+					.is_err()
+			);
+
+			let dir = tempfile::tempdir().unwrap();
+			let job = Job {
+				url: format!("{official}/lib.jar"),
+				path: dir.path().join("lib.jar"),
+				sha1: None,
+				size: None,
+			};
+			assert!(
+				dl.files(vec![job.clone()], Verify::Hash, Progress::silent(), &cancel)
+					.await
+					.is_err()
+			);
+			assert!(!job.path.exists());
+			assert!(mirror_seen.lock().unwrap().is_empty(), "{source:?}");
+		}
+	}
+
+	#[tokio::test]
+	async fn verified_still_uses_mirror() {
+		let cancel = CancellationToken::new();
+		let (dl, official, mirror_seen) = official_and_mirror("good", DownloadSource::Auto).await;
+		let sha1 = hex_sha1(b"good");
+		let got = dl
+			.bytes(&format!("{official}/v.json"), Some(&sha1), &cancel)
+			.await
+			.unwrap();
+		assert_eq!(got, b"good");
+		let dir = tempfile::tempdir().unwrap();
+		let job = Job {
+			url: format!("{official}/client.jar"),
+			path: dir.path().join("client.jar"),
+			sha1: Some(sha1),
+			size: Some(4),
+		};
+		dl.files(vec![job.clone()], Verify::Hash, Progress::silent(), &cancel)
+			.await
+			.unwrap();
+		assert_eq!(std::fs::read(&job.path).unwrap(), b"good");
+		assert_eq!(mirror_seen.lock().unwrap().len(), 2);
+	}
+
+	#[tokio::test]
+	async fn unverified_redirect_stays_on_host() {
+		let cancel = CancellationToken::new();
+		let (other, other_seen) = serve(|_| ok("evil")).await;
+		// Тот же сервер под другим именем хоста — для политики это чужой хост.
+		let elsewhere = other.replace("127.0.0.1", "localhost");
+		let (official, _) = serve(move |path| {
+			let to = if path == "/same" {
+				"/final".to_owned()
+			} else if path == "/final" {
+				return ok("fine");
+			} else {
+				format!("{elsewhere}/x")
+			};
+			format!(
+				"HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+			)
+		})
+		.await;
+		let dl = Downloader::new(build_clients(&[]).unwrap(), 4);
+		let same = dl.bytes(&format!("{official}/same"), None, &cancel).await;
+		assert_eq!(same.unwrap(), b"fine");
+		assert!(
+			dl.bytes(&format!("{official}/away"), None, &cancel)
+				.await
+				.is_err()
+		);
+		assert!(other_seen.lock().unwrap().is_empty());
+		// С хешем — можно и на другой хост.
+		let got = dl
+			.bytes(
+				&format!("{official}/away"),
+				Some(&hex_sha1(b"evil")),
+				&cancel,
+			)
+			.await
+			.unwrap();
+		assert_eq!(got, b"evil");
 	}
 
 	#[test]

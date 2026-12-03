@@ -113,6 +113,8 @@ function HeadFrame({
 	);
 }
 
+const HEAD_DRAW_MS = 3000;
+
 /** Голова из сохранённого скина; не вышло — голова с mc-heads.net. */
 function WornHead({ worn, size, fallback }: { worn: WornSkin; size: AvatarSize; fallback: React.ReactNode }) {
 	const [drawn, setDrawn] = useState<string | null>(() => cachedSkinHead(worn.key));
@@ -122,6 +124,10 @@ function WornHead({ worn, size, fallback }: { worn: WornSkin; size: AvatarSize; 
 		const texture = worn.texture;
 		if (drawn || !texture) return;
 		let stale = false;
+		// Картинка не раскодировалась вовремя — голова с mc-heads.net, а не вечный скелетон.
+		const timer = setTimeout(() => {
+			if (!stale) setFailed(true);
+		}, HEAD_DRAW_MS);
 		skinHead(worn.key, texture).then(
 			(url) => {
 				if (!stale) setDrawn(url);
@@ -133,6 +139,7 @@ function WornHead({ worn, size, fallback }: { worn: WornSkin; size: AvatarSize; 
 		);
 		return () => {
 			stale = true;
+			clearTimeout(timer);
 		};
 	}, [drawn, worn.key, worn.texture]);
 

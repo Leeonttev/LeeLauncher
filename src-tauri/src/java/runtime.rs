@@ -21,7 +21,7 @@ const INDEX_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// Файл в папке Java: установка закончена (без него папка считается недокачанной). Имя не менять:
 /// с другим уже скачанная Java считалась бы недокачанной.
 const MARKER: &str = ".leelauncher-runtime.json";
-const INDEX_CACHE: &str = "java-runtime.json";
+pub(crate) const INDEX_CACHE: &str = "java-runtime.json";
 /// Новая версия Java качается сюда, потом подменяет прежнюю.
 const STAGING_PREFIX: &str = ".update-";
 /// Прежняя версия после подмены, удаляется в фоне.

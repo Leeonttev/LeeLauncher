@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::install::{
 	self, EVENT_FINISHED, EVENT_JAVA_PROGRESS, EVENT_PROGRESS, InstallEvents, InstallFinished,
-	InstallMode, InstallProgress,
+	InstallMode, InstallProgress, VersionChange,
 };
 use super::{Instance, InstancePatch, Loader};
 use crate::download::Progress;
@@ -131,6 +131,7 @@ pub async fn instances_list(l: L<'_>) -> Result<Vec<Instance>, AppError> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn instance_create(
 	app: AppHandle,
 	l: L<'_>,
@@ -139,19 +140,40 @@ pub async fn instance_create(
 	loader: Loader,
 	cover: Option<String>,
 	group: Option<String>,
+	cover_choice: Option<crate::covers::CoverChoice>,
 ) -> Result<Instance, AppError> {
+	use crate::covers::CoverChoice;
 	super::validate_name(&name)?;
 	super::normalize_group(group.as_deref())?;
-	let cover = cover
-		.as_deref()
-		.map(super::InstanceCover::parse)
-		.transpose()?;
+	let cover = match &cover_choice {
+		Some(CoverChoice::Scene { cover }) => Some(cover.as_str()),
+		_ => cover.as_deref(),
+	};
+	let cover = cover.map(super::InstanceCover::parse).transpose()?;
+	if let Some(choice) = &cover_choice {
+		if *choice == CoverChoice::Modpack {
+			return Err(AppError::coded(ErrorCode::InvalidValue, "coverChoice"));
+		}
+		crate::covers::check_choice(&l.layout, choice)?;
+	}
 	check_version(&l, &game_version, &loader).await?;
-	let instance = l
+	let mut instance = l
 		.instances
 		.create(&name, &game_version, loader, cover, group.as_deref())
 		.await?;
 	log::info!("создана сборка {} ({})", instance.id, instance.game_version);
+	if let Some(choice @ CoverChoice::Custom { .. }) = cover_choice {
+		// Черновик проверен выше; не встал (кэш убрали в эту секунду) — сборка остаётся со сценой.
+		match crate::covers::commands::apply(&app, &l, &instance.id, choice).await {
+			Ok(()) => instance = l.instances.get(&instance.id).await?,
+			Err(err) => log::warn!(
+				"сборка {}: своя картинка не встала: {:?} {:?}",
+				instance.id,
+				err.code,
+				err.details
+			),
+		}
+	}
 	emit_changed(&app, &l).await;
 	Ok(instance)
 }
@@ -164,17 +186,73 @@ pub async fn instance_update(
 	patch: InstancePatch,
 ) -> Result<Instance, AppError> {
 	let current = l.instances.get(&id).await?;
-	if patch.changes_version(&current) {
+	let _content = if patch.changes_version(&current) {
 		let game = patch
 			.game_version
 			.as_deref()
 			.unwrap_or(&current.game_version);
 		let loader = patch.loader.as_ref().unwrap_or(&current.loader);
 		check_version(&l, game, loader).await?;
+		// Под замком контента: установка мода или задача модпака не пересечётся со сменой версии.
+		let guard = l.content_locks.lock(&id).await;
+		if l.downloads.has_active_content(&id) || l.downloads.has_active_pack(&id) {
+			return Err(AppError::coded(ErrorCode::InstanceBusy, id));
+		}
+		Some(guard)
+	} else {
+		None
+	};
+	if matches!(patch.custom_cover, Some(Some(_))) {
+		return Err(AppError::coded(ErrorCode::InvalidValue, "customCover"));
 	}
-	let instance = l.instances.update(&id, patch).await?;
+	let (cover_choice, remove_custom) = (patch.cover_choice.clone(), patch.custom_cover.is_some());
+	// До записи остальных полей: пока сборку копируют, картинку не меняем.
+	if (cover_choice.is_some() || remove_custom) && l.instances.is_copying(&id) {
+		return Err(AppError::coded(ErrorCode::InstanceBusy, id));
+	}
+	let mut instance = l.instances.update(&id, patch).await?;
+	if remove_custom {
+		instance = crate::covers::remove_custom(&l.instances, &l.layout, &id).await?;
+	}
+	if let Some(choice) = cover_choice {
+		let result = crate::covers::commands::apply(&app, &l, &id, choice).await;
+		if result.is_err() {
+			emit_changed(&app, &l).await;
+		}
+		result?;
+		instance = l.instances.get(&id).await?;
+	}
 	emit_changed(&app, &l).await;
 	Ok(instance)
+}
+
+/// Смена версии игры и (или) загрузчика: новая версия ставится задачей установки и
+/// записывается в сборку только после успеха. Отмена или ошибка оставляют прежнюю версию.
+#[tauri::command]
+pub async fn instance_change_version(
+	app: AppHandle,
+	l: L<'_>,
+	id: String,
+	game_version: Option<String>,
+	loader: Option<Loader>,
+) -> Result<(), AppError> {
+	let current = l.instances.get(&id).await?;
+	let change = VersionChange {
+		game_version: game_version.unwrap_or_else(|| current.game_version.clone()),
+		loader: loader.unwrap_or_else(|| current.loader.clone()),
+	};
+	if change.is_same(&current) {
+		return Ok(());
+	}
+	check_version(&l, &change.game_version, &change.loader).await?;
+	log::info!(
+		"сборка {id}: смена версии на {} {} {:?}",
+		change.game_version,
+		change.loader.kind.as_str(),
+		change.loader.version
+	);
+	start_change(app, l.inner().clone(), &id, change).await?;
+	Ok(())
 }
 
 #[tauri::command]
@@ -204,6 +282,7 @@ pub async fn instance_duplicate(
 	name: String,
 ) -> Result<Instance, AppError> {
 	let instance = l.instances.duplicate(&id, &name).await?;
+	crate::covers::allow_instance(&app, &l.layout, &instance.id);
 	log::info!("сборка {id} скопирована в {}", instance.id);
 	emit_changed(&app, &l).await;
 	Ok(instance)
@@ -260,10 +339,24 @@ async fn start_install(
 	mode: InstallMode,
 ) -> Result<String, AppError> {
 	let started = install::begin(&l, id, mode).await?;
+	Ok(spawn_install(app, l, started))
+}
+
+async fn start_change(
+	app: AppHandle,
+	l: Arc<Launcher>,
+	id: &str,
+	change: VersionChange,
+) -> Result<String, AppError> {
+	let started = install::begin_change(&l, id, change).await?;
+	Ok(spawn_install(app, l, started))
+}
+
+fn spawn_install(app: AppHandle, l: Arc<Launcher>, started: install::Started) -> String {
 	let task_id = started.task_id.clone();
 	let events: Arc<dyn InstallEvents> = Arc::new(TauriEvents(app));
 	tauri::async_runtime::spawn(install::run(l, started, events));
-	Ok(task_id)
+	task_id
 }
 
 #[tauri::command]
@@ -541,7 +634,16 @@ pub async fn download_retry(app: AppHandle, l: L<'_>, id: String) -> Result<Down
 		.retry_target(&id)
 		.ok_or_else(|| AppError::coded(ErrorCode::InvalidValue, format!("download: {id}")))?;
 	let task_id = match target {
-		Target::Instance { id, mode } => start_install(app, l.inner().clone(), &id, mode).await?,
+		Target::Instance {
+			id,
+			change: Some(change),
+			..
+		} => start_change(app, l.inner().clone(), &id, change).await?,
+		Target::Instance {
+			id,
+			mode,
+			change: None,
+		} => start_install(app, l.inner().clone(), &id, mode).await?,
 		Target::Content {
 			instance_id,
 			request,

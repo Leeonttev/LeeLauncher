@@ -679,7 +679,10 @@ export function searchModpacks(query: string, source: ContentSource = DEFAULT_SO
 /* Тип вкладки, под которым показывать проект (датапак бывает выложен модом). */
 
 const projectTypes = new Map<string, CatalogType>();
-const projectTabs = new Map<string, "versions">();
+export type ProjectTab = "description" | "versions" | "gallery";
+
+/** Последняя вкладка проекта: её открывают «Назад» и «Вперёд». Переход из списка её сбрасывает. */
+const projectTabs = new Map<string, ProjectTab>();
 const projectUrls = new Map<string, string>();
 const projectTwins = new Map<string, AlsoOn[]>();
 
@@ -706,12 +709,13 @@ export function projectAlsoOnHint(id: string): AlsoOn[] {
 	return projectTwins.get(id) ?? [];
 }
 
-export function projectTabHint(id: string): "versions" | undefined {
+export function projectTabHint(id: string): ProjectTab | undefined {
 	return projectTabs.get(id);
 }
 
-export function clearProjectTabHint(id: string) {
-	projectTabs.delete(id);
+export function setProjectTab(id: string, tab: ProjectTab) {
+	if (tab === "description") projectTabs.delete(id);
+	else projectTabs.set(id, tab);
 }
 
 export function projectTypeHint(id: string): CatalogType | undefined {

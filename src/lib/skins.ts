@@ -1,9 +1,10 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { getAccounts, onAccountLogin, reloadAccounts } from "@/lib/accounts";
+import { getAccounts, lastAccountId, onAccountLogin, reloadAccounts } from "@/lib/accounts";
 import {
 	skinsApi,
 	type Account,
+	type AccountsState,
 	type Cape,
 	type SkinChanges,
 	type SkinEntry,
@@ -16,6 +17,7 @@ import {
 import { errorText, toAppError, type AppError } from "@/lib/errors";
 import { formatDate, formatDuration } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
+import { readStorage, writeStorage } from "@/lib/storage";
 
 const NO_ACCOUNT = "";
 /** Ядро пропускает смену скина не чаще раза в 10 с. */
@@ -91,7 +93,11 @@ export type SkinsStore = {
 	/** Добавлены пользователем только что: только они появляются с анимацией. */
 	fresh: string[];
 	dialogs: SkinDialogs;
+	/** Чей скин на странице: выбор только для «Скинов», к запуску не относится. */
+	accountChoice: string | null;
 };
+
+const ACCOUNT_KEY = "skins-account";
 
 let state: SkinsStore = {
 	status: "idle",
@@ -113,6 +119,7 @@ let state: SkinsStore = {
 	addedSeq: 0,
 	fresh: [],
 	dialogs: { kind: null, session: 0 },
+	accountChoice: readStorage(ACCOUNT_KEY),
 };
 const listeners = new Set<() => void>();
 
@@ -130,8 +137,12 @@ export function useSkins(): SkinsStore {
 	return useSyncExternalStore(subscribe, () => state);
 }
 
-/** Только записи: аватар не должен перерисовываться от каждой примерки. */
+/**
+ * Только записи: аватар не должен перерисовываться от каждой примерки.
+ * Чтение запускается с первой головы, а не только из оболочки (после HMR оболочка его не повторит).
+ */
 export function useWornSkins(): WornView {
+	useEffect(ensureWorn, []);
 	return useSyncExternalStore(subscribe, () => state.worn);
 }
 
@@ -228,6 +239,15 @@ export function initSkins() {
 			set({ relogin });
 		}),
 	);
+	ensureWorn();
+}
+
+let wornStarted = false;
+
+/** Один раз за жизнь модуля; не ответил за 5 с — головы идут по прежней цепочке, без вечного скелетона. */
+function ensureWorn() {
+	if (wornStarted) return;
+	wornStarted = true;
 	setTimeout(() => {
 		if (state.worn.status !== "loading") return;
 		console.warn("skins_worn не ответил: голова — из прежней цепочки");
@@ -362,12 +382,33 @@ export function stageView(store: SkinsStore, accountId: string | null): StageVie
 	};
 }
 
-function activeKey() {
-	return getAccounts().activeId ?? NO_ACCOUNT;
+/** Аккаунт страницы: выбранный → последний запущенный → первый, только Microsoft. */
+export function skinsAccount(
+	accounts: AccountsState = getAccounts(),
+	choice: string | null = state.accountChoice,
+): Account | null {
+	const microsoft = accounts.accounts.filter((a) => a.kind === "microsoft");
+	const recent = lastAccountId(accounts);
+	return (
+		microsoft.find((a) => a.id === choice) ??
+		microsoft.find((a) => a.id === recent) ??
+		microsoft[0] ??
+		null
+	);
 }
 
-function activeId() {
-	return getAccounts().activeId;
+export function setSkinsAccount(accountId: string) {
+	if (state.accountChoice === accountId) return;
+	set({ accountChoice: accountId });
+	writeStorage(ACCOUNT_KEY, accountId);
+}
+
+function pageKey() {
+	return skinsAccount()?.id ?? NO_ACCOUNT;
+}
+
+function pageAccountId() {
+	return skinsAccount()?.id ?? null;
 }
 
 function setDraft(key: string, draft: SkinDraft | null) {
@@ -379,8 +420,8 @@ function setDraft(key: string, draft: SkinDraft | null) {
 
 /** Руки — последний выбор за скином; если у надетого они отличаются, это примерка. */
 export function tryOnSkin(skin: SkinEntry) {
-	const key = activeKey();
-	const current = currentSkin(state, activeId());
+	const key = pageKey();
+	const current = currentSkin(state, pageAccountId());
 	const draft = state.drafts[key];
 	if (current?.skinId === skin.id)
 		setDraft(key, {
@@ -406,8 +447,8 @@ function saveModel(id: string, model: SkinModel) {
 }
 
 export function setDraftModel(model: SkinModel) {
-	const key = activeKey();
-	const view = stageView(state, activeId());
+	const key = pageKey();
+	const view = stageView(state, pageAccountId());
 	if (!view.texture || view.model === model || (!view.picked && view.current?.isDefault)) return;
 	const draft = state.drafts[key] ?? { skinId: null };
 	if (view.entry) saveModel(view.entry.id, model);
@@ -419,8 +460,8 @@ export function setDraftModel(model: SkinModel) {
 }
 
 export function setDraftCape(capeId: string | null) {
-	const key = activeKey();
-	const id = activeId();
+	const key = pageKey();
+	const id = pageAccountId();
 	const active = (id ? state.profiles[id]?.profile?.activeCapeId : null) ?? null;
 	const draft = state.drafts[key] ?? { skinId: null };
 	setDraft(key, { ...draft, capeId: capeId === active ? undefined : capeId });
@@ -428,8 +469,8 @@ export function setDraftCape(capeId: string | null) {
 }
 
 export function revertDraft() {
-	const key = activeKey();
-	const current = currentSkin(state, activeId());
+	const key = pageKey();
+	const current = currentSkin(state, pageAccountId());
 	const entry = state.items.find((skin) => skin.id === current?.skinId);
 	if (current && entry && entry.model !== current.model) saveModel(entry.id, current.model);
 	setDraft(key, null);
@@ -447,11 +488,16 @@ export function isHistorySkin(skin: SkinEntry) {
 	return skin.origin === "account";
 }
 
-/** В «Истории» — скины активного аккаунта; без записи `seen` скин считается общим. */
+/** В «Истории» — скины выбранного аккаунта; без записи `seen` скин считается общим. */
 export function inAccountHistory(skin: SkinEntry, accountId: string | null) {
 	if (!isHistorySkin(skin)) return false;
 	if (!accountId || !skin.seen?.length) return true;
 	return skin.seen.some((seen) => seen.accountId === accountId);
+}
+
+/** Загруженные самим человеком — общие; скин из истории виден только аккаунтам, на которых он был. */
+export function visibleForAccount(skin: SkinEntry, accountId: string | null) {
+	return !isHistorySkin(skin) || inAccountHistory(skin, accountId);
 }
 
 function seenOf(skin: SkinEntry, accountId: string | null) {

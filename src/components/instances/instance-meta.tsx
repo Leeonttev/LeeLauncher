@@ -3,9 +3,9 @@ import { AnimatePresence, motion } from "motion/react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Instance } from "@/lib/api";
-import { GameAccount } from "@/components/instances/game-account";
+import { GameAccount, GameAccountHeads } from "@/components/instances/game-account";
 import { VulnBadge } from "@/components/instances/vuln-badge";
-import { playedText, useSessionSeconds, useShownGameAccount } from "@/components/instances/instance-text";
+import { playedText, useSessionSeconds, useShownGameAccounts } from "@/components/instances/instance-text";
 import { formatDuration } from "@/lib/format";
 import { progressValue, stageShortText, stageText, statusOf, useInstances } from "@/lib/instances";
 import { versionLabel } from "@/lib/loaders";
@@ -27,7 +27,9 @@ export function InstanceMeta({
 	const store = useInstances();
 	const status = statusOf(instance, store);
 	const session = useSessionSeconds(instance, store);
-	const gameAccount = useShownGameAccount(instance.id, store);
+	const gameAccounts = useShownGameAccounts(instance.id, store);
+	const gameAccount = gameAccounts.length === 1 ? gameAccounts[0] : null;
+	const many = gameAccounts.length > 1;
 	const banner = variant === "banner";
 
 	const progressText = () => {
@@ -50,8 +52,44 @@ export function InstanceMeta({
 		case "running": {
 			// На карточке «Играет» показывает чип на обложке.
 			const duration = formatDuration(session ?? 0);
+			const nicks = gameAccounts.map((a) => a.username).join(", ");
 			state =
-				variant === "card" ? null : (
+				variant === "card" ? null : many ? (
+					<span className="flex max-w-full min-w-0 items-center">
+						<span
+							aria-hidden
+							className={cn(
+								"inline-flex shrink-0 items-center gap-2",
+								banner ? "text-on-cover" : "text-primary-text",
+							)}
+						>
+							<span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />
+							{t("instances.card.playingMany", { count: gameAccounts.length, duration })}
+						</span>
+						<span
+							aria-hidden
+							className={cn("shrink-0 whitespace-pre", banner && "text-on-cover/80")}
+						>
+							{" · "}
+						</span>
+						<span
+							aria-hidden
+							className={cn(
+								"inline-flex min-w-0 items-center gap-1.5",
+								banner ? "text-on-cover/80" : "text-muted-foreground",
+							)}
+						>
+							<GameAccountHeads
+								accounts={gameAccounts}
+								ringClassName={banner ? "ring-cover-scrim/80" : "ring-background"}
+							/>
+							<span className="truncate">{nicks}</span>
+						</span>
+						<span className="sr-only">
+							{t("instances.card.playingManyAs", { count: gameAccounts.length, nicks })}
+						</span>
+					</span>
+				) : (
 					<span className="flex max-w-full min-w-0 items-center">
 						<span
 							aria-hidden={gameAccount ? true : undefined}

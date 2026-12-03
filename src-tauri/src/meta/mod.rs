@@ -25,6 +25,10 @@ pub const MOJANG_MANIFEST_URL: &str =
 pub const MODRINTH_META_URL: &str = "https://launcher-meta.modrinth.com";
 /// Сколько манифесты версий и загрузчиков считаются свежими.
 const MANIFEST_TTL: Duration = Duration::from_secs(60 * 60);
+/// Кэш манифеста версий Mojang в `meta/cache`.
+pub(crate) const MANIFEST_CACHE: &str = "version_manifest_v2.json";
+/// Отметка в `meta/cache`: корни доверия в кэше скачаны только с официальных адресов.
+const ROOTS_MARK: &str = ".official-roots";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -205,7 +209,7 @@ impl Meta {
 		force: bool,
 		cancel: &CancellationToken,
 	) -> Result<Fetched<VersionManifest>, AppError> {
-		let path = self.cache_path("version_manifest_v2.json");
+		let path = self.cache_path(MANIFEST_CACHE);
 		self.cached_json(
 			MOJANG_MANIFEST_URL,
 			&path,
@@ -544,6 +548,29 @@ fn recommended(list: &[LoaderVersion]) -> Option<&LoaderVersion> {
 	list.iter().find(|l| l.stable).or_else(|| list.first())
 }
 
+/// Раньше корни доверия (манифест Mojang, индекс Java) могли прийти с зеркала, а откуда
+/// пришёл кэш, не записано. Один раз выбрасываем их: они быстро скачаются заново с официального адреса.
+pub fn forget_mirrored_roots(cache_dir: &Path, names: &[&str]) {
+	let mark = cache_dir.join(ROOTS_MARK);
+	if mark.exists() {
+		return;
+	}
+	let mut done = true;
+	for name in names {
+		match std::fs::remove_file(cache_dir.join(name)) {
+			Ok(()) => log::info!("кэш {name} сброшен: мог прийти с зеркала"),
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+			Err(err) => {
+				log::warn!("кэш {name} не удалён: {err}");
+				done = false;
+			}
+		}
+	}
+	if done && let Err(err) = fs_util::write_atomic(&mark, b"1") {
+		log::warn!("{}: {err}", mark.display());
+	}
+}
+
 pub(crate) fn is_fresh(path: &Path, ttl: Option<Duration>) -> bool {
 	let Ok(meta) = std::fs::metadata(path) else {
 		return false;
@@ -773,7 +800,7 @@ mod tests {
 	}
 
 	fn test_meta(root: &Path) -> Meta {
-		let dl = Downloader::new(crate::download::build_client().unwrap(), 4);
+		let dl = Downloader::new(crate::download::build_clients(&[]).unwrap(), 4);
 		Meta::new(Layout::new(root.to_path_buf()), dl)
 	}
 
@@ -808,6 +835,23 @@ mod tests {
 			.unwrap();
 		assert!(stale.offline);
 		assert_eq!(stale.value["a"], 1);
+	}
+
+	#[test]
+	fn forgets_roots_once() {
+		let dir = tempfile::tempdir().unwrap();
+		let cache = dir.path();
+		let names = [MANIFEST_CACHE, "java-runtime.json"];
+		for name in names.iter().chain(&["other.json"]) {
+			fs_util::write_atomic(&cache.join(name), b"{}").unwrap();
+		}
+		forget_mirrored_roots(cache, &names);
+		assert!(names.iter().all(|n| !cache.join(n).exists()));
+		assert!(cache.join("other.json").exists());
+		// Второй раз уже скачанное с официального адреса не трогается.
+		fs_util::write_atomic(&cache.join(MANIFEST_CACHE), b"{}").unwrap();
+		forget_mirrored_roots(cache, &names);
+		assert!(cache.join(MANIFEST_CACHE).exists());
 	}
 
 	#[tokio::test]

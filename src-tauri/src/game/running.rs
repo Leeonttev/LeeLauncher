@@ -27,6 +27,17 @@ pub struct Record {
 	pub account: Option<GameAccount>,
 }
 
+impl Record {
+	/// Id аккаунта копии; у записей без аккаунта (старые версии) — пустая строка.
+	pub fn account_id(&self) -> &str {
+		self.account.as_ref().map_or("", |a| a.id.as_str())
+	}
+
+	fn is(&self, instance_id: &str, account_id: &str) -> bool {
+		self.instance_id == instance_id && self.account_id() == account_id
+	}
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct FileData {
 	#[serde(default)]
@@ -79,16 +90,17 @@ impl RunningFile {
 
 	pub fn add(&self, record: Record) {
 		if let Ok(mut guard) = self.records.lock() {
-			guard.retain(|r| r.instance_id != record.instance_id);
+			guard.retain(|r| !r.is(&record.instance_id, record.account_id()));
 			guard.push(record);
 			self.save(&guard);
 		}
 	}
 
-	pub fn remove(&self, instance_id: &str) {
+	/// Убирает запись копии: сборка + аккаунт.
+	pub fn remove(&self, instance_id: &str, account_id: &str) {
 		if let Ok(mut guard) = self.records.lock() {
 			let before = guard.len();
-			guard.retain(|r| r.instance_id != instance_id);
+			guard.retain(|r| !r.is(instance_id, account_id));
 			if guard.len() != before {
 				self.save(&guard);
 			}
@@ -127,6 +139,10 @@ mod tests {
 	use crate::accounts::AccountKind;
 
 	fn record(id: &str, pid: u32) -> Record {
+		record_as(id, pid, "acc", "Steve")
+	}
+
+	fn record_as(id: &str, pid: u32, account: &str, nick: &str) -> Record {
 		Record {
 			instance_id: id.into(),
 			pid,
@@ -134,9 +150,9 @@ mod tests {
 			started_at: "2026-11-18T10:00:00Z".into(),
 			java: Some(r"C:\java\bin\javaw.exe".into()),
 			account: Some(GameAccount {
-				id: "acc".into(),
+				id: account.into(),
 				uuid: "u".into(),
-				username: "Steve".into(),
+				username: nick.into(),
 				kind: AccountKind::Offline,
 			}),
 		}
@@ -155,9 +171,37 @@ mod tests {
 		assert_eq!(loaded.iter().find(|r| r.instance_id == "a").unwrap().pid, 3);
 		assert_eq!(loaded[0].account.as_ref().unwrap().username, "Steve");
 
-		file.remove("a");
-		file.remove("b");
+		file.remove("a", "acc");
+		file.remove("b", "acc");
 		assert!(!path.exists());
+	}
+
+	#[test]
+	fn keeps_copies_by_account() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("running.json");
+		let file = RunningFile::new(Some(path.clone()));
+		file.add(record_as("a", 1, "one", "Steve"));
+		file.add(record_as("a", 2, "two", "Alex"));
+		file.add(record_as("a", 3, "two", "Alex"));
+		let loaded = RunningFile::new(Some(path.clone())).load();
+		assert_eq!(loaded.len(), 2);
+		let two = loaded.iter().find(|r| r.account_id() == "two").unwrap();
+		assert_eq!(two.pid, 3);
+
+		file.remove("a", "one");
+		let loaded = RunningFile::new(Some(path.clone())).load();
+		assert_eq!(loaded.len(), 1);
+		assert_eq!(loaded[0].account_id(), "two");
+		file.remove("a", "two");
+		assert!(!path.exists());
+
+		std::fs::write(
+			&path,
+			br#"{"version":1,"games":[{"instanceId":"a","pid":1,"created":1,"startedAt":"t"}]}"#,
+		)
+		.unwrap();
+		assert_eq!(RunningFile::new(Some(path)).load()[0].account_id(), "");
 	}
 
 	#[test]

@@ -12,7 +12,7 @@ import {
 	type Incompatibility,
 	type ProjectRef,
 } from "@/lib/content-install";
-import { coverOf } from "@/lib/covers";
+import { coverArt } from "@/lib/covers";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
 import { formatAgo } from "@/lib/format";
 import { compareRecent, openCreateInstanceDialog, useInstances } from "@/lib/instances";
@@ -95,7 +95,7 @@ function InstanceStep({ project, onPick }: { project: ProjectRef; onPick: (insta
 									if (!disabled) onPick(instance.id);
 								}}
 							>
-								<InstanceThumb scene={coverOf(instance)} size={40} />
+								<InstanceThumb art={coverArt(instance)} size={40} />
 								<span className="min-w-0 flex-1">
 									<span className="block truncate text-sm/5 font-semibold">
 										{instance.name}

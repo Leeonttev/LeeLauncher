@@ -34,7 +34,8 @@ import {
 	type ModpackPreview,
 } from "@/lib/api";
 import { SOURCE_NAMES } from "@/lib/catalog";
-import { leastUsedCover, type InstanceCover } from "@/lib/covers";
+import { useCoverStudio } from "@/lib/cover-editor";
+import { leastUsedCover } from "@/lib/covers";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
 import { formatBytes } from "@/lib/format";
 import { groupErrorText } from "@/lib/groups";
@@ -114,7 +115,7 @@ function InstallForm({
 	const [inspected, setInspected] = useState<{ key: string; value: Loaded<ModpackPreview> } | null>(null);
 	const [progress, setProgress] = useState<{ key: string; percent: number | null } | null>(null);
 
-	const [cover, setCover] = useState<InstanceCover>(() => leastUsedCover(getInstances().instances));
+	const [initialScene] = useState(() => leastUsedCover(getInstances().instances));
 	const [customName, setCustomName] = useState<string | null>(null);
 	const [group, setGroup] = useState<string | null>(null);
 	/** По токену модпака: смена версии начинает заново. */
@@ -222,6 +223,8 @@ function InstallForm({
 			: (source.preview.project?.title ?? source.preview.name);
 	const iconUrl =
 		source.kind === "catalog" ? source.project.iconUrl : (source.preview.project?.iconUrl ?? null);
+	// По умолчанию — иконка модпака; не скачалась — сцена.
+	const studio = useCoverStudio(initialScene, iconUrl);
 	const autoName = uniqueName(title.slice(0, NAME_MAX).trim() || title, store.instances);
 	const name = customName ?? autoName;
 	const nameEmpty = name.trim() === "";
@@ -256,7 +259,7 @@ function InstallForm({
 					token: ready.token,
 					name: name.trim(),
 					group,
-					cover,
+					coverChoice: studio.choice(),
 					optional: optional.filter((f) => !off.has(f.path)).map((f) => f.path),
 				},
 				source.kind === "file",
@@ -291,8 +294,8 @@ function InstallForm({
 					{/* Кнопки вне `fieldset`, чтобы фокус не терялся. */}
 					<fieldset disabled={busy} className="contents">
 						<CoverStudio
-							cover={cover}
-							onCoverChange={setCover}
+							studio={studio}
+							disabled={busy}
 							eyebrow={t("modpack.dialog.eyebrow")}
 							title={name}
 							media={<ProjectIcon url={iconUrl} type="modpack" size={40} />}

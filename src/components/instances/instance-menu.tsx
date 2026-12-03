@@ -10,7 +10,6 @@ import {
 	RefreshCcwDot,
 	Square,
 	Trash2,
-	UserRound,
 	type LucideIcon,
 } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
@@ -36,15 +35,16 @@ import {
 	DropdownMenuSubContent,
 	DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
-import { AccountAvatar } from "@/components/accounts/account-avatar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import { useAccounts } from "@/lib/accounts";
 import type { Instance } from "@/lib/api";
 import { toAppError } from "@/lib/errors";
 import { groupErrorText, groupKey, listGroups, openGroupDialog } from "@/lib/groups";
 import {
+	canPlayAgain,
+	copyStarting,
 	duplicateInstance,
-	gamesOfAccount,
 	isBusy,
 	launchInstance,
 	moveInstanceToGroup,
@@ -62,7 +62,8 @@ type ItemProps = {
 	className?: string;
 	disabled?: boolean;
 	variant?: "default" | "destructive";
-	onSelect?: () => void;
+	"aria-disabled"?: boolean;
+	onSelect?: (event: Event) => void;
 	children: ReactNode;
 };
 
@@ -123,11 +124,14 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 			: t("instance.menu.busyInstalling")
 		: null;
 
-	const playAs = (accountId: string) =>
-		defer(() => void launchInstance(instance.id, focusTarget(), { accountId }));
-	const accountCount = useAccounts().accounts.length;
-	const playAsMenu = status === "installed" && accountCount >= 2 && (
-		<PlayAs parts={parts} onSelect={playAs} />
+	const accounts = useAccounts();
+	// Повторяет главную кнопку «Играть ещё»: аккаунт выбирается в окне запуска.
+	const anotherCopy = canPlayAgain(instance.id, accounts, store) && (
+		<AnotherCopy
+			Item={Item}
+			waiting={copyStarting(instance.id, store)}
+			onSelect={() => defer(() => void launchInstance(instance.id, focusTarget()))}
+		/>
 	);
 
 	const dialog = (name: "rename" | "reinstall" | "remove" | "stop") =>
@@ -155,7 +159,7 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 							onSelect={() => dialog("stop")}
 						/>
 					)}
-					{playAsMenu}
+					{anotherCopy}
 					<MenuRow
 						Item={Item}
 						icon={ArrowUpRight}
@@ -165,9 +169,9 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 					<Separator className="-mx-1.5 my-1" />
 				</>
 			)}
-			{onPage && playAsMenu && (
+			{onPage && anotherCopy && (
 				<>
-					{playAsMenu}
+					{anotherCopy}
 					<Separator className="-mx-1.5 my-1" />
 				</>
 			)}
@@ -235,41 +239,34 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 	);
 }
 
-/** Запуск с другим аккаунтом без смены активного. */
-function PlayAs({ parts, onSelect }: { parts: Parts; onSelect: (accountId: string) => void }) {
+/** Пока другая копия запускается — пункт с фокусом и подсказкой, но без действия. */
+function AnotherCopy({
+	Item,
+	waiting,
+	onSelect,
+}: {
+	Item: ComponentType<ItemProps>;
+	waiting: boolean;
+	onSelect: () => void;
+}) {
 	const { t } = useTranslation();
-	const accounts = useAccounts();
-	const store = useInstances();
-	const { Item, Sub, SubTrigger, SubContent } = parts;
 	return (
-		<Sub>
-			<SubTrigger className="h-9 gap-2.5 px-2.5">
-				<UserRound className="text-muted-foreground" />
-				<span className="flex-1 truncate">{t("instance.menu.playAs")}</span>
-			</SubTrigger>
-			<SubContent className="max-w-80 min-w-52">
-				<div className="max-h-72 overflow-y-auto">
-					{accounts.accounts.map((account) => {
-						const busy = gamesOfAccount(account.id, store).length > 0;
-						return (
-							<Item
-								key={account.id}
-								className="h-10 gap-2.5 px-2.5"
-								onSelect={() => onSelect(account.id)}
-							>
-								<AccountAvatar account={account} size={24} surface="popover" />
-								<span className="flex-1 truncate">{account.username}</span>
-								{busy && (
-									<span className="ml-2 shrink-0 text-xs text-muted-foreground">
-										{t("instance.menu.accountInGame")}
-									</span>
-								)}
-							</Item>
-						);
-					})}
-				</div>
-			</SubContent>
-		</Sub>
+		<Tooltip open={waiting ? undefined : false}>
+			<TooltipTrigger asChild>
+				<Item
+					aria-disabled={waiting || undefined}
+					className={cn("h-9 gap-2.5 px-2.5", waiting && "opacity-50")}
+					onSelect={(event) => {
+						if (waiting) event.preventDefault();
+						else onSelect();
+					}}
+				>
+					<Play className="text-muted-foreground" />
+					<span className="flex-1 truncate">{t("instance.playAgain")}</span>
+				</Item>
+			</TooltipTrigger>
+			<TooltipContent side="left">{t("launchPick.waitFirst")}</TooltipContent>
+		</Tooltip>
 	);
 }
 

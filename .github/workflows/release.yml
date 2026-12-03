@@ -31,20 +31,36 @@ jobs:
                     exit 1
                   fi
 
-            # Текст «Что нового» — раздел `## X.Y.Z` из CHANGELOG.md. notes.md идёт в `notes` файла
-            # latest.json (экран обновления), release-body.md — тело релиза: сверху ссылки на
-            # установщики, ниже тот же текст. Нет раздела — нет релиза.
+            # Текст «Что нового» — раздел `## X.Y.Z — ГГГГ-ММ-ДД` из CHANGELOG.md (заголовок в notes.md
+            # не попадает). notes.md идёт в `notes` файла latest.json (экран обновления),
+            # release-body.md — тело релиза: сверху ссылки на установщики, ниже тот же текст.
+            # Нет раздела или даты — нет релиза. В регулярках без `{n}`: у mawk на runner'е их нет.
             - name: Что нового из CHANGELOG.md
               shell: bash
               run: |
                   version="${GITHUB_REF_NAME#v}"
-                  awk -v head="## $version" '
-                    $0 == head { found = 1; next }
-                    found && /^## / { exit }
+                  awk -v ver="$version" '
+                    /^## / {
+                      line = $0
+                      sub(/[ \t]+(—|–|-)[ \t]+[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ \t]*$/, "", line)
+                      if (found) exit
+                      if (line == "## " ver) { found = 1; next }
+                    }
                     found { print }
                   ' CHANGELOG.md | sed -e '/./,$!d' > notes.md
                   if ! grep -q '[^[:space:]]' notes.md; then
                     echo "::error::В CHANGELOG.md нет раздела «## $version» или он пустой"
+                    exit 1
+                  fi
+                  dated=$(awk -v ver="$version" '
+                    /^## / {
+                      line = $0
+                      if (!sub(/[ \t]+(—|–|-)[ \t]+[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ \t]*$/, "", line)) next
+                      if (line == "## " ver) { print "yes"; exit }
+                    }
+                  ' CHANGELOG.md)
+                  if [ "$dated" != "yes" ]; then
+                    echo "::error::Допишите дату: ## $version — ГГГГ-ММ-ДД"
                     exit 1
                   fi
                   base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
@@ -118,8 +134,9 @@ jobs:
               env:
                   LEELAUNCHER_PAYLOAD: ${{ github.workspace }}/src-tauri/target/release/LeeLauncher.exe
                   LEELAUNCHER_WEBVIEW2: ${{ github.workspace }}/MicrosoftEdgeWebview2Setup.exe
+              # Из папки installer: там `.cargo/config.toml` со статическим CRT.
               run: |
-                  cargo build --release --manifest-path installer/Cargo.toml
+                  (cd installer && cargo build --release)
                   mkdir -p out
                   cp installer/target/release/LeeLauncher-Setup.exe "out/LeeLauncher-Setup-${GITHUB_REF_NAME#v}.exe"
 

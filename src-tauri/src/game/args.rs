@@ -38,6 +38,8 @@ pub struct LaunchContext<'a> {
 	pub log_config: Option<&'a Path>,
 	/// Значок Dock на macOS (`icons/minecraft.icns` из ассетов).
 	pub dock_icon: Option<&'a Path>,
+	/// Имя в Dock на macOS (иначе «Minecraft»).
+	pub dock_name: Option<&'a str>,
 	pub memory: Memory,
 	pub resolution: Option<Resolution>,
 	pub user_jvm_args: &'a [String],
@@ -280,7 +282,10 @@ pub fn build(ctx: &LaunchContext) -> Args {
 	}
 	expand(json_jvm, ctx.platform, &features, &vars, &mut out);
 	if ctx.platform.os == "osx" {
-		out.push("-Xdock:name=Minecraft".to_owned());
+		out.push(format!(
+			"-Xdock:name={}",
+			ctx.dock_name.unwrap_or("Minecraft")
+		));
 		if let Some(icon) = ctx.dock_icon {
 			out.push(format!("-Xdock:icon={}", path_text(icon)));
 		}
@@ -530,6 +535,7 @@ mod tests {
 			natives_dir: &p.natives,
 			log_config: Some(&p.log),
 			dock_icon: None,
+			dock_name: None,
 			memory: Memory {
 				min_mb: 512,
 				max_mb: 4096,
@@ -762,6 +768,13 @@ mod tests {
 		assert!(!jvm.iter().any(|a| a == "-XstartOnFirstThread"));
 		assert!(jvm.contains(&"-Xdock:name=Minecraft".to_owned()));
 		assert!(!jvm.iter().any(|a| a.starts_with("-Xdock:icon")));
+
+		c.dock_name = Some("main · Steve");
+		assert!(
+			build(&c)
+				.jvm
+				.contains(&"-Xdock:name=main · Steve".to_owned())
+		);
 	}
 
 	#[test]

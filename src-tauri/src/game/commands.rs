@@ -5,7 +5,9 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 use super::logs::LogLine;
-use super::{EVENT_LOG, EVENT_PROCESS, GameEvents, LogBatch, ProcessEvent, RunningGame};
+use super::{
+	EVENT_LOG, EVENT_PROCESS, GameAccount, GameEvents, LogBatch, ProcessEvent, RunningGame,
+};
 use crate::accounts::Accounts;
 use crate::error::{AppError, ErrorCode};
 use crate::instances::Instance;
@@ -58,16 +60,19 @@ pub async fn instance_launch(
 		check_world(&l, &id, world).await?;
 	}
 	let accounts = accounts.inner();
+	// Аккаунт выбирается до запуска и без сети: им копия занимается, он есть уже в первом `starting`.
+	let state = accounts.state().await;
+	let account_id = account_id
+		.or(state.active_id)
+		.ok_or_else(|| AppError::new(ErrorCode::NoAccount))?;
+	let account = state
+		.accounts
+		.iter()
+		.find(|a| a.id == account_id)
+		.map(GameAccount::from_account)
+		.ok_or_else(|| AppError::coded(ErrorCode::NoAccount, account_id.clone()))?;
 	let events: Arc<dyn GameEvents> = Arc::new(TauriGameEvents(app.clone()));
 	let credentials = || async {
-		let account_id = match account_id {
-			Some(id) => id,
-			None => accounts
-				.state()
-				.await
-				.active_id
-				.ok_or_else(|| AppError::new(ErrorCode::NoAccount))?,
-		};
 		accounts
 			.ensure_valid(&app, &account_id)
 			.await
@@ -76,7 +81,7 @@ pub async fn instance_launch(
 				_ => err,
 			})
 	};
-	super::launch(l.inner().clone(), id, world, events, credentials).await?;
+	super::launch(l.inner().clone(), id, account, world, events, credentials).await?;
 	crate::java::runtime::refresh_index_soon(l.inner().clone());
 	Ok(())
 }
@@ -109,21 +114,29 @@ pub async fn recover(app: AppHandle, l: Arc<Launcher>) {
 	}
 }
 
+/// Останавливает копию игры с аккаунта `account_id`, без него — все копии сборки.
 #[tauri::command]
-pub async fn instance_kill(l: State<'_, Arc<Launcher>>, id: String) -> Result<(), AppError> {
-	if l.instances.kill(&id) {
-		log::info!("игра {id}: остановка по просьбе пользователя");
+pub async fn instance_kill(
+	l: State<'_, Arc<Launcher>>,
+	id: String,
+	account_id: Option<String>,
+) -> Result<(), AppError> {
+	let stopped = l.instances.kill(&id, account_id.as_deref());
+	if stopped > 0 {
+		log::info!("игра {id}: остановка по просьбе пользователя (копий: {stopped})");
 	}
 	Ok(())
 }
 
+/// Лог последнего запуска копии; без `account_id` — последней запущенной копии сборки.
 #[tauri::command]
 pub async fn instance_log(
 	l: State<'_, Arc<Launcher>>,
 	id: String,
+	account_id: Option<String>,
 ) -> Result<Vec<LogLine>, AppError> {
 	l.instances.get(&id).await?;
-	Ok(l.games.log(&id))
+	Ok(l.games.log(&id, account_id.as_deref()))
 }
 
 #[tauri::command]

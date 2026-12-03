@@ -2,12 +2,12 @@ import { Ellipsis } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { coverFrame, InstanceCover } from "@/components/instances/instance-cover";
+import { CoverImage, coverFrame } from "@/components/instances/instance-cover";
 import { coverFocusRing, onLinkKeyDown, stretchedLink } from "@/components/instances/instance-link";
 import { InstanceMenuContent } from "@/components/instances/instance-menu";
 import { InstanceMeta } from "@/components/instances/instance-meta";
-import { GameAccount } from "@/components/instances/game-account";
-import { useSessionSeconds, useShownGameAccount } from "@/components/instances/instance-text";
+import { GameAccount, GameAccountHeads } from "@/components/instances/game-account";
+import { useSessionSeconds, useShownGameAccounts } from "@/components/instances/instance-text";
 import { onCoverButton, PlayButton } from "@/components/instances/play-button";
 import { ProgressBar } from "@/components/instances/progress-bar";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -15,7 +15,7 @@ import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Instance } from "@/lib/api";
-import { coverOf } from "@/lib/covers";
+import { coverArt, isPicture } from "@/lib/covers";
 import { formatDuration } from "@/lib/format";
 import { progressValue, statusOf, useInstances } from "@/lib/instances";
 import { instancePath, navigate } from "@/lib/router";
@@ -26,8 +26,10 @@ export function InstanceCard({ instance }: { instance: Instance }) {
 	const { t } = useTranslation();
 	const store = useInstances();
 	const status = statusOf(instance, store);
+	const art = coverArt(instance);
 	const session = useSessionSeconds(instance, store);
-	const gameAccount = useShownGameAccount(instance.id, store);
+	const gameAccounts = useShownGameAccounts(instance.id, store);
+	const gameAccount = gameAccounts.length === 1 ? gameAccounts[0] : null;
 	const duration = formatDuration(session ?? 0);
 	const titleRef = useRef<HTMLButtonElement>(null);
 	const moreRef = useRef<HTMLButtonElement>(null);
@@ -60,7 +62,13 @@ export function InstanceCard({ instance }: { instance: Instance }) {
 							coverFocusRing,
 						)}
 					>
-						<InstanceCover scene={coverOf(instance)} parallax className="absolute inset-0" />
+						<CoverImage art={art} parallax icon={88} lazy className="absolute inset-0" />
+						{isPicture(art) && (
+							<div
+								aria-hidden
+								className="absolute inset-0 bg-linear-to-t from-cover-scrim/45 to-transparent to-45%"
+							/>
+						)}
 
 						<AnimatePresence initial={false}>
 							{status === "running" && (
@@ -72,10 +80,31 @@ export function InstanceCard({ instance }: { instance: Instance }) {
 									transition={{ duration: 0.12 }}
 									className={cn(
 										"absolute top-3 left-3 flex h-6 max-w-[calc(100%-4rem)] items-center gap-1.5 rounded-full bg-cover-scrim/55 pr-2.5 text-xs font-medium text-on-cover backdrop-blur-md",
-										gameAccount ? "pl-1" : "pl-2.5",
+										gameAccounts.length ? "pl-1" : "pl-2.5",
 									)}
 								>
-									{gameAccount ? (
+									{gameAccounts.length > 1 ? (
+										<>
+											<span aria-hidden className="flex min-w-0 items-center gap-1.5">
+												<GameAccountHeads
+													accounts={gameAccounts}
+													ringClassName="ring-cover-scrim/80"
+												/>
+												<span className="truncate tabular-nums">
+													{t("instances.card.playingMany", {
+														count: gameAccounts.length,
+														duration,
+													})}
+												</span>
+											</span>
+											<span className="sr-only">
+												{t("instances.card.playingManyAs", {
+													count: gameAccounts.length,
+													nicks: gameAccounts.map((a) => a.username).join(", "),
+												})}
+											</span>
+										</>
+									) : gameAccount ? (
 										<>
 											{/* Обрезается ник, время остаётся целым. */}
 											<span aria-hidden className="flex min-w-0 items-center">

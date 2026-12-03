@@ -121,3 +121,13 @@ export function formatDateTime(ms: number, now = Date.now()): string {
 	const time = new Intl.DateTimeFormat(lang(), { hour: "2-digit", minute: "2-digit" }).format(date);
 	return `${formatWhenCapitalized(date.toISOString(), now)}, ${time}`;
 }
+
+/** «3 декабря 2026» — всегда с годом и без «г.». */
+export function formatLongDate(date: Date): string {
+	return new Intl.DateTimeFormat(lang(), { day: "numeric", month: "long", year: "numeric" })
+		.formatToParts(date)
+		.filter((part, index, parts) => !(part.type === "literal" && parts[index - 1]?.type === "year"))
+		.map((part) => part.value)
+		.join("")
+		.trim();
+}

@@ -21,7 +21,7 @@ import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { CenteredState } from "@/components/centered-state";
 import { ErrorDetails } from "@/components/error-details";
-import { InstanceCover } from "@/components/instances/instance-cover";
+import { CoverIcon, CoverImage } from "@/components/instances/instance-cover";
 import { InstanceMenuContent } from "@/components/instances/instance-menu";
 import { InstanceMeta } from "@/components/instances/instance-meta";
 import { onCoverButton, PlayButton } from "@/components/instances/play-button";
@@ -32,11 +32,10 @@ import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu
 import { Skeleton } from "@/components/ui/skeleton";
 import { TabsContent } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { overlayOpen, typingTarget } from "@/hooks/use-create-shortcut";
 import { useDelayedFlag } from "@/hooks/use-delayed-flag";
 import { contentApi, type Instance } from "@/lib/api";
 import { useInstanceContent } from "@/lib/content";
-import { coverOf } from "@/lib/covers";
+import { coverArt, isPicture } from "@/lib/covers";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
 import { formatBytes, formatNumber } from "@/lib/format";
 import { initGameSettings, openAppFolder, useGameSettings } from "@/lib/game-settings";
@@ -62,7 +61,7 @@ import { ContentTab } from "@/pages/instances/tabs/content-tab";
 import { LogTab } from "@/pages/instances/tabs/log-tab";
 import { ScreenshotsTab } from "@/pages/instances/tabs/screenshots-tab";
 import { WorldsTab } from "@/pages/instances/tabs/worlds-tab";
-import { ariaBackShortcut, isBackShortcut } from "@/lib/platform";
+import { ariaBackShortcut } from "@/lib/platform";
 
 const TAB_ICONS: Record<InstanceTab, LucideIcon> = {
 	content: Puzzle,
@@ -74,6 +73,17 @@ const TAB_ICONS: Record<InstanceTab, LucideIcon> = {
 
 const scrim =
 	"pointer-events-none absolute inset-0 -z-10 bg-linear-to-r from-cover-scrim/80 via-cover-scrim/35 to-transparent";
+/** Своя картинка бывает светлой: затемнение сильнее и ещё снизу. */
+const pictureScrim =
+	"pointer-events-none absolute inset-0 -z-10 bg-linear-to-r from-cover-scrim/80 via-cover-scrim/45 via-45% to-cover-scrim/10";
+const pictureScrimBottom =
+	"pointer-events-none absolute inset-0 -z-10 bg-linear-to-t from-cover-scrim/45 to-transparent to-60%";
+/**
+ * Своя картинка во весь баннер (вид «Картинка») бывает со своим текстом и светлыми пятнами:
+ * под текстом не меньше 57 % чёрного — белый держит 4,5:1 даже на белом.
+ */
+const imageScrim =
+	"pointer-events-none absolute inset-0 -z-10 bg-linear-to-r from-cover-scrim/90 via-cover-scrim/70 via-60% to-cover-scrim/45";
 
 export function InstancePage() {
 	const { t } = useTranslation();
@@ -84,17 +94,6 @@ export function InstancePage() {
 	const showSkeleton = useDelayedFlag(loading, 150);
 	const instance = store.instances.find((i) => i.id === id) ?? null;
 	const exists = instance !== null;
-
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (!isBackShortcut(event)) return;
-			if (typingTarget(event.target) || overlayOpen()) return;
-			event.preventDefault();
-			goBack("/instances");
-		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, []);
 
 	// Ядро следит за папками открытой сборки и шлёт события изменений.
 	useEffect(() => {
@@ -238,14 +237,22 @@ function Banner({ instance }: { instance: Instance }) {
 	const { t } = useTranslation();
 	const moreRef = useRef<HTMLButtonElement>(null);
 	const actionsLabel = t("instance.actions", { name: instance.name });
+	const art = coverArt(instance);
 
 	return (
 		<section
 			aria-labelledby="instance-title"
 			className="relative isolate flex h-52 shrink-0 items-end gap-6 overflow-hidden rounded-2xl bg-muted px-8 pb-7"
 		>
-			<InstanceCover scene={coverOf(instance)} variant="wide" className="absolute inset-0 -z-10" />
-			<div aria-hidden className={scrim} />
+			<CoverImage art={art} variant="wide" className="absolute inset-0 -z-10" />
+			{isPicture(art) ? (
+				<>
+					<div aria-hidden className={art.kind === "image" ? imageScrim : pictureScrim} />
+					<div aria-hidden className={pictureScrimBottom} />
+				</>
+			) : (
+				<div aria-hidden className={scrim} />
+			)}
 			<button
 				type="button"
 				aria-keyshortcuts={ariaBackShortcut}
@@ -255,6 +262,7 @@ function Banner({ instance }: { instance: Instance }) {
 				<ArrowLeft />
 				{t("instance.back")}
 			</button>
+			{art.kind === "icon" && <CoverIcon src={art.icon} size={72} className="-mr-2" />}
 			<div className="min-w-0 flex-1">
 				<h1
 					id="instance-title"

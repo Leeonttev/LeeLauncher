@@ -1,0 +1,7 @@
+# Статический CRT: установщик не зависит от VCRUNTIME140.dll (чистая Windows и подмена DLL
+# из «Загрузок»). Собирать из папки installer, иначе cargo этот файл не увидит.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

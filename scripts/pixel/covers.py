@@ -157,6 +157,8 @@ def pine(cv, x, base, h, lit, mid, dark, trunk=None, snow=None):
 		k = y % tier
 		half = max(0, int(round(y * 0.42)) - (tier - 1 - k) // 2) if y else 0
 		half = min(half, 1 + y // 2)
+		if y >= 2:
+			half = max(half, 1)
 		for dx in range(-half, half + 1):
 			c = mid
 			if dx == -half and half:
@@ -264,9 +266,28 @@ def layers(Image, size, pad=0):
 	return Canvas(Image, w, h, pad), Canvas(Image, w, h, pad)
 
 
-def clouds_row(cv, rng, p, ymax):
+def clear_of(x, y, w, sun):
+	"""Облако не заходит на солнце: сдвиг в сторону от него."""
+	if not sun:
+		return x
+	sx, sy, r = sun
+	if x + w < sx - r - 2 or x > sx + r + 1 or y + 3 < sy - r - 1 or y > sy + r:
+		return x
+	return sx - r - 3 - w if x + w // 2 < sx else sx + r + 3
+
+
+def clouds_row(cv, rng, p, ymax, sun=None):
 	for x in spots(rng, cv.w, max(2, cv.w // 40), gap=30, margin=0):
-		cloud(cv, x - 8, rng.randrange(2, max(3, ymax)), rng.choice([12, 16, 20]), p["cl"], p["clS"])
+		y, cw = rng.randrange(2, max(3, ymax)), rng.choice([12, 16, 20])
+		cloud(cv, clear_of(x - 8, y, cw, sun), y, cw, p["cl"], p["clS"])
+
+
+def underlay(cv, y0, keep, c):
+	"""Заливает просветы неба между горами от строки y0 вниз."""
+	for x in cv.xs():
+		for y in range(y0, cv.h):
+			if cv.get(x, y) not in keep:
+				cv.put(x, y, c)
 
 
 # Поля баннера: детали берут числа из своего генератора, чтобы середина сцены не менялась.
@@ -324,9 +345,10 @@ def edge_stars(cv, rng, n, c, dim, ymax, big=0):
 		cv.put(x, y, c)
 
 
-def edge_clouds(cv, rng, p, ymax):
+def edge_clouds(cv, rng, p, ymax, sun=None):
 	for x in edge_spots(rng, cv, per_side(cv, max(2, cv.w // 40)), gap=30):
-		cloud(cv, x - 8, rng.randrange(2, max(3, ymax)), rng.choice([12, 16, 20]), p["cl"], p["clS"])
+		y, cw = rng.randrange(2, max(3, ymax)), rng.choice([12, 16, 20])
+		cloud(cv, clear_of(x - 8, y, cw, sun), y, cw, p["cl"], p["clS"])
 
 
 def edge_dots(cv, rng, n, ylo, yhi, colors):
@@ -356,9 +378,10 @@ def meadow(Image, size, pad=0):
 	er = edge_rng("meadow")
 	back, front = layers(Image, size, pad)
 	sky(back, [p["s1"], p["s2"], p["s3"], p["s4"]])
-	disc(back, int(w * 0.8), h // 5, 4, p["sun"], ring=p["sunR"])
-	clouds_row(back, rng, p, h // 4)
-	edge_clouds(back, er, p, h // 4)
+	sun = (int(w * 0.8), h // 5, 4)
+	disc(back, sun[0], sun[1], sun[2], p["sun"], ring=p["sunR"])
+	clouds_row(back, rng, p, h // 4, sun)
+	edge_clouds(back, er, p, h // 4, sun)
 	gy = h - 4
 	for x in spots(rng, w, max(3, w // 22), gap=16, margin=0):
 		peak(back, x, int(h * 0.36) + rng.randrange(0, 5), gy, p["far"], p["farD"], snow=p["snow"])
@@ -416,11 +439,12 @@ def forest(Image, size, pad=0):
 	er = edge_rng("forest")
 	back, front = layers(Image, size, pad)
 	sky(back, [p["s1"], p["s2"], p["s3"], p["s4"]])
-	disc(back, int(w * 0.3), int(h * 0.42), 5, p["sun"], ring=p["sunR"])
+	disc(back, int(w * 0.3), int(h * 0.3) if h < 50 else int(h * 0.24), 5, p["sun"], ring=p["sunR"])
 	for x in spots(rng, w, max(3, w // 20), gap=14, margin=0):
 		peak(back, x, int(h * 0.3) + rng.randrange(0, 6), h, p["mtn"], p["mtnD"])
 	for x in edge_spots(er, back, per_side(back, max(3, w // 20)), gap=14):
 		peak(back, x, int(h * 0.3) + er.randrange(0, 6), h, p["mtn"], p["mtnD"])
+	underlay(back, int(h * 0.45), (p["mtn"], p["mtnD"]), p["mtnD"])
 	line = wave(rng, w, int(h * 0.62), 6, 90)
 	hills(back, line, p["m1"], p["m1"], p["m1D"], pattern=lambda x, d: x % 7 == 1 and d % 4 == 2)
 	c = w // 2
@@ -429,13 +453,13 @@ def forest(Image, size, pad=0):
 	for x in continue_row(back, -2, w + 2, 3):
 		pine(back, x + er.randrange(0, 2), int(h * 0.74), er.randrange(8, 13), p["p1L"], p["p1M"], p["p1D"])
 	for x in range(-2, w + 2, 5):
-		if abs(x - c) < 12:
+		if -12 < x - c < 17:
 			continue
-		pine(front, x + rng.randrange(0, 3), int(h * 0.88), rng.randrange(11, 17), p["p2L"], p["p2M"], p["p2D"], p["tr"])
+		pine(front, x + rng.randrange(0, 3), h - 5, rng.randrange(11, 17), p["p2L"], p["p2M"], p["p2D"], p["tr"])
 	for x in continue_row(front, -2, w + 2, 5):
-		pine(front, x + er.randrange(0, 3), int(h * 0.88), er.randrange(11, 17), p["p2L"], p["p2M"], p["p2D"], p["tr"])
+		pine(front, x + er.randrange(0, 3), h - 5, er.randrange(11, 17), p["p2L"], p["p2M"], p["p2D"], p["tr"])
 	ground(front, h - 5, p["gH"], p["g"], p["gD"])
-	for x in spots(rng, w, w // 16, avoid=(c - 18, c + 16), gap=9):
+	for x in spots(rng, w, w // 16, avoid=(c - 18, c + 20), gap=9):
 		pine(front, x, h - 3, rng.randrange(16, 24), p["p3L"], p["p3M"], p["p3D"], p["tr"])
 	for x in edge_spots(er, front, per_side(front, w // 16), gap=9, inner=4):
 		pine(front, x, h - 3, er.randrange(16, 24), p["p3L"], p["p3M"], p["p3D"], p["tr"])
@@ -519,9 +543,10 @@ def ocean(Image, size, pad=0):
 	hz = int(h * 0.5)
 	sky(back, [p["s1"], p["s2"], p["s3"], p["s4"]], 0, hz)
 	sx = int(w * 0.25)
-	disc(back, sx, int(h * 0.22), 4, p["sun"], ring=p["sunR"])
-	clouds_row(back, rng, p, hz - 10)
-	edge_clouds(back, er, p, hz - 10)
+	sun = (sx, int(h * 0.16), 4)
+	disc(back, sx, sun[1], 4, p["sun"], ring=p["sunR"])
+	clouds_row(back, rng, p, hz - 12, sun)
+	edge_clouds(back, er, p, hz - 12, sun)
 	for y in range(hz, h):
 		for x in back.xs():
 			back.put(x, y, p["seaL"] if y < hz + 2 else p["sea"] if y < h - 8 else p["seaD"])
@@ -547,7 +572,7 @@ def ocean(Image, size, pad=0):
 			"SSoW.",
 			"hhhhh",
 		]
-		back.stamp(far_boat, w + 64, hz - 2, {"o": p["mast"], "S": p["sailS"], "W": p["sail"], "h": p["hullD"]})
+		back.stamp(far_boat, w + 64, hz + 2, {"o": p["mast"], "S": p["sailS"], "W": p["sail"], "h": p["hullD"]})
 	c = w // 2
 	for x in spots(rng, w, max(2, w // 70), avoid=(c - 24, c + 18), gap=48, margin=8):
 		iw = rng.randrange(14, 22)
@@ -626,18 +651,24 @@ def desert(Image, size, pad=0):
 	for y in range(3):
 		front.put(c - 1, base - 3 + y, p["door"])
 		front.put(c, base - 3 + y, p["door"])
-	line2 = wave(rng, w, int(h * 0.9), 3, 50)
+	dunes = wave(rng, w, int(h * 0.9), 3, 50)
+	lo, hi = c - ph - 1, c + 14 + int(ph * 0.6) + 1
+	line2 = Line(lambda x: min(dunes[x], base + max(0, lo - x, x - hi) // 2))
 	hills(front, line2, p["d2"], p["d2H"], p["d2D"], pattern=lambda x, d: (x * 2 + d) % 11 == 0)
-	for x in spots(rng, w, max(3, w // 34), avoid=(c - 18, c + 26), gap=16):
+	cacti = spots(rng, w, max(3, w // 34), avoid=(c - 18, c + 26), gap=16)
+	cacti += edge_spots(er, front, max(2, per_side(front, max(3, w // 34))), gap=16, inner=6)
+	for x in cacti:
 		tree(front, CACTUS, x, line2[x] + 2, {"L": p["cL"], "M": p["cM"], "D": p["cD"]})
-	for x in edge_spots(er, front, max(2, per_side(front, max(3, w // 34))), gap=16, inner=6):
-		tree(front, CACTUS, x, line2[x] + 2, {"L": p["cL"], "M": p["cM"], "D": p["cD"]})
+
+	def stone(x):
+		if all(abs(x - k) > 3 for k in cacti):
+			front.put(x, line2[x] + 2, p["rock"])
+			front.put(x + 1, line2[x] + 2, p["rock"])
+
 	for x in spots(rng, w, w // 12, gap=5):
-		front.put(x, line2[x] + 2, p["rock"])
-		front.put(x + 1, line2[x] + 2, p["rock"])
+		stone(x)
 	for x in edge_spots(er, front, per_side(front, w // 12), gap=5):
-		front.put(x, line2[x] + 2, p["rock"])
-		front.put(x + 1, line2[x] + 2, p["rock"])
+		stone(x)
 	return back, front
 
 
@@ -681,7 +712,7 @@ def sakura(Image, size, pad=0):
 	x0 = c - tw // 2
 	for x in range(x0 - 1, x0 + tw + 1):
 		front.put(x, top, p["beam"])
-	front.put(x0 - 2, top - 1, p["beam"])
+	front.put(x0 - 1, top - 1, p["beam"])
 	front.put(x0 + tw, top - 1, p["beam"])
 	for x in range(x0, x0 + tw):
 		front.put(x, top + 1, p["torii"])
@@ -711,7 +742,7 @@ def village(Image, size, pad=0):
 		"far": "#8ac0a8", "farD": "#78ad98",
 		"h1": "#86c95e", "h1H": "#a3dc74", "h1D": "#72b54f",
 		"wheat": "#f2cc52", "wheatD": "#d9ad3a", "field": "#5fae4a", "fieldD": "#4f9a3e",
-		"wall": "#f5e6c8", "wallD": "#d9c6a2", "roof": "#d9533a", "roofD": "#a83c2a", "win": "#5a7ab8", "door": "#7a4f2e", "o": "#5a3a24",
+		"wall": "#f5e6c8", "wallD": "#d9c6a2", "roof": "#d9533a", "roofD": "#a83c2a", "win": "#5a7ab8", "door": "#7a4f2e", "o": "#5a3a24", "chim": "#8a5a44",
 		"mill": "#efe2c6", "millD": "#cdbd9c", "blade": "#8a5a34", "sailc": "#ffffff",
 		"lL": "#5fbf4d", "lM": "#3d9a3f", "lD": "#2b7a37", "tr": "#7a4f2e", "smoke": "#ffffff",
 	})
@@ -720,9 +751,10 @@ def village(Image, size, pad=0):
 	er = edge_rng("village")
 	back, front = layers(Image, size, pad)
 	sky(back, [p["s1"], p["s2"], p["s3"], p["s4"]])
-	disc(back, int(w * 0.84), h // 5, 4, p["sun"], ring=p["sunR"])
-	clouds_row(back, rng, p, h // 4)
-	edge_clouds(back, er, p, h // 4)
+	sun = (int(w * 0.84), h // 5, 4)
+	disc(back, sun[0], sun[1], sun[2], p["sun"], ring=p["sunR"])
+	clouds_row(back, rng, p, h // 4, sun)
+	edge_clouds(back, er, p, h // 4, sun)
 	line0 = wave(rng, w, int(h * 0.56), 5, 80)
 	hills(back, line0, p["far"], p["far"], p["farD"], pattern=lambda x, d: x % 8 == 3 and d % 4 == 1)
 	line = wave(rng, w, int(h * 0.7), 2, 70)
@@ -737,8 +769,9 @@ def village(Image, size, pad=0):
 				cc = p["wheatD"] if band else p["fieldD"]
 			front.put(x, y, cc)
 	house = [
-		"....rr....",
-		"...rRRr...",
+		"......oo..",
+		"....rrcc..",
+		"...rRRrc..",
 		"..rRRRRr..",
 		".rRRRRRRr.",
 		"rRRRRRRRRr",
@@ -747,7 +780,11 @@ def village(Image, size, pad=0):
 		".wbbwwddW.",
 		".wwwwwddW.",
 	]
-	hp = {"r": p["roofD"], "R": p["roof"], "w": p["wall"], "W": p["wallD"], "b": p["win"], "d": p["door"]}
+	hp = {"r": p["roofD"], "R": p["roof"], "w": p["wall"], "W": p["wallD"], "b": p["win"], "d": p["door"], "c": p["chim"], "o": p["o"]}
+
+	def smoke(x, top):
+		for dx, dy in ((2, 1), (2, 3), (3, 3), (3, 5), (4, 5)):
+			front.put(x + dx, top - dy, p["smoke"])
 	pal = {"L": p["lL"], "M": p["lM"], "D": p["lD"], "T": p["tr"], "U": p["tr"]}
 	c = w // 2
 	for x in spots(rng, w, w // 16, avoid=(c - 12, c + 12), gap=10):
@@ -757,13 +794,11 @@ def village(Image, size, pad=0):
 	for x in spots(rng, w, max(2, w // 28), avoid=(c - 14, c + 14), gap=13):
 		front.stamp(house, x - 5, line[x] + 2 - len(house), hp)
 		if rng.random() < 0.6:
-			for k in range(3):
-				front.put(x + 2 + k % 2, line[x] - 9 - k * 2, p["smoke"])
+			smoke(x - 1, line[x] + 2 - len(house))
 	for x in edge_spots(er, front, per_side(front, max(2, w // 28)), gap=13, margin=6, inner=8):
 		front.stamp(house, x - 5, line[x] + 2 - len(house), hp)
 		if er.random() < 0.6:
-			for k in range(3):
-				front.put(x + 2 + k % 2, line[x] - 9 - k * 2, p["smoke"])
+			smoke(x - 1, line[x] + 2 - len(house))
 	mb = line[c] + 2
 	for y in range(14):
 		half = 2 + y // 5
@@ -801,7 +836,7 @@ def castle(Image, size, pad=0):
 	stars(back, rng, w // 2, p["star"], p["starD"], int(h * 0.6), big=max(2, w // 50))
 	edge_stars(back, er, w // 2, p["star"], p["starD"], int(h * 0.6), big=max(2, w // 50))
 	disc(back, int(w * 0.75), int(h * 0.25), 5, p["moon"], hi=p["moonS"])
-	gy = h - 4
+	gy = h
 	for x in spots(rng, w, max(3, w // 20), gap=16, margin=0):
 		peak(back, x, int(h * 0.5) + rng.randrange(0, 5), gy, p["far"], p["farD"], slope=(1, 2))
 	for x in edge_spots(er, back, per_side(back, max(3, w // 20)), gap=16):
@@ -825,10 +860,6 @@ def castle(Image, size, pad=0):
 		front.put(c + dx, base - wh - 1, p["wall"])
 	for dx in (-7, -4, 4, 7):
 		front.put(c + dx, base - 6, p["win"])
-	for dx in range(-1, 2):
-		for y in range(4):
-			front.put(c + dx, base - 4 + y, p["hillD"])
-	front.put(c, base - 5, p["hillD"])
 
 	def tower(tx, th, tw=3):
 		for y in range(th):
@@ -848,7 +879,11 @@ def castle(Image, size, pad=0):
 
 	tower(c - 13, 15)
 	tower(c + 13, 13)
-	tower(c, 20, 3)
+	tower(c, 20 if h >= 50 else 17, 3)
+	for dx in range(-1, 2):
+		for y in range(4):
+			front.put(c + dx, base - 4 + y, p["hillD"])
+	front.put(c, base - 5, p["hillD"])
 	for x in spots(rng, w, w // 7, avoid=(c - 19, c + 19), gap=4):
 		pine(front, x, min(h, line[x] + rng.randrange(3, 6)), rng.randrange(8, 15), p["pL"], p["pM"], p["pD"], p["tr"])
 	for x in edge_spots(er, front, per_side(front, w // 7), gap=4, inner=2):
@@ -863,7 +898,7 @@ def caves(Image, size, pad=0):
 		"c1L": "#d2fdff", "c1": "#5ee6f5", "c1D": "#2aa8c8",
 		"c2L": "#ffd8ff", "c2": "#e070f0", "c2D": "#a040c0",
 		"c3L": "#fff2b0", "c3": "#ffc94a", "c3D": "#d0902a",
-		"glow": "#3e3384", "drip": "#5ee6f5", "moss": "#4fd18a", "mush": "#ff7ab0",
+		"glow": "#3e3384", "drip": "#5ee6f5", "moss": "#4fd18a", "mush": "#ff7ab0", "stem": "#f0d8f0",
 	})
 	w, h = size
 	rng = random.Random("caves%d" % w)
@@ -909,9 +944,34 @@ def caves(Image, size, pad=0):
 			for dx in range(-half, half + 1):
 				cc = L if dx < 0 or y == 0 else D if dx > 0 else M
 				front.put(cx + dx, base - hh + y, cc)
+		for dx in range(-1, 2) if hh > 1 else (0,):
+			cc = L if dx < 0 else D if dx > 0 else M
+			for y in range(base, floor[cx + dx] + 1):
+				front.put(cx + dx, y, cc)
+		gy = base - hh // 2
 		for y in range(-1, 2):
 			for dx in range(-3 + abs(y), 4 - abs(y)):
-				back.put(cx + dx, base - hh // 2 + y, p["glow"])
+				if abs(dx) + abs(y) <= 1 or (cx + dx + gy + y) % 2 == 0:
+					back.put(cx + dx, gy + y, p["glow"])
+
+	rock = (p["rock"], p["rockL"], p["rockD"])
+
+	def moss(x):
+		if front.get(x, floor[x] - 1)[3]:
+			return
+		for dx in range(-1, 2):
+			if front.get(x + dx, floor[x + dx]) in rock:
+				front.put(x + dx, floor[x + dx], p["moss"])
+		front.put(x, floor[x] - 1, p["moss"])
+
+	def mushroom(x):
+		f = floor[x]
+		spots_ = [(x, f - 1)] + [(x + dx, f - 2) for dx in range(-1, 2)]
+		if any(front.get(*s)[3] for s in spots_):
+			return
+		front.put(x, f - 1, p["stem"])
+		for dx in range(-1, 2):
+			front.put(x + dx, f - 2, p["mush"])
 
 	for dx, hh, col in ((-9, 4, "c3"), (9, 5, "c3"), (-6, 8, "c2"), (6, 9, "c1"), (-3, 12, "c1"), (3, 13, "c2"), (0, 17, "c1")):
 		crystal(c + dx, floor[c + dx] + 1, hh, col)
@@ -921,20 +981,18 @@ def caves(Image, size, pad=0):
 		if rng.random() < 0.6 and x + 2 < w:
 			crystal(x + 2, floor[x + 2] + 1, rng.randrange(2, 5), col)
 	for x in spots(rng, w, w // 10, avoid=(c - 12, c + 12), gap=5):
-		front.put(x, floor[x] - 1, p["moss"])
-		if rng.random() < 0.4 and x + 1 < w:
-			front.put(x + 1, floor[x + 1] - 1, p["mush"])
-			front.put(x + 1, floor[x + 1] - 2, p["mush"])
+		moss(x)
+		if rng.random() < 0.4 and x + 2 < w:
+			mushroom(x + 2)
 	for x in edge_spots(er, front, per_side(front, w // 14), gap=7, inner=4):
 		col = er.choice(["c1", "c2", "c3"])
 		crystal(x, floor[x] + 1, er.randrange(3, 8), col)
 		if er.random() < 0.6:
 			crystal(x + 2, floor[x + 2] + 1, er.randrange(2, 5), col)
 	for x in edge_spots(er, front, per_side(front, w // 10), gap=5, inner=2):
-		front.put(x, floor[x] - 1, p["moss"])
+		moss(x)
 		if er.random() < 0.4:
-			front.put(x + 1, floor[x + 1] - 1, p["mush"])
-			front.put(x + 1, floor[x + 1] - 2, p["mush"])
+			mushroom(x + 2)
 	for _ in range(w // 5):
 		back.put(rng.randrange(w), rng.randrange(14, h - 8), rng.choice([p["c1"], p["c2"], p["glow"]]))
 	edge_dots(back, er, w // 5, 14, h - 8, [p["c1"], p["c2"], p["glow"]])
@@ -964,10 +1022,11 @@ def volcano(Image, size, pad=0):
 		for fx, fy in ((-70, int(h * 0.42)), (w + 70, int(h * 0.46))):
 			peak(back, fx, fy, gy, p["far"], p["farD"], slope=(2, 3))
 			for dx in (-1, 0, 1):
-				back.put(fx + dx, fy + 1, p["lavaD"])
+				back.put(fx + dx, fy, p["lava"] if dx == 0 else p["lavaD"])
 			for k in range(6):
 				for dx in range(-1 - k // 2, 2 + k // 2):
-					if er.random() < 0.6:
+					er.random()
+					if abs(dx) < (k + 1) // 2 or (dx + k) % 2 == 0:
 						back.put(fx + k // 2 + dx, fy - 1 - k, p["smokeD"])
 	c = w // 2
 	ty = 10 if h < 50 else 16
@@ -1000,18 +1059,22 @@ def volcano(Image, size, pad=0):
 				back.put(sx + dx, sy, p["smoke"] if rng.random() < 0.6 else p["smokeD"])
 	for _ in range(16):
 		back.put(c + rng.randrange(-12, 13), rng.randrange(0, ty), p["ash"])
-	line = wave(rng, w, h - 4, 3, 30)
+	rough = wave(rng, w, h - 4, 3, 30)
+	line = Line(lambda x: max(rough[x], h - (abs(x - c) - 21)))
 	for x in front.xs():
-		if abs(x - c) < 22:
-			continue
 		for y in range(line[x], h):
 			front.put(x, y, p["gH"] if y == line[x] else p["g"])
+
+	def pool(x):
+		y = max(line[x + k] for k in range(3)) + 1
+		if y < h:
+			for k, col in enumerate(("lava", "lavaY", "lava")):
+				front.put(x + k, y, p[col])
+
 	for x in spots(rng, w, w // 12, avoid=(c - 26, c + 26), gap=6):
-		for k, col in enumerate(("lava", "lavaY", "lava")):
-			front.put(x + k, line[x] + 1, p[col])
+		pool(x)
 	for x in edge_spots(er, front, per_side(front, w // 12), gap=6, inner=2):
-		for k, col in enumerate(("lava", "lavaY", "lava")):
-			front.put(x + k, line[x] + 1, p[col])
+		pool(x)
 	return back, front
 
 
@@ -1035,7 +1098,8 @@ def cosmos(Image, size, pad=0):
 		disc(back, w + 58, int(h * 0.7), 3, p["pl2"])
 		for dx, dy in ((1, -1), (2, 0), (1, 1), (0, 2)):
 			back.put(w + 58 + dx, int(h * 0.7) + dy, p["pl2D"])
-		disc(back, -82, int(h * 0.3), 1, p["plD"])
+		disc(back, -82, int(h * 0.3), 2, p["plD"])
+		back.put(-83, int(h * 0.3) - 1, p["pl"])
 	px, py, r = int(w * 0.76), int(h * 0.32), 7
 	for y in range(-r, r):
 		for x in range(-r, r):

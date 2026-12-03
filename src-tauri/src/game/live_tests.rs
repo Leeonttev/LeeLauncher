@@ -90,6 +90,7 @@ async fn run_game(l: &Arc<Launcher>, instance: &Instance, needles: &[&str]) {
 	let game = super::launch(
 		l.clone(),
 		instance.id.clone(),
+		super::GameAccount::of(&offline()),
 		None,
 		recorder.clone(),
 		|| async { Ok(offline()) },
@@ -101,6 +102,7 @@ async fn run_game(l: &Arc<Launcher>, instance: &Instance, needles: &[&str]) {
 		super::launch(
 			l.clone(),
 			instance.id.clone(),
+			super::GameAccount::of(&offline()),
 			None,
 			recorder.clone(),
 			|| async { Ok(offline()) }
@@ -136,7 +138,7 @@ async fn run_game(l: &Arc<Launcher>, instance: &Instance, needles: &[&str]) {
 	tokio::time::sleep(Duration::from_secs(10)).await;
 	assert!(recorder.exited().is_none(), "{}", tail(&recorder));
 
-	assert!(l.instances.kill(&instance.id));
+	assert_eq!(l.instances.kill(&instance.id, None), 1);
 	let deadline = Instant::now() + Duration::from_secs(20);
 	let exited = loop {
 		if let Some(e) = recorder.exited() {
@@ -150,7 +152,7 @@ async fn run_game(l: &Arc<Launcher>, instance: &Instance, needles: &[&str]) {
 
 	let lines = recorder.lines.lock().unwrap().len();
 	let batches = *recorder.batches.lock().unwrap();
-	let buffered = l.games.log(&instance.id).len();
+	let buffered = l.games.log(&instance.id, None).len();
 	println!(
 		"== {}: строк {lines} в {batches} пачках, в буфере {buffered}, работала {:?} с",
 		instance.name, exited.duration_secs
@@ -168,7 +170,7 @@ async fn run_game(l: &Arc<Launcher>, instance: &Instance, needles: &[&str]) {
 		.layout
 		.game_dir(&instance.id)
 		.join("logs")
-		.join(super::OUTPUT_LOG);
+		.join(super::tagged(super::OUTPUT_LOG_STEM, None, "log"));
 	let text = std::fs::read_to_string(&output).unwrap();
 	assert!(text.contains(needles[0]));
 	// Повторный запуск после выхода разрешён (сразу же убиваем).

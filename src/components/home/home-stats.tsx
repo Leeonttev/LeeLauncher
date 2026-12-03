@@ -5,7 +5,15 @@ import { useTranslation } from "react-i18next";
 import type { Instance } from "@/lib/api";
 import { formatDuration, formatWhenCapitalized } from "@/lib/format";
 import { useAccounts } from "@/lib/accounts";
-import { gameAccountOf, showGameAccount, statusOf, useInstances, useNow } from "@/lib/instances";
+import {
+	gameAccountsOf,
+	hasProcess,
+	runningCopyCount,
+	showGameAccount,
+	statusOf,
+	useInstances,
+	useNow,
+} from "@/lib/instances";
 import { instancePath, navigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
@@ -14,10 +22,14 @@ export function HomeStats({ instances, className }: { instances: Instance[]; cla
 	const { t } = useTranslation();
 	const store = useInstances();
 	const accounts = useAccounts();
-	// «Сейчас» — и пока игра запускается, а число игр — только идущие, как у вкладки «Сборки».
-	const playingAll = instances.filter((i) => statusOf(i, store) === "running");
-	const playing = playingAll[0] ?? instances.find((i) => store.processes[i.id] !== undefined) ?? null;
-	const playingAccount = playing ? gameAccountOf(playing.id, store) : null;
+	// «Сейчас» — и пока игра запускается, а число игр — только идущие копии, как у вкладки «Сборки».
+	const playingCount = runningCopyCount(store);
+	const playing =
+		instances.find((i) => statusOf(i, store) === "running") ??
+		instances.find((i) => hasProcess(i.id, store)) ??
+		null;
+	const playingAccounts = playing ? gameAccountsOf(playing.id, store) : [];
+	const playingAccount = playingAccounts.length === 1 ? playingAccounts[0] : null;
 	// Раз в минуту: «Сегодня» сменится на «Вчера» и без новых данных.
 	const now = useNow(true);
 	const total = instances.reduce((sum, i) => sum + i.playtime, 0);
@@ -57,8 +69,8 @@ export function HomeStats({ instances, className }: { instances: Instance[]; cla
 						icon={Play}
 						value={t("home.stats.playingNow")}
 						hint={
-							playingAll.length > 1
-								? t("home.stats.playingHintMany", { count: playingAll.length })
+							playingCount > 1
+								? t("home.stats.playingHintMany", { count: playingCount })
 								: playingAccount && showGameAccount(playingAccount, accounts)
 									? t("home.stats.playingHintAs", {
 											nick: playingAccount.username,

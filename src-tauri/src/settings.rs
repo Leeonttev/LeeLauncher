@@ -62,6 +62,9 @@ pub struct Settings {
 	/// Пока в версии уязвимый FreeType: перед запуском снимать у серверов «принимать ресурспак автоматически».
 	#[serde(default = "yes")]
 	pub protect_server_packs: bool,
+	/// Название сборки, ник и картинка сборки в заголовке и значке окна игры.
+	#[serde(default = "yes")]
+	pub game_window_branding: bool,
 }
 
 fn yes() -> bool {
@@ -79,6 +82,7 @@ impl Default for Settings {
 			discord_show_instance: true,
 			java4shell_mitigation: true,
 			protect_server_packs: true,
+			game_window_branding: true,
 		}
 	}
 }
@@ -110,6 +114,8 @@ pub struct SettingsPatch {
 	pub java4shell_mitigation: Option<bool>,
 	#[serde(default)]
 	pub protect_server_packs: Option<bool>,
+	#[serde(default)]
+	pub game_window_branding: Option<bool>,
 }
 
 pub struct SettingsStore {
@@ -185,6 +191,9 @@ impl SettingsStore {
 		if let Some(on) = patch.protect_server_packs {
 			next.protect_server_packs = on;
 		}
+		if let Some(on) = patch.game_window_branding {
+			next.game_window_branding = on;
+		}
 		let json =
 			serde_json::to_vec_pretty(&next).map_err(|e| AppError::storage(e.to_string()))?;
 		fs_util::write_atomic(&self.path, &json)
@@ -239,6 +248,7 @@ mod tests {
 		assert!(old.discord_presence && old.discord_show_instance);
 		assert!(old.java4shell_mitigation);
 		assert!(old.protect_server_packs);
+		assert!(old.game_window_branding);
 
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("settings.json");
@@ -260,7 +270,13 @@ mod tests {
 		}))
 		.unwrap();
 		assert!(!store.update(patch).unwrap().protect_server_packs);
-		assert!(!SettingsStore::load(path).get().protect_server_packs);
+		assert!(!SettingsStore::load(path.clone()).get().protect_server_packs);
+		let patch: SettingsPatch = serde_json::from_value(serde_json::json!({
+			"gameWindowBranding": false
+		}))
+		.unwrap();
+		assert!(!store.update(patch).unwrap().game_window_branding);
+		assert!(!SettingsStore::load(path).get().game_window_branding);
 	}
 
 	#[test]
