@@ -1,7 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
 import { contentApi, type World } from "@/lib/api";
-import { errorText, toAppError, type AppError } from "@/lib/errors";
+import { toAppError, type AppError } from "@/lib/errors";
 
 export type InstanceWorlds = {
 	status: "loading" | "ready" | "error";
@@ -77,16 +76,27 @@ export function useInstanceWorlds(id: string | null): InstanceWorlds | null {
 	return id ? (all[id] ?? null) : null;
 }
 
-export async function removeWorld(id: string, folder: string): Promise<boolean> {
+/** Последние миры: повреждённые не показываем. */
+export function recentWorlds(worlds: World[]): World[] {
+	return worlds
+		.filter((world) => !world.damaged)
+		.sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0));
+}
+
+/** Ошибку отдаёт: её показывает окно удаления. */
+export async function removeWorld(
+	id: string,
+	folder: string,
+	allowPermanent: boolean,
+): Promise<AppError | null> {
 	try {
-		await contentApi.removeWorld(id, folder);
+		await contentApi.removeWorld(id, folder, allowPermanent);
 		const entry = cache[id];
 		if (entry) put(id, { ...entry, items: entry.items.filter((w) => w.folder !== folder) });
 		void loadWorlds(id);
-		return true;
+		return null;
 	} catch (err) {
-		toast.error(errorText(toAppError(err)));
-		return false;
+		return toAppError(err);
 	}
 }
 

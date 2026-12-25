@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
 	appApi,
 	javaApi,
@@ -32,6 +32,10 @@ type Loadables = {
 export type GameSettingsStore = Loadables & {
 	/** Тихий поиск Java: список на месте, статус не меняется. */
 	javaRefreshing: boolean;
+	/** Путь к Java сменили после последнего удачного поиска: его в списке ещё может не быть. */
+	javaStale: boolean;
+	/** Проверка путей из настроек, которых нет в списке: заглушка в нём стоит под путём настоящей Java. */
+	javaChecks: Record<string, "checking" | "ok" | "failed">;
 };
 
 const idle = { status: "idle", value: null, error: null } as const;
@@ -42,6 +46,8 @@ let state: GameSettingsStore = {
 	java: idle,
 	paths: idle,
 	javaRefreshing: false,
+	javaStale: false,
+	javaChecks: {},
 };
 const listeners = new Set<() => void>();
 
@@ -81,9 +87,9 @@ export function settingsJavaFieldId(major: JavaMajor) {
 }
 
 export function initGameSettings() {
-	void load("settings", settingsApi.get);
+	void load("settings", settingsApi.get).then(checkJavaPaths);
 	void load("memory", settingsApi.systemMemory);
-	void load("java", listJava);
+	void loadJava();
 	void load("paths", appApi.paths);
 	watchJavaTasks();
 }
@@ -106,8 +112,63 @@ function listJava() {
 	return javaApi.list();
 }
 
+/** Номер поиска, начатого последним, когда сменили путь: устаревают он и все до него. */
+let staleSeq = 0;
+
+function scanned(seq: number) {
+	if (state.javaStale && seq > staleSeq) set({ javaStale: false });
+	checkJavaPaths();
+}
+
+/** Меняется при сбросе: ответы проверок, начатых раньше, уже не нужны. */
+let checkRound = 0;
+
+function forgetJavaChecks() {
+	checkRound += 1;
+	set({ javaChecks: {} });
+}
+
+/** Каждый путь — один раз; заново — после «Найти снова» или нового выбора файла. */
+function checkJavaPaths() {
+	const { settings, java, javaStale } = state;
+	if (!settings.value || java.status !== "ready" || javaStale) return;
+	const round = checkRound;
+	for (const path of new Set(Object.values(settings.value.javaPaths))) {
+		if (state.javaChecks[path] || java.value?.some((other) => other.path === path)) continue;
+		const mark = (result: "checking" | "ok" | "failed") => {
+			if (round === checkRound) set({ javaChecks: { ...state.javaChecks, [path]: result } });
+		};
+		mark("checking");
+		javaApi.check(path).then(
+			() => mark("ok"),
+			() => mark("failed"),
+		);
+	}
+}
+
+async function loadJava(force = false) {
+	const before = javaScanSeq;
+	await load("java", listJava, force);
+	if (javaScanSeq === before || state.java.status !== "ready") return;
+	scanned(before + 1);
+	if (state.javaStale) void refreshJava(0);
+}
+
 export function rescanJava() {
-	return load("java", listJava, true);
+	forgetJavaChecks();
+	return loadJava(true);
+}
+
+/** Настроенный файл пропал: в свежем списке его нет, и сам он проверку не прошёл. */
+export function javaMissing(store: GameSettingsStore, major: JavaMajor): boolean {
+	const path = store.settings.value?.javaPaths[String(major)];
+	return Boolean(
+		path &&
+		store.java.status === "ready" &&
+		!store.javaStale &&
+		!store.java.value?.some((java) => java.path === path) &&
+		store.javaChecks[path] === "failed",
+	);
 }
 
 /** Перечитать список Java, не трогая показанный: не чаще `minAgeMs` с прошлого поиска. */
@@ -128,6 +189,7 @@ export async function refreshJava(minAgeMs: number) {
 		// Пока шёл тихий поиск, могли нажать «Найти снова» — его ответ главнее.
 		if (seq === javaScanSeq && state.java.status === "ready") {
 			setLoadable("java", { status: "ready", value, error: null });
+			scanned(seq);
 		}
 	} catch (err) {
 		console.warn("java_list", err);
@@ -181,14 +243,20 @@ export async function updateJava(major: number) {
 }
 
 export function reloadSettings() {
-	void load("settings", settingsApi.get, true);
+	void load("settings", settingsApi.get, true).then(checkJavaPaths);
 	void load("memory", settingsApi.systemMemory, true);
 	if (state.paths.status === "error") void load("paths", appApi.paths, true);
 }
 
 export async function updateSettings(patch: SettingsPatch): Promise<boolean> {
 	try {
-		setLoadable("settings", { status: "ready", value: await settingsApi.update(patch), error: null });
+		const value = await settingsApi.update(patch);
+		if (patch.javaPaths) {
+			staleSeq = javaScanSeq;
+			forgetJavaChecks();
+			set({ settings: { status: "ready", value, error: null }, javaStale: true });
+			void refreshJava(0);
+		} else setLoadable("settings", { status: "ready", value, error: null });
 		return true;
 	} catch (err) {
 		toast.error(errorText(toAppError(err)));

@@ -13,11 +13,20 @@ function useHeadAccount(account: GameAccountInfo) {
 export function GameAccount({ account, className }: { account: GameAccountInfo; className?: string }) {
 	const head = useHeadAccount(account);
 	return (
-		<span aria-hidden className={cn("inline-flex min-w-0 items-center gap-1.5", className)}>
+		<span aria-hidden className={cn("inline-flex max-w-full min-w-0 items-center gap-1.5", className)}>
 			<AccountAvatar account={head} size={16} showStatus={false} />
 			<span className="truncate">{account.username}</span>
 		</span>
 	);
+}
+
+/** Голова 32; у игры без аккаунта — значок. */
+export function GameHead({ account }: { account: GameAccountInfo | null }) {
+	return <KnownHead account={account ?? { id: "", uuid: "", username: "", kind: "offline" }} />;
+}
+
+function KnownHead({ account }: { account: GameAccountInfo }) {
+	return <AccountAvatar account={useHeadAccount(account)} size={32} showStatus={false} />;
 }
 
 const MAX_HEADS = 3;

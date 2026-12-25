@@ -1,17 +1,7 @@
-import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { toast } from "@/lib/toast";
+import { QuestionDialog } from "@/components/question-dialog";
 import { appApi } from "@/lib/api";
 import { errorText, toAppError } from "@/lib/errors";
 import { allCopies, useInstances } from "@/lib/instances";
@@ -61,35 +51,15 @@ export function QuitDialog() {
 	};
 
 	return (
-		<AlertDialog open={games !== null} onOpenChange={(open) => !open && !busy && setGames(null)}>
-			<AlertDialogContent
-				className="max-w-[448px] gap-6 sm:max-w-[448px] data-[size=default]:sm:max-w-[448px]"
-				onEscapeKeyDown={(e) => busy && e.preventDefault()}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle>{t("quit.title")}</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{description}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel
-						autoFocus
-						aria-disabled={busy || undefined}
-						onClick={(event) => busy && event.preventDefault()}
-					>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button
-						variant="destructive"
-						aria-disabled={busy || undefined}
-						onClick={() => !busy && void confirm()}
-					>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{busy ? t("quit.closing") : t("quit.confirm")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+		<QuestionDialog
+			open={games !== null}
+			onClose={() => setGames(null)}
+			title={t("quit.title")}
+			description={description}
+			confirm={busy ? t("quit.closing") : t("quit.confirm")}
+			destructive
+			busy={busy}
+			onConfirm={() => void confirm()}
+		/>
 	);
 }

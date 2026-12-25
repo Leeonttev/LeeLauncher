@@ -10,12 +10,22 @@ import {
 	Upload,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { createElement, type ReactNode, useEffect, useState } from "react";
+import { createElement, type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { InstanceThumb } from "@/components/instances/instance-cover";
+import { Note } from "@/components/dialog-parts";
+import { FadeScroll } from "@/components/fade-scroll";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { overlayOpen } from "@/hooks/use-create-shortcut";
 import { contentApi, fileDrop, type ContentType, type Instance } from "@/lib/api";
@@ -66,7 +76,7 @@ function isSkinDrop(paths: string[]) {
 
 type Area = { left: number; top: number; width: number; height: number };
 
-/** На «Скинах» слой лежит только над библиотекой, подиум остаётся виден. */
+/** На «Скинах» окрашивается только блок скинов, примерка остаётся видна. */
 function skinDropArea(): Area | undefined {
 	const zone = document.querySelector<HTMLElement>("[data-skins-drop-zone]");
 	if (!zone) return undefined;
@@ -303,17 +313,51 @@ export function DropOverlay() {
 						animate={{ opacity: 1 }}
 						exit={{ opacity: 0 }}
 						transition={{ duration: reduceMotion ? 0 : 0.12 }}
-						className="pointer-events-none fixed z-[60] flex flex-col items-center justify-center bg-popover/80 px-6 text-center outline-2 -outline-offset-[10px] outline-primary backdrop-blur-sm outline-dashed"
+						className="pointer-events-none fixed z-[60] flex flex-col items-center justify-center bg-dialog/90 px-6 text-center"
 						style={dragging.area}
 					>
-						<span className="flex size-14 items-center justify-center rounded-2xl bg-primary-soft text-primary-text">
+						<span className="flex size-12 items-center justify-center rounded-xl bg-primary-soft text-primary-text">
 							<ImagePlus className="size-6" />
 						</span>
-						<p className="mt-4 text-sm font-semibold">{t("drop.cover")}</p>
-						<p className="mt-1 text-[13px]/[18px] text-muted-foreground">{t("drop.coverHint")}</p>
+						<p className="mt-4 text-lg/6 font-semibold text-balance">{t("drop.cover")}</p>
+						<p className="mt-1.5 text-sm/5 text-muted-foreground">{t("drop.coverHint")}</p>
 					</motion.div>
 				)}
-				{dragging && dragging.cover !== "studio" && (
+				{dragging?.skin && (
+					<motion.div
+						key="drop-skin"
+						initial={{ opacity: 0 }}
+						animate={{ opacity: 1 }}
+						exit={{ opacity: 0 }}
+						transition={{ duration: reduceMotion ? 0 : 0.12 }}
+						className={cn(
+							"pointer-events-none fixed z-40 overflow-clip rounded-2xl bg-panel outline-2 -outline-offset-2",
+							dragging.skinWrong ? "outline-destructive" : "outline-primary",
+							!dragging.area && "inset-x-0 top-14 bottom-0",
+						)}
+						style={dragging.area}
+					>
+						<div
+							className={cn(
+								"flex size-full flex-col items-center justify-center px-6 text-center",
+								dragging.skinWrong ? "bg-destructive-soft" : "bg-primary-soft",
+							)}
+						>
+							{dragging.skinWrong ? (
+								<OctagonX className="size-6 text-destructive" />
+							) : (
+								<Upload className="size-6 text-primary-text" />
+							)}
+							<h2 className="mt-3 text-lg/6 font-semibold text-balance">
+								{t(dragging.skinWrong ? "skins.drop.wrongTitle" : "skins.drop.title")}
+							</h2>
+							<p className="mt-1 text-[13px]/[18px] text-foreground/75">
+								{t("skins.drop.hint")}
+							</p>
+						</div>
+					</motion.div>
+				)}
+				{dragging && !dragging.skin && dragging.cover !== "studio" && (
 					<motion.div
 						key="drop"
 						initial={{ opacity: 0 }}
@@ -321,71 +365,46 @@ export function DropOverlay() {
 						exit={{ opacity: 0 }}
 						transition={{ duration: reduceMotion ? 0 : 0.12 }}
 						className={cn(
-							"pointer-events-none fixed bg-background/88",
-							!dragging.area && "inset-x-0 top-14 bottom-0",
-							dragging.area && "rounded-2xl",
+							"pointer-events-none fixed inset-x-0 top-14 bottom-0 bg-background/88",
 							dragging.manual ? "z-[60]" : "z-40",
 						)}
-						style={dragging.area}
 					>
-						<div
-							className={cn(
-								"absolute top-[round(down,50%,1px)] left-[round(down,50%,1px)] flex w-130 max-w-[calc(100%-32px)] translate-x-[round(down,-50%,1px)] translate-y-[round(down,-50%,1px)] flex-col items-center rounded-2xl border bg-background px-8 py-9 text-center",
-								dragging.skinWrong ? "border-destructive" : "border-primary",
-							)}
-						>
-							<span
-								className={cn(
-									"flex size-14 items-center justify-center rounded-2xl",
-									dragging.skinWrong
-										? "bg-destructive/12 text-destructive"
-										: "bg-primary-soft text-primary-text",
-								)}
-							>
-								{dragging.skinWrong ? (
-									<OctagonX className="size-6" />
-								) : dragging.cover ? (
+						<div className="absolute top-[round(down,50%,1px)] left-[round(down,50%,1px)] flex w-100 max-w-[calc(100%-32px)] translate-x-[round(down,-50%,1px)] translate-y-[round(down,-50%,1px)] flex-col items-center rounded-2xl bg-panel px-6 py-8 text-center">
+							<span className="flex size-12 items-center justify-center rounded-xl bg-primary-soft text-primary-text">
+								{dragging.cover ? (
 									<ImagePlus className="size-6" />
-								) : dragging.skin ? (
-									<Upload className="size-6" />
 								) : dragging.modpack && !dragging.manual ? (
 									<Package className="size-6" />
 								) : (
 									<Download className="size-6" />
 								)}
 							</span>
-							<h2 className="mt-5 text-lg/6 font-semibold text-balance">
-								{dragging.skinWrong
-									? t("skins.drop.wrongTitle")
-									: dragging.cover
-										? t("drop.coverInstance", { name: dragging.name ?? "" })
-										: dragging.skin
-											? t("skins.drop.title")
-											: dragging.manual
-												? t("manual.dropTitle")
-												: dragging.modpack
-													? t("drop.modpackTitle")
-													: dragging.name
-														? t("drop.title", { name: dragging.name })
-														: t("drop.titleAny")}
+							<h2 className="mt-4 text-lg/6 font-semibold text-balance [overflow-wrap:anywhere]">
+								{dragging.cover
+									? t("drop.coverInstance", { name: dragging.name ?? "" })
+									: dragging.manual
+										? t("manual.dropTitle")
+										: dragging.modpack
+											? t("drop.modpackTitle")
+											: dragging.name
+												? t("drop.title", { name: dragging.name })
+												: t("drop.titleAny")}
 							</h2>
-							<p className="mt-2 max-w-full truncate text-sm text-muted-foreground">
+							<p className="mt-1.5 max-w-full text-sm/5 text-balance [overflow-wrap:anywhere] text-muted-foreground">
 								{dragging.cover
 									? t("drop.coverHint")
-									: dragging.skin
-										? t("skins.drop.hint")
-										: dragging.manual
-											? t("manual.strip.hint")
-											: dragging.modpack
-												? t("drop.modpackHint", { file: dragging.modpack })
-												: t("drop.hint", { count: dragging.count })}
+									: dragging.manual
+										? t("manual.strip.hint")
+										: dragging.modpack
+											? t("drop.modpackHint", { file: dragging.modpack })
+											: t("drop.hint", { count: dragging.count })}
 							</p>
 						</div>
 					</motion.div>
 				)}
 			</AnimatePresence>
 			<Dialog open={open} onOpenChange={setOpen}>
-				<DialogContent className="w-[448px] max-w-[calc(100vw-2rem)] gap-0 p-0 sm:max-w-[448px]">
+				<DialogContent size={400} dismissOutside className="gap-3.5" onOpenAutoFocus={focusFirstRow}>
 					{step && (
 						<StepBody
 							step={step}
@@ -420,18 +439,35 @@ export function DropOverlay() {
 }
 
 const rowClass =
-	"rounded-lg border relative flex w-full items-center gap-3 border-transparent px-2.5 py-2 text-left transition-colors duration-(--duration-fast) ease-out hover:bg-accent";
+	"flex h-13 w-full items-center gap-3 rounded-lg px-3 text-left transition-[background-color] duration-(--duration-fast) ease-out hover:bg-(--row-hover) focus-visible:-outline-offset-2";
+
+function focusFirstRow(event: Event) {
+	const row = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(
+		"[data-drop-rows] button",
+	);
+	if (!row) return;
+	event.preventDefault();
+	row.focus();
+}
+
+/** ↑/↓ ходят по строкам. */
+function moveRow(event: KeyboardEvent<HTMLElement>) {
+	const by = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+	if (!by) return;
+	const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("button")];
+	const next = rows[rows.indexOf(document.activeElement as HTMLElement) + by];
+	event.preventDefault();
+	next?.focus();
+}
 
 function StepHeader({ title, description }: { title: string; description?: string }) {
 	return (
-		<div className="px-5 pt-5 pr-14 pb-3">
+		<DialogHeader>
 			<DialogTitle>{title}</DialogTitle>
-			<DialogDescription
-				className={cn("mt-1 text-[13px]/[18px] text-muted-foreground", !description && "sr-only")}
-			>
+			<DialogDescription className={cn("truncate", !description && "sr-only")} title={description}>
 				{description ?? title}
 			</DialogDescription>
-		</div>
+		</DialogHeader>
 	);
 }
 
@@ -457,10 +493,10 @@ function StepBody({
 				<List>
 					{PICK_TYPES.map((type) => (
 						<button key={type} type="button" className={rowClass} onClick={() => onType(type)}>
-							<span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+							<span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
 								{createElement(TYPE_ICONS[type])}
 							</span>
-							<span className="text-sm/5 font-semibold">{t(`drop.type.${type}`)}</span>
+							<span className="text-sm/5 font-medium">{t(`drop.type.${type}`)}</span>
 						</button>
 					))}
 				</List>
@@ -470,7 +506,26 @@ function StepBody({
 }
 
 function List({ children }: { children: ReactNode }) {
-	return <div className="max-h-80 overflow-y-auto px-2.5 pb-2.5">{children}</div>;
+	return (
+		<div data-drop-rows className="-mx-3 -mb-3 flex min-h-0 flex-col" onKeyDown={moveRow}>
+			<FadeScroll className="max-h-[270px]">{children}</FadeScroll>
+		</div>
+	);
+}
+
+/** Выбирать не из чего. */
+function EmptyStep({ children }: { children: ReactNode }) {
+	const { t } = useTranslation();
+	return (
+		<>
+			{children}
+			<DialogFooter className="mt-2.5">
+				<DialogClose asChild>
+					<Button variant="secondary">{t("common.close")}</Button>
+				</DialogClose>
+			</DialogFooter>
+		</>
+	);
 }
 
 function InstanceStep({ names, onPick }: { names: string; onPick: (id: string) => void }) {
@@ -491,9 +546,7 @@ function InstanceStep({ names, onPick }: { names: string; onPick: (id: string) =
 						>
 							<InstanceThumb art={coverArt(instance)} size={32} />
 							<span className="min-w-0 flex-1">
-								<span className="block truncate text-sm/5 font-semibold">
-									{instance.name}
-								</span>
+								<span className="block truncate text-sm/5 font-medium">{instance.name}</span>
 								<span className="block truncate text-[13px]/[18px] text-muted-foreground">
 									{versionLabel(instance)}
 								</span>
@@ -502,7 +555,9 @@ function InstanceStep({ names, onPick }: { names: string; onPick: (id: string) =
 					))}
 				</List>
 			) : (
-				<p className="px-5 pb-5 text-[13px]/[18px] text-muted-foreground">{t("drop.noInstances")}</p>
+				<EmptyStep>
+					<Note>{t("drop.noInstances")}</Note>
+				</EmptyStep>
 			)}
 		</>
 	);
@@ -524,25 +579,24 @@ function WorldStep({
 	let body: ReactNode;
 	if (!worlds || worlds.status === "loading") {
 		body = (
-			<div aria-busy className="flex flex-col gap-2 px-5 pb-5">
-				<Skeleton className="h-8 w-full" />
-				<Skeleton className="h-8 w-full" />
+			<div aria-busy className="flex flex-col gap-2">
+				<Skeleton className="h-11 w-full" />
+				<Skeleton className="h-11 w-full" />
 			</div>
 		);
 	} else if (worlds.status === "error") {
 		body = (
-			<p className="flex items-start gap-1.5 px-5 pb-5 text-[13px]/[18px] text-destructive">
-				<OctagonX className="mt-px shrink-0" />
-				<span className="min-w-0">
+			<EmptyStep>
+				<Note tone="destructive">
 					{worlds.error ? errorText(worlds.error) : t("errors.fallback")}
-				</span>
-			</p>
+				</Note>
+			</EmptyStep>
 		);
 	} else if (!items.length) {
 		body = (
-			<p className="px-5 pb-5 text-[13px]/[18px] text-muted-foreground">
-				{t("catalog.where.noWorlds")}
-			</p>
+			<EmptyStep>
+				<Note>{t("catalog.where.noWorlds")}</Note>
+			</EmptyStep>
 		);
 	} else {
 		body = (
@@ -558,15 +612,15 @@ function WorldStep({
 							<img
 								src={world.iconUrl}
 								alt=""
-								className="size-8 shrink-0 rounded-lg bg-muted [image-rendering:pixelated]"
+								className="size-8 shrink-0 rounded-md bg-muted [image-rendering:pixelated]"
 							/>
 						) : (
-							<span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+							<span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
 								<Globe />
 							</span>
 						)}
 						<span className="min-w-0 flex-1">
-							<span className="block truncate text-sm/5 font-semibold">{world.name}</span>
+							<span className="block truncate text-sm/5 font-medium">{world.name}</span>
 							{world.lastPlayedAt !== null && (
 								<span className="block truncate text-[13px]/[18px] text-muted-foreground">
 									{formatAgo(world.lastPlayedAt)}
@@ -583,13 +637,6 @@ function WorldStep({
 		<>
 			<StepHeader title={t("catalog.where.world")} description={names} />
 			{body}
-			{!items.length && worlds?.status !== "loading" && (
-				<div className="flex justify-end px-5 pb-5">
-					<DialogClose asChild>
-						<Button variant="ghost">{t("common.cancel")}</Button>
-					</DialogClose>
-				</div>
-			)}
 		</>
 	);
 }

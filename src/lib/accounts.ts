@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { accountsApi, type Account, type AccountsState } from "@/lib/api";
 import { i18n } from "@/lib/i18n";
 import { readStorage, writeStorage } from "@/lib/storage";
@@ -67,19 +67,22 @@ function apply(next: AccountsState) {
 	state = { status: "ready", accounts: ordered(next.accounts), activeId: next.activeId };
 	emit();
 	if (!previous) return;
+	for (const id of previous.keys()) if (!next.accounts.some((a) => a.id === id)) toast.clearOwner(id);
 	for (const account of next.accounts) {
 		const before = previous.get(account.id);
 		if (account.needsRelogin && before && !before.needsRelogin) notifyNeedsRelogin(account);
+		else if (!account.needsRelogin) toast.clear(`relogin:${account.id}`);
 	}
 }
 
 function notifyNeedsRelogin(account: Account) {
 	toast.warning(i18n.t("accounts.toast.needsRelogin", { username: account.username }), {
+		key: `relogin:${account.id}`,
+		sticky: true,
 		action: {
 			label: i18n.t("accounts.toast.needsReloginAction"),
 			onClick: () => openReloginDialog(account),
 		},
-		duration: 8000,
 	});
 }
 

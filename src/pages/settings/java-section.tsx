@@ -1,36 +1,39 @@
-import { LoaderCircle, OctagonX, RefreshCw } from "lucide-react";
-import { useEffect } from "react";
+import { LoaderCircle, RefreshCw } from "lucide-react";
+import { useContext, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { JavaSelect } from "@/components/instances/java-select";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDownloads } from "@/lib/downloads";
 import {
-	initGameSettings,
-	JAVA_MAJORS,
+	javaMissing,
 	rescanJava,
 	settingsJavaFieldId,
-	SETTINGS_JAVA_ROWS_ID,
 	updateJava,
 	updateSettings,
 	useGameSettings,
 	type JavaMajor,
 } from "@/lib/game-settings";
+import { titleIfTruncated } from "@/lib/truncate";
 import { cn } from "@/lib/utils";
-import { SettingsLoadError } from "@/pages/settings/game-section";
-import { Highlight, SettingsRows, SettingsSectionView } from "@/pages/settings/setting-row";
+import { Highlight } from "@/pages/settings/setting-row";
+import { SettingsViewContext } from "@/pages/settings/settings-view";
 
-/** Строка одной версии Java: подпись 140 px · состояние · «Обновить» · поле 232 px. */
+/** Одна версия Java: подпись · список · обновление. */
 export function JavaRow({ major }: { major: JavaMajor }) {
 	const { t } = useTranslation();
+	const { roomy, narrow } = useContext(SettingsViewContext);
+	const statusId = useId();
 	const game = useGameSettings();
-	const scanning = game.java.status === "loading" || game.java.status === "idle";
-	const loading = scanning || game.settings.status !== "ready";
 	const installs = game.java.value ?? [];
-	const path = game.settings.value?.javaPaths[String(major)] ?? null;
+	const settings = game.settings;
+	// Пока ищут снова, прежний список остаётся на месте.
+	const loading =
+		(!game.java.value && game.java.status !== "error") ||
+		(!settings.value && settings.status !== "error");
+	const path = settings.value?.javaPaths[String(major)] ?? null;
 	const label = `Java ${major}`;
-
-	useEffect(() => initGameSettings(), []);
 
 	const updating = useDownloads().items.some(
 		(task) =>
@@ -39,118 +42,134 @@ export function JavaRow({ major }: { major: JavaMajor }) {
 			(task.state === "queued" || task.state === "running"),
 	);
 
-	let status: string;
-	let missing = false;
-	if (path) {
-		const found = installs.find((java) => java.path === path);
-		missing = !found;
-		status = found
-			? t("settings.game.java.statusFound", { version: found.version })
-			: t("settings.game.java.statusMissing");
-	} else {
-		const managed = installs.find((java) => java.managed && java.major === major);
-		status = managed
-			? t("settings.game.java.statusManaged", { version: managed.version })
-			: t("settings.game.java.statusPending");
-	}
+	const managed = installs.find((java) => java.managed && java.major === major);
+	const found = path ? installs.find((java) => java.path === path) : undefined;
+	const missing = javaMissing(game, major);
+	const status = missing
+		? t("settings.game.java.missingHint")
+		: found || (path && game.javaChecks[path] === "ok")
+			? t("settings.game.java.statusFound")
+			: path
+				? t("instance.settings.java.customPath")
+				: managed
+					? t("settings.game.java.statusManaged")
+					: t("settings.game.java.statusPending");
 	const update = installs.find((java) => java.managed && java.major === major && java.updateAvailable);
+	const updateVersion = update?.updateAvailable;
+	const auto = managed
+		? t(narrow ? "settings.game.java.autoShort" : "settings.game.java.autoVersion", {
+				version: managed.version,
+			})
+		: t("settings.game.java.auto");
+	const updateLabel = updateVersion
+		? updating
+			? t("settings.game.java.updatingTo", { version: updateVersion })
+			: t("settings.game.java.updateTo", { major, version: updateVersion })
+		: "";
 
 	return (
-		<div className="flex min-h-[61px] items-center gap-4 py-3">
-			<div className="w-[140px] shrink-0">
-				<p className="text-sm/5 font-medium">
+		<div
+			className={cn(
+				"flex items-center",
+				roomy ? "min-h-14 gap-4" : "min-h-13 gap-3 max-[1100px]:gap-2",
+			)}
+		>
+			<div className={cn("shrink-0", roomy ? "w-50" : narrow ? "w-31" : "w-35")}>
+				<h3 className="text-sm/5 font-medium">
 					<Highlight text={label} />
-				</p>
-				<p className="text-xs/4 text-muted-foreground">
-					<Highlight text={t(`settings.game.java.for${major}`)} />
+				</h3>
+				<p
+					className={cn(
+						"truncate text-[13px]/[18px]",
+						missing
+							? "text-destructive"
+							: updating && updateVersion
+								? "text-primary-text"
+								: "text-muted-foreground",
+					)}
+					onPointerEnter={titleIfTruncated}
+				>
+					{missing ? (
+						t("settings.game.java.missing")
+					) : updating && updateVersion ? (
+						updateLabel
+					) : (
+						<Highlight text={t(`settings.game.java.for${major}`)} />
+					)}
 				</p>
 			</div>
 			{loading ? (
-				<>
-					<Skeleton className="h-4 flex-1" />
-					<Skeleton className="h-9 w-[232px] rounded-lg" />
-				</>
+				<Skeleton className="h-9 min-w-0 flex-1 rounded-lg" />
 			) : (
 				<>
-					<div className="min-w-0 flex-1">
-						<p
-							className={cn(
-								"flex items-center gap-1.5 text-[13px]/[18px]",
-								missing ? "text-destructive" : "text-muted-foreground",
-							)}
+					<Tooltip>
+						<TooltipTrigger
+							asChild
+							onFocus={(event) => {
+								// Список закрыли мышью: подсказка поверх поля не нужна.
+								if (!event.target.matches(":focus-visible")) event.preventDefault();
+							}}
 						>
-							{missing && <OctagonX className="size-3.5 shrink-0" />}
-							<span className="truncate">{status}</span>
-						</p>
-						{update?.updateAvailable && (
-							<p className="truncate text-xs/4 text-primary-text">
-								{t("settings.game.java.updateAvailable", { version: update.updateAvailable })}
-							</p>
-						)}
-					</div>
-					{update && (
-						<Button
-							variant="outline"
-							size="sm"
-							aria-disabled={updating || undefined}
-							aria-label={
-								updating
-									? t("settings.game.java.updatingLabel", { major })
-									: t("settings.game.java.updateLabel", { major })
-							}
-							onClick={() => !updating && void updateJava(major)}
-						>
-							{updating ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-							{updating ? t("settings.game.java.updating") : t("settings.game.java.update")}
-						</Button>
+							<div className="min-w-0 flex-1">
+								<JavaSelect
+									id={settingsJavaFieldId(major)}
+									value={path}
+									installs={installs}
+									major={major}
+									autoLabel={auto}
+									autoNote={t("settings.game.java.recommended")}
+									ariaLabel={label}
+									describedBy={statusId}
+									disabled={!settings.value}
+									className="w-full"
+									onChange={(next) =>
+										void updateSettings({ javaPaths: { [String(major)]: next } })
+									}
+								/>
+							</div>
+						</TooltipTrigger>
+						<TooltipContent>{status}</TooltipContent>
+					</Tooltip>
+					<span id={statusId} hidden>
+						{missing ? `${t("settings.game.java.missing")}. ${status}` : status}
+					</span>
+					{updateVersion && (
+						<Tooltip>
+							<TooltipTrigger asChild>
+								<Button
+									variant="outline"
+									size="icon"
+									aria-disabled={updating || undefined}
+									aria-label={updateLabel}
+									className="text-primary-text"
+									onClick={() => !updating && void updateJava(major)}
+								>
+									{updating ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+								</Button>
+							</TooltipTrigger>
+							<TooltipContent>{updateLabel}</TooltipContent>
+						</Tooltip>
 					)}
-					<JavaSelect
-						id={settingsJavaFieldId(major)}
-						value={path}
-						installs={installs}
-						major={major}
-						autoLabel={t("settings.game.java.auto")}
-						autoNote={t("settings.game.java.recommended")}
-						ariaLabel={label}
-						className="w-[232px]"
-						onChange={(next) => void updateSettings({ javaPaths: { [String(major)]: next } })}
-					/>
 				</>
 			)}
 		</div>
 	);
 }
 
-export function JavaSection({ headingId }: { headingId: string }) {
+export function JavaRescan() {
 	const { t } = useTranslation();
-	const game = useGameSettings();
-	const scanning = game.java.status === "loading" || game.java.status === "idle";
-
-	useEffect(() => initGameSettings(), []);
-
+	const { status } = useGameSettings().java;
+	const scanning = status === "loading" || status === "idle";
 	return (
-		<SettingsSectionView
-			id={headingId}
-			title={t("settings.sections.java.title")}
-			description={t("settings.sections.java.description")}
-			action={
-				<Button
-					variant="outline"
-					size="sm"
-					aria-disabled={scanning || undefined}
-					onClick={() => !scanning && void rescanJava()}
-				>
-					{scanning ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-					{scanning ? t("settings.game.java.scanning") : t("settings.game.java.rescan")}
-				</Button>
-			}
+		<Button
+			variant="ghost"
+			size="sm"
+			aria-disabled={scanning || undefined}
+			className="-mr-2 px-2"
+			onClick={() => !scanning && void rescanJava()}
 		>
-			<SettingsLoadError />
-			<SettingsRows id={SETTINGS_JAVA_ROWS_ID} className="scroll-mt-4">
-				{JAVA_MAJORS.map((major) => (
-					<JavaRow key={major} major={major} />
-				))}
-			</SettingsRows>
-		</SettingsSectionView>
+			{scanning ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+			{scanning ? t("settings.game.java.scanning") : t("settings.game.java.rescan")}
+		</Button>
 	);
 }

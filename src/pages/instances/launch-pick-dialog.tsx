@@ -1,11 +1,18 @@
-import { CircleAlert, Play, UserPlus, X } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { Check, Play, UserPlus } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { AccountAvatar } from "@/components/accounts/account-avatar";
 import { useAccountStatus } from "@/components/accounts/use-account-status";
-import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { CancelButton, MainButton, Note } from "@/components/dialog-parts";
+import { PickList, type PickListHandle } from "@/components/pick-list";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
 import { getAccounts, lastAccountId, openAddAccountDialog, useAccounts } from "@/lib/accounts";
 import {
 	closeLaunchPick,
@@ -23,10 +30,9 @@ import { cn } from "@/lib/utils";
 
 /** «Играть в {name}»: с какого аккаунта запустить сборку. Один экземпляр на приложение. */
 export function LaunchPickDialog() {
-	const { t } = useTranslation();
 	const pick = useLaunchPick();
 	const store = useInstances();
-	const selectedRef = useRef<HTMLButtonElement>(null);
+	const listRef = useRef<PickListHandle>(null);
 	// Действие — после закрытия окна, когда фокус уже вернулся: иначе следующий диалог (вход, добавление) спорит за фокус.
 	const pending = useRef<(() => void) | null>(null);
 	const exists = pick.instanceId !== null && store.instances.some((i) => i.id === pick.instanceId);
@@ -44,13 +50,13 @@ export function LaunchPickDialog() {
 			}}
 		>
 			<DialogContent
-				showCloseButton={false}
-				className="w-[440px] max-w-[calc(100vw-2rem)] gap-0 p-6 sm:max-w-[440px]"
+				size={400}
+				dismissOutside
 				onOpenAutoFocus={(event) => {
 					// Фокус на выбранном аккаунте: стрелки сразу меняют выбор, Enter запускает.
-					if (!selectedRef.current) return;
+					if (!listRef.current) return;
 					event.preventDefault();
-					selectedRef.current.focus();
+					listRef.current.focus();
 				}}
 				onCloseAutoFocus={(event) => {
 					const target = pick.returnFocus;
@@ -63,15 +69,11 @@ export function LaunchPickDialog() {
 					action?.();
 				}}
 			>
-				<DialogClose className="absolute top-3 right-3 inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-[color,background-color,scale] duration-(--duration-fast) ease-out hover:bg-accent hover:text-foreground active:scale-[0.98]">
-					<X />
-					<span className="sr-only">{t("common.close")}</span>
-				</DialogClose>
 				{pick.instanceId && (
 					<LaunchPickForm
 						key={pick.session}
 						pick={pick}
-						selectedRef={selectedRef}
+						listRef={listRef}
 						onDone={(action) => {
 							pending.current = action;
 							closeLaunchPick();
@@ -85,11 +87,11 @@ export function LaunchPickDialog() {
 
 function LaunchPickForm({
 	pick,
-	selectedRef,
+	listRef,
 	onDone,
 }: {
 	pick: LaunchPick;
-	selectedRef: RefObject<HTMLButtonElement | null>;
+	listRef: RefObject<PickListHandle | null>;
 	onDone: (action: () => void) => void;
 }) {
 	const { t } = useTranslation();
@@ -117,8 +119,8 @@ function LaunchPickForm({
 	const canPlay = selected !== "" && accounts.accounts.some((a) => a.id === selected) && !here(selected);
 	const running = copiesOf(instanceId, store).length > 0;
 
-	const submit = (event: FormEvent) => {
-		event.preventDefault();
+	const submit = (event?: FormEvent) => {
+		event?.preventDefault();
 		if (!canPlay) return;
 		const accountId = selected;
 		const world = pick.world ?? undefined;
@@ -126,119 +128,89 @@ function LaunchPickForm({
 		onDone(() => void launchInstance(instanceId, returnFocus, { accountId, world }));
 	};
 
-	const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
-		// Radix не обрабатывает Enter на радиокнопках.
-		if (event.key !== "Enter" || !(event.target as HTMLElement).closest('[role="radio"]')) return;
-		event.preventDefault();
-		event.currentTarget.requestSubmit();
-	};
-
 	return (
-		<form onSubmit={submit} onKeyDown={onKeyDown} noValidate>
-			<DialogTitle className="pr-10 break-words">{t("launchPick.title", { name })}</DialogTitle>
-			<DialogDescription className="mt-2 text-sm text-muted-foreground">
-				{t("launchPick.description")}
-			</DialogDescription>
+		<form onSubmit={submit} noValidate className="flex min-h-0 flex-col gap-5">
+			<DialogHeader>
+				<DialogTitle>{t("launchPick.title", { name })}</DialogTitle>
+				<DialogDescription>{t("launchPick.description")}</DialogDescription>
+			</DialogHeader>
 
-			<RadioGroup
-				aria-label={t("launchPick.label")}
-				value={selected}
-				onValueChange={setSelected}
-				className={cn(
-					"mt-5 gap-0",
-					accounts.accounts.length > 5 &&
-						"-mx-2.5 max-h-60 overflow-x-hidden overflow-y-auto px-2.5",
-				)}
-			>
-				{accounts.accounts.map((account) => {
+			<div className="-mx-3 flex min-h-0 flex-col gap-0.5">
+				<PickList
+					ref={listRef}
+					aria-label={t("launchPick.label")}
+					items={accounts.accounts}
+					keyOf={(account) => account.id}
+					value={selected || null}
+					onChange={setSelected}
+					rowHeight={52}
 					// Тот же аккаунт в этой же сборке второй раз ядро не запустит.
-					const busyHere = here(account.id);
-					const games = gamesOfAccount(account.id, store, instanceId);
-					const id = `launch-pick-${account.id}`;
-					return (
-						<label
-							key={account.id}
-							htmlFor={id}
-							className={cn(
-								"-mx-2.5 flex h-12 items-center gap-3 rounded-lg px-2.5 transition-[background-color] duration-(--duration-fast) ease-out",
-								busyHere ? "opacity-50" : "cursor-pointer hover:bg-accent",
-							)}
-						>
-							<RadioGroupItem
-								ref={account.id === selected ? selectedRef : undefined}
-								id={id}
-								value={account.id}
-								disabled={busyHere}
-							/>
-							<AccountAvatar account={account} size={32} surface="popover" />
-							<span className="flex min-w-0 flex-1 flex-col">
-								<span className="truncate text-sm/5 font-medium">{account.username}</span>
-								{busyHere ? (
-									<span className="truncate text-xs text-muted-foreground">
-										{t("launchPick.here")}
-									</span>
-								) : games.length ? (
-									<span className="flex items-center gap-1.5 text-xs text-primary-text">
-										<span
-											aria-hidden
-											className="size-1.5 shrink-0 rounded-full bg-primary"
-										/>
-										<span className="truncate">
-											{games.length === 1
-												? t("launchPick.elsewhere", { name: games[0].name })
-												: t("launchPick.elsewhereMany", { count: games.length })}
-										</span>
-									</span>
-								) : (
+					isDisabled={(account) => here(account.id)}
+					onEnter={submit}
+					className="max-h-[268px]"
+				>
+					{(account, checked) => {
+						const games = gamesOfAccount(account.id, store, instanceId);
+						return (
+							<>
+								<AccountAvatar account={account} size={32} surface="dialog" />
+								<span className="flex min-w-0 flex-1 flex-col">
 									<span
 										className={cn(
-											"truncate text-xs",
-											account.needsRelogin
+											"truncate text-sm/5",
+											checked ? "font-semibold" : "font-medium",
+										)}
+									>
+										{account.username}
+									</span>
+									<span
+										className={cn(
+											"truncate text-[13px]/[18px]",
+											account.needsRelogin && !games.length
 												? "text-destructive"
 												: "text-muted-foreground",
 										)}
 									>
-										{accountStatus(account)}
+										{here(account.id)
+											? t("launchPick.here")
+											: games.length === 1
+												? t("launchPick.elsewhere", { name: games[0].name })
+												: games.length
+													? t("launchPick.elsewhereMany", { count: games.length })
+													: accountStatus(account)}
 									</span>
-								)}
-							</span>
-						</label>
-					);
-				})}
-			</RadioGroup>
-
-			{(running || !anyFree) && (
-				<p className="mt-4 flex gap-2 text-[13px]/[18px] text-muted-foreground">
-					<CircleAlert className="mt-px shrink-0 text-warning" />
-					{anyFree ? t("launchPick.copyNote") : t("launchPick.allBusy")}
-				</p>
-			)}
-
-			<div className="mt-6 flex items-center gap-2">
-				<Button
+								</span>
+								{checked && <Check className="size-4 shrink-0" />}
+							</>
+						);
+					}}
+				</PickList>
+				<button
 					type="button"
-					variant="ghost"
-					className="mr-auto"
+					className="flex h-11 shrink-0 items-center gap-3 rounded-lg px-3 text-sm font-medium text-muted-foreground transition-[background-color,color] duration-(--duration-fast) hover:bg-(--row-hover) hover:text-foreground focus-visible:-outline-offset-2"
 					onClick={() => {
 						const target = pick.returnFocus;
 						onDone(() => openAddAccountDialog(target));
 					}}
 				>
-					<UserPlus />
+					<span className="flex w-8 justify-center">
+						<UserPlus className="size-4" />
+					</span>
 					{t("launchPick.addAccount")}
-				</Button>
-				<Button type="button" variant="ghost" onClick={closeLaunchPick}>
-					{t("common.cancel")}
-				</Button>
-				<Button
-					type="submit"
-					aria-disabled={!canPlay || undefined}
-					className="aria-disabled:opacity-50"
-				>
+				</button>
+			</div>
+
+			{(running || !anyFree) && (
+				<Note tone="warning">{anyFree ? t("launchPick.copyNote") : t("launchPick.allBusy")}</Note>
+			)}
+
+			<DialogFooter>
+				<CancelButton onClick={closeLaunchPick}>{t("common.cancel")}</CancelButton>
+				<MainButton type="submit" blocked={!canPlay}>
 					<Play fill="currentColor" />
 					{t("launchPick.play")}
-				</Button>
-			</div>
+				</MainButton>
+			</DialogFooter>
 		</form>
 	);
 }

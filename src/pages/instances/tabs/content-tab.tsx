@@ -1,89 +1,41 @@
 import {
-	ArrowRight,
-	ArrowUpDown,
-	ArrowUpRight,
-	Braces,
 	CircleAlert,
 	Compass,
-	Ellipsis,
-	ExternalLink,
-	FolderOpen,
-	Globe,
 	Info,
 	LoaderCircle,
 	OctagonX,
-	Palette,
 	Plus,
 	Puzzle,
 	RefreshCw,
 	RotateCcw,
-	Sparkles,
-	Trash2,
+	SearchX,
 	WifiOff,
 	type LucideIcon,
 } from "lucide-react";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { AnimatePresence, motion } from "motion/react";
-import { createElement, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import { ProjectIcon } from "@/components/catalog/project-icon";
 import { CenteredState } from "@/components/centered-state";
-import { useScrollContainer } from "@/components/layout/scroll-container";
-import { ManualStrip } from "@/components/manual/manual-strip";
-import { ModpackStrip } from "@/components/modpacks/modpack-strip";
+import { HomePopular } from "@/components/home/home-popular";
+import { ContentGroups, type ContentGroup } from "@/components/instances/content-groups";
+import { ContentTileSkeleton } from "@/components/instances/content-tile";
 import { SearchField } from "@/components/search-field";
 import { Segments } from "@/components/segments";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { TrashDialog } from "@/components/trash-dialog";
 import { Button } from "@/components/ui/button";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuLabel,
-	DropdownMenuSeparator,
-	DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDelayedFlag } from "@/hooks/use-delayed-flag";
-import { usePendingAction } from "@/hooks/use-pending-action";
-import {
-	CONTENT_TYPES,
-	external,
-	type ContentItem,
-	type ContentSource,
-	type ContentType,
-	type FailedSource,
-	type Instance,
-	type InstanceSubfolder,
-} from "@/lib/api";
-import { useAppearance } from "@/lib/appearance";
-import {
-	isSourceEnabled,
-	openProject,
-	setCatalogContext,
-	setCatalogType,
-	SOURCE_NAMES,
-	useSources,
-} from "@/lib/catalog";
+import { ariaSearchShortcuts, useSearchShortcut } from "@/hooks/use-search-shortcut";
+import { CONTENT_TYPES, type ContentItem, type ContentType, type Instance } from "@/lib/api";
+import { isSourceEnabled, setCatalogContext, setCatalogType, SOURCE_NAMES, useSources } from "@/lib/catalog";
 import {
 	checkContentUpdates,
 	loadContent,
-	shortVersion,
 	removeContent,
-	toggleContent,
 	useInstanceContent,
 	useUpdatesCheck,
+	type InstanceContent,
 	type UpdatesCheck,
 } from "@/lib/content";
 import {
@@ -92,139 +44,210 @@ import {
 	sourceTotal,
 	updateAllContent,
 	updateAllKey,
-	updateProjectItem,
 	useInstallUi,
 } from "@/lib/content-install";
+import { itemName, lockText, majoritySource, useContentLock, type ContentLock } from "@/lib/content-view";
 import { useDownloads } from "@/lib/downloads";
 import { errorText } from "@/lib/errors";
 import { formatAgo, formatBytes, formatNumber } from "@/lib/format";
-import { i18n } from "@/lib/i18n";
-import { setContentFilter, useInstancePageState, type ContentFilter } from "@/lib/instance-page";
-import { openInstanceFolder, statusOf, useInstances } from "@/lib/instances";
-import { openManualDialog, useManualPending } from "@/lib/manual";
+import { useHomePopular } from "@/lib/home-popular";
+import {
+	contentHeight,
+	GROUP_HEADER,
+	PANEL_PADDING,
+	popularSlot,
+	shrinkPopular,
+	TILE_GAP,
+	tileLayout,
+	TOOLBAR,
+	trimPopular,
+	type InstanceLayout,
+} from "@/lib/instance-layout";
+import { saveScroll, setContentFilter, useInstancePageState, type ContentFilter } from "@/lib/instance-page";
 import { navigate } from "@/lib/router";
-import { cn } from "@/lib/utils";
-import { ariaDeleteKey, isDeleteKey } from "@/lib/platform";
 
-const TYPE_ICONS: Record<ContentType, LucideIcon> = {
-	mod: Puzzle,
-	resourcepack: Palette,
-	shader: Sparkles,
-	datapack: Braces,
-	world: Globe,
-};
+const NONE: ContentItem[] = [];
+const NO_KEYS: never[] = [];
+/** Пустое состояние, когда под ним «Популярное». */
+const EMPTY_HEIGHT = 208;
+/** Уже — сегменты не помещаются. */
+const SEGMENTS_FROM = 760;
+const MANY_SEGMENTS_FROM = 900;
+const POPULAR_FROM = 760;
 
-const VIRTUAL_FROM = 200;
-/** Строка 56 + линия снизу. */
-const ROW_HEIGHT = 57;
-const HEADER_HEIGHT = 40;
-/** Колонки не уже 480, между ними 32, не больше 3. */
-const MIN_COLUMN = 480;
-const COLUMN_GAP = 32;
-const MAX_COLUMNS = 3;
+type GroupedItems = { updates: ContentItem[]; byType: [ContentType, ContentItem[]][] };
 
-type Lock = "running" | "installing" | null;
-
-type Group = { type: ContentType; items: ContentItem[] };
-
-type Entry =
-	| { kind: "header"; type: ContentType; count: number; first: boolean }
-	| { kind: "row"; type: ContentType; items: ContentItem[] };
-
-type Summary = { count: number; size: number; disabled: number };
-
-function itemName(item: ContentItem) {
-	return item.project?.title ?? item.file;
+function split(items: ContentItem[]): GroupedItems {
+	return {
+		updates: items.filter((item) => item.update),
+		byType: CONTENT_TYPES.map((type): [ContentType, ContentItem[]] => [
+			type,
+			items.filter((item) => item.type === type && !item.update),
+		]).filter(([, list]) => list.length > 0),
+	};
 }
 
-function itemKey(item: ContentItem) {
-	return `${item.type}:${item.world ?? ""}:${item.file}`;
-}
-
-function itemLocation(item: ContentItem): { sub: InstanceSubfolder; file: string } {
-	const sub: InstanceSubfolder =
-		item.type === "mod"
-			? "mods"
-			: item.type === "resourcepack"
-				? "resourcepacks"
-				: item.type === "shader"
-					? "shaderpacks"
-					: item.world
-						? `saves/${item.world}/datapacks`
-						: "datapacks";
-	return { sub, file: item.enabled ? item.file : `${item.file}.disabled` };
-}
-
-function showInFolder(instanceId: string, item: ContentItem) {
-	const { sub, file } = itemLocation(item);
-	void openInstanceFolder(instanceId, sub, file);
-}
-
-function openSite(url: string) {
-	external.open(url).catch((err: unknown) => {
-		console.error("open-url", err);
-		toast.error(i18n.t("common.openLinkFailed"));
-	});
-}
-
-/** У файлов из остальных источников источник пишется в строке. */
-function majoritySource(items: ContentItem[]): ContentSource | null {
-	const counts = new Map<ContentSource, number>();
-	for (const item of items)
-		if (item.project) counts.set(item.project.source, (counts.get(item.project.source) ?? 0) + 1);
-	let best: ContentSource | null = null;
-	for (const [source, count] of counts) if (!best || count > (counts.get(best) ?? 0)) best = source;
-	return best;
-}
-
-export function ContentTab({ instance }: { instance: Instance }) {
-	const { t } = useTranslation();
+export function ContentTab({ instance, layout }: { instance: Instance; layout: InstanceLayout }) {
+	const { t, i18n } = useTranslation();
 	const content = useInstanceContent(instance.id);
 	const check = useUpdatesCheck(instance.id);
 	const page = useInstancePageState();
-	const store = useInstances();
 	const ui = useInstallUi();
 	const downloads = useDownloads();
-	const status = statusOf(instance, store);
-	const lock: Lock =
-		status === "running" || status === "launching"
-			? "running"
-			: status === "queued" || status === "installing"
-				? "installing"
-				: null;
-	const { reduceMotion } = useAppearance();
+	const lock = useContentLock(instance);
+	const sources = useSources().items;
 	const [query, setQuery] = useState("");
 	const [removing, setRemoving] = useState<ContentItem | null>(null);
+	const searchRef = useRef<HTMLInputElement>(null);
+	const ready = content?.status === "ready";
 	const loading = !content || content.status === "loading";
 	const showSkeleton = useDelayedFlag(loading, 150);
-	const sources = useSources().items;
-	const manual = useManualPending(instance.id);
+	const vanilla = instance.loader.kind === "vanilla";
 
 	useEffect(() => {
 		void checkContentUpdates(instance.id);
 	}, [instance.id]);
 
-	const items = content?.status === "ready" ? content.items : [];
-	const counts = new Map<ContentType, number>();
-	for (const item of items) counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
-	const types = CONTENT_TYPES.filter((type) => counts.get(type));
+	const items = ready ? content.items : NONE;
+	const types = useMemo(
+		() => CONTENT_TYPES.filter((type) => items.some((item) => item.type === type)),
+		[items],
+	);
 	const stored = page.filters[instance.id] ?? "all";
 	const filter: ContentFilter = stored !== "all" && types.some((type) => type === stored) ? stored : "all";
-	const updates = items.filter((item) => item.update).length;
-	const majority = majoritySource(items);
-	// Источник выключен: файлы на месте, но обновления не проверяются.
-	const disabledSource = items.find(
-		(item) => item.project && !isSourceEnabled(item.project.source, sources),
-	)?.project?.source;
+	const needle = query.trim().toLocaleLowerCase();
+	useSearchShortcut(searchRef, items.length > 0);
+
+	const all = useMemo(() => split(items), [items]);
+	const sizes = [all.updates.length, ...all.byType.map(([, list]) => list.length)];
+	const sizeKey = sizes.join();
+	const tiles = useMemo(
+		() => tileLayout(layout, sizes),
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[layout.width, layout.height, sizeKey],
+	);
+	const majority = useMemo(() => majoritySource(items), [items]);
+
+	// За одно посещение «Популярное» только ужимается; заново место считается, если изменилось окно.
+	const slotKey = `${layout.width}x${layout.height}`;
+	const [slot, setSlot] = useState<{ key: string; value: ReturnType<typeof popularSlot> } | null>(null);
+	const installing = lock === "installing";
+	if (ready && !installing) {
+		const used = items.length ? TOOLBAR + contentHeight(sizes, tiles) : EMPTY_HEIGHT;
+		if (slot?.key !== slotKey) {
+			const allowed = items.length > 0 || layout.main.width >= POPULAR_FROM;
+			setSlot({ key: slotKey, value: allowed ? popularSlot(layout, used) : null });
+		} else {
+			const value = shrinkPopular(slot.value, layout, used);
+			if (value !== slot.value) setSlot({ key: slotKey, value });
+		}
+	}
+	const popular = useHomePopular(instance, ready && !installing && Boolean(slot?.value));
+	const rect =
+		slot?.value && ready && !installing && popular.status === "ready" && !needle
+			? trimPopular(slot.value, popular.hits.length)
+			: null;
+
+	const matches = useMemo(() => {
+		const collator = new Intl.Collator(i18n.language, { sensitivity: "base", numeric: true });
+		return items
+			.filter(
+				(item) =>
+					!needle ||
+					[item.project?.title, item.project?.author, item.file].some((text) =>
+						text?.toLocaleLowerCase().includes(needle),
+					),
+			)
+			.sort((a, b) => collator.compare(itemName(a), itemName(b)));
+	}, [items, needle, i18n.language]);
+	const shown = useMemo(
+		() => (filter === "all" ? matches : matches.filter((item) => item.type === filter)),
+		[matches, filter],
+	);
+
+	// Пропала последняя видимая плитка, а с ней и список с фокусом.
+	const emptyRef = useRef<HTMLButtonElement>(null);
+	const hadTiles = useRef(false);
+	useEffect(() => {
+		if (shown.length) hadTiles.current = true;
+		if (shown.length || !ready || removing || !hadTiles.current) return;
+		hadTiles.current = false;
+		// Окно удаления, закрываясь, отпускает фокус само.
+		const timer = setTimeout(() => {
+			if (document.activeElement === document.body) (searchRef.current ?? emptyRef.current)?.focus();
+		}, 300);
+		return () => clearTimeout(timer);
+	}, [shown.length, ready, removing]);
+
+	const listRef = useRef<HTMLDivElement>(null);
+	const listKey = `${filter}:${needle}`;
+	const listBefore = useRef(listKey);
+	useLayoutEffect(() => {
+		if (listBefore.current === listKey) return;
+		listBefore.current = listKey;
+		saveScroll(instance.id, "content", 0);
+		if (listRef.current) listRef.current.scrollTop = 0;
+	}, [listKey, instance.id]);
+
+	const checking = check?.status === "checking";
+	const checkedAt = check?.checkedAt ?? null;
+	const updatingAll = Boolean(ui.pending[updateAllKey(instance.id)]);
+	const groups = useMemo(() => {
+		const { updates, byType } = split(shown);
+		const list: ContentGroup[] = [];
+		const summary = (group: ContentItem[]) =>
+			t("content.summary", {
+				count: group.length,
+				size: formatBytes(group.reduce((sum, item) => sum + item.size, 0)),
+			});
+		if (updates.length)
+			list.push({
+				key: "updates",
+				title: t("content.updates"),
+				hint: summary(updates),
+				items: updates,
+				aside: checking ? undefined : (
+					<UpdateAll
+						instanceId={instance.id}
+						checkedAt={checkedAt}
+						pending={updatingAll}
+						lock={lock}
+					/>
+				),
+			});
+		for (const [type, group] of byType) {
+			const disabled = group.filter((item) => !item.enabled).length;
+			list.push({
+				key: type,
+				title: t(`catalog.type.${type}`),
+				hint: summary(group),
+				items: group,
+				aside: disabled > 0 && (
+					<span className="text-[13px]/[18px] text-muted-foreground">
+						{t("content.summaryDisabled", { count: disabled })}
+					</span>
+				),
+			});
+		}
+		if (checking && list.length) list[0].aside = <Checking />;
+		return list;
+	}, [shown, checking, checkedAt, updatingAll, lock, instance.id, t]);
 
 	const add = () => {
-		setCatalogType(filter === "all" ? "mod" : filter);
+		setCatalogType(filter === "all" ? (vanilla ? "resourcepack" : "mod") : filter);
 		setCatalogContext(instance.id, { flash: true });
 		navigate("/catalog");
 	};
 
+	const reset = () => {
+		setQuery("");
+		searchRef.current?.focus();
+	};
+
+	const { height } = layout.main;
+	const listHeight = rect ? rect.top - layout.gap : height;
 	let body: ReactNode;
-	if (content?.status === "error") {
+	if (content?.status === "error")
 		body = (
 			<CenteredState
 				icon={OctagonX}
@@ -240,768 +263,318 @@ export function ContentTab({ instance }: { instance: Instance }) {
 				}
 			/>
 		);
-	} else if (loading) {
-		body = showSkeleton ? <ContentSkeleton /> : null;
-	} else if (!items.length) {
+	else if (loading) body = showSkeleton && <ContentSkeleton layout={layout} />;
+	else if (!items.length)
 		body = (
-			<CenteredState
-				icon={Puzzle}
-				heading="h2"
-				title={t("content.empty.title")}
-				description={t("content.empty.description")}
-				action={
-					<Button variant="outline" onClick={add}>
-						<Compass />
-						{t("content.empty.action")}
-					</Button>
-				}
-			/>
+			<div className="flex flex-1 items-center justify-center">
+				<CenteredState
+					fill={false}
+					icon={Puzzle}
+					heading="h2"
+					title={vanilla ? t("content.empty.titleVanilla") : t("content.empty.title")}
+					description={t("content.empty.description")}
+					action={
+						<Button ref={emptyRef} variant="outline" onClick={add}>
+							<Compass />
+							{t("content.empty.action")}
+						</Button>
+					}
+				/>
+			</div>
 		);
-	} else {
-		const needle = query.trim().toLocaleLowerCase();
-		const matches = items.filter((item) => {
-			if (filter !== "all" && item.type !== filter) return false;
-			if (!needle) return true;
-			return [item.project?.title, item.project?.author, item.file].some((text) =>
-				text?.toLocaleLowerCase().includes(needle),
-			);
-		});
-		const collator = new Intl.Collator(i18n.language, { sensitivity: "base", numeric: true });
-		matches.sort((a, b) => collator.compare(itemName(a), itemName(b)));
-		const groups: Group[] = CONTENT_TYPES.map((type) => ({
-			type,
-			items: matches.filter((item) => item.type === type),
-		})).filter((group) => group.items.length);
-		const summary: Summary = {
-			count: items.length,
-			size: items.reduce((sum, item) => sum + item.size, 0),
-			disabled: items.filter((item) => !item.enabled).length,
-		};
-
-		const renderRow = (item: ContentItem) => (
-			<ContentRow
-				instance={instance}
-				item={item}
-				lock={lock}
-				busy={item.project ? contentBusy(ui, downloads, instance.id, item.project.id) : false}
-				showSource={Boolean(item.project && majority && item.project.source !== majority)}
-				sourceEnabled={!item.project || isSourceEnabled(item.project.source, sources)}
-				onRemove={setRemoving}
-			/>
-		);
-
+	else
 		body = (
 			<>
-				{disabledSource ? (
-					<p className="mt-3 flex items-center gap-1.5 text-[13px]/[18px] text-muted-foreground">
-						<Info className="shrink-0" />
-						{t("content.sourceDisabled", { source: SOURCE_NAMES[disabledSource] })}
-					</p>
-				) : (
-					<UpdatesNotice
-						instanceId={instance.id}
-						check={check}
-						offline={Boolean(content?.offline)}
-						contentFailed={content?.failedSources ?? []}
-						items={items}
-					/>
-				)}
-				{groups.length === 0 ? (
-					<p className="py-10 text-center text-[13px]/[18px] text-muted-foreground">
-						{t("content.notFound")}
-					</p>
-				) : (
-					<ContentList groups={groups} summary={summary} renderRow={renderRow} />
-				)}
-			</>
-		);
-	}
-
-	return (
-		<div className="@container flex flex-1 flex-col">
-			<AnimatePresence initial={false}>
-				{instance.modpack && (
-					<motion.div
-						key="modpack"
-						initial={{ opacity: 0 }}
-						animate={{ opacity: 1 }}
-						exit={{ opacity: 0 }}
-						transition={{ duration: reduceMotion ? 0 : 0.12 }}
-					>
-						<ModpackStrip instance={instance} link={instance.modpack} />
-					</motion.div>
-				)}
-				{manual.length > 0 && (
-					<motion.div
-						key="manual"
-						initial={{ opacity: 0 }}
-						animate={{ opacity: 1 }}
-						exit={{ opacity: 0 }}
-						transition={{ duration: reduceMotion ? 0 : 0.12 }}
-					>
-						<ManualStrip
-							count={manual.length}
-							onOpen={(target) => void openManualDialog(instance.id, undefined, target)}
+				<div className="mb-2 flex h-9 shrink-0 items-center gap-2">
+					{types.length > 1 && (
+						<TypeFilter
+							value={filter}
+							types={types}
+							items={items}
+							compact={
+								layout.main.width < SEGMENTS_FROM ||
+								(types.length > 3 && layout.main.width < MANY_SEGMENTS_FROM)
+							}
+							onChange={(value) => setContentFilter(instance.id, value)}
 						/>
-					</motion.div>
-				)}
-			</AnimatePresence>
-			{content?.status === "ready" && items.length > 0 && (
-				<div className="flex flex-wrap items-center gap-3">
+					)}
 					<SearchField
 						value={query}
 						onChange={setQuery}
 						placeholder={t("content.search")}
-						className="w-65"
+						inputRef={searchRef}
+						keyShortcuts={ariaSearchShortcuts}
+						className="min-w-0 flex-1"
 					/>
-					{types.length > 1 && (
-						<Segments
-							label={t("content.typeLabel")}
-							value={filter}
-							onChange={(value) => setContentFilter(instance.id, value as ContentFilter)}
-							layoutId="content-type"
-							options={[
-								{
-									value: "all",
-									content: <SegmentLabel label={t("content.all")} count={items.length} />,
-								},
-								...types.map((type) => ({
-									value: type,
-									content: (
-										<SegmentLabel
-											label={t(`catalog.type.${type}`)}
-											count={counts.get(type) ?? 0}
-										/>
-									),
-								})),
-							]}
-						/>
-					)}
-					<div className="ml-auto flex items-center gap-2">
-						<UpdateAllButton
-							instanceId={instance.id}
-							count={updates}
-							checking={check?.status === "checking"}
-							checkedAt={check?.checkedAt ?? null}
-							pending={Boolean(ui.pending[updateAllKey(instance.id)])}
-							lock={lock}
-						/>
-						<Button variant="outline" onClick={add}>
-							<Plus />
-							{t("content.add")}
-						</Button>
-					</div>
+					<Button variant="outline" className="shrink-0" onClick={add}>
+						<Plus />
+						{t("content.add")}
+					</Button>
 				</div>
+				<CatalogNotice instanceId={instance.id} content={content} check={check} />
+				<p role="status" className="sr-only">
+					{needle ? t("content.found", { count: shown.length }) : ""}
+				</p>
+				{shown.length ? (
+					<ContentGroups
+						scrollRef={listRef}
+						instance={instance}
+						groups={groups}
+						tiles={tiles}
+						collapsed={page.collapsed[instance.id] ?? NO_KEYS}
+						searching={Boolean(needle)}
+						data={{
+							lock,
+							majority,
+							busy: (item) =>
+								item.project
+									? contentBusy(ui, downloads, instance.id, item.project.id)
+									: false,
+							sourceEnabled: (item) =>
+								!item.project || isSourceEnabled(item.project.source, sources),
+							onRemove: setRemoving,
+						}}
+					/>
+				) : (
+					<CenteredState
+						icon={SearchX}
+						heading="h2"
+						title={t("content.noResults")}
+						description={t("content.byQuery", { query: query.trim() })}
+						action={
+							<>
+								<Button variant="outline" onClick={reset}>
+									{t("instances.search.reset")}
+								</Button>
+								{matches.length > 0 && (
+									<Button
+										variant="outline"
+										onClick={() => {
+											setContentFilter(instance.id, "all");
+											searchRef.current?.focus();
+										}}
+									>
+										{t("instances.search.everywhere")}
+									</Button>
+								)}
+							</>
+						}
+					/>
+				)}
+			</>
+		);
+
+	return (
+		<>
+			<div className="flex flex-col" style={{ height: listHeight }}>
+				{body}
+			</div>
+			{rect && (
+				<HomePopular
+					state={popular}
+					layout={{ padding: PANEL_PADDING, projectIcon: 40 }}
+					rect={rect}
+				/>
 			)}
-			{body}
-			<RemoveDialog instanceId={instance.id} item={removing} onClose={() => setRemoving(null)} />
-		</div>
+			<TrashDialog
+				open={removing !== null}
+				onClose={() => setRemoving(null)}
+				title={t("content.remove.title", { name: removing ? itemName(removing) : "" })}
+				description={removing?.file ?? ""}
+				remove={async (allowPermanent) =>
+					removing ? removeContent(instance.id, [removing], allowPermanent) : null
+				}
+			/>
+		</>
 	);
 }
 
-/** Пока идёт проверка, прошлый результат не показывается: рядом уже «Проверяем…». */
-function UpdatesNotice({
-	instanceId,
-	check,
-	offline,
-	contentFailed,
+function TypeFilter({
+	value,
+	types,
 	items,
+	compact,
+	onChange,
 }: {
-	instanceId: string;
-	check: UpdatesCheck | null;
-	offline: boolean;
-	contentFailed: FailedSource[];
+	value: ContentFilter;
+	types: ContentType[];
 	items: ContentItem[];
+	compact: boolean;
+	onChange: (value: ContentFilter) => void;
 }) {
 	const { t } = useTranslation();
-	if (check?.status === "checking") return null;
-	// Свежая проверка обновлений важнее того, что ядро видело при чтении списка.
-	const failed = check?.status === "done" ? check.failedSources : check ? [] : contentFailed;
-	const error = check?.status === "error" ? check.error : null;
-	const timeout = error?.code === "source_unavailable" && error.details === "timeout";
-	const network = error?.code === "network";
-	// Удачная проверка значит, что сеть есть: прежний признак `offline` уже не важен.
-	const noNetwork = network || (!error && offline && check?.status !== "done");
-	let text: string | null = null;
-	let Icon = WifiOff;
-	if (error && !network) {
-		Icon = CircleAlert;
-		text = timeout
-			? t("content.sourcesTimeout")
-			: t("content.updatesFailed", { error: errorText(error) });
-	} else if (failed.length) {
-		text = failuresText(failed, (source) => sourceTotal(items, source, "check"), "check");
-	} else if (noNetwork) text = t("content.offline");
-	if (!text) return null;
+	const options = [
+		{ value: "all", label: t("content.all"), count: items.length },
+		...types.map((type) => ({
+			value: type as string,
+			label: t(`catalog.type.${type}`),
+			count: items.filter((item) => item.type === type).length,
+		})),
+	];
+	const change = (next: string) => onChange(next as ContentFilter);
+	if (!compact)
+		return (
+			<Segments
+				label={t("content.typeLabel")}
+				value={value}
+				onChange={change}
+				layoutId="content-type"
+				options={options.map(({ value, label, count }) => ({
+					value,
+					content: (
+						<span className="flex items-center gap-1.5">
+							{label}
+							<span className="text-muted-foreground tabular-nums">{formatNumber(count)}</span>
+						</span>
+					),
+				}))}
+			/>
+		);
 	return (
-		<div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]/[18px] text-muted-foreground">
-			<span className="flex min-w-0 items-center gap-1.5">
-				<Icon className="shrink-0" />
-				<span className="min-w-0">{text}</span>
-			</span>
-			<Button variant="outline" size="sm" onClick={() => void checkContentUpdates(instanceId, true)}>
-				<RotateCcw />
-				{t("common.retry")}
-			</Button>
-		</div>
+		<Select value={value} onValueChange={change}>
+			<SelectTrigger aria-label={t("content.typeLabel")} className="w-31 shrink-0">
+				<SelectValue />
+			</SelectTrigger>
+			<SelectContent>
+				{options.map(({ value, label, count }) => (
+					<SelectItem key={value} value={value}>
+						{`${label} · ${formatNumber(count)}`}
+					</SelectItem>
+				))}
+			</SelectContent>
+		</Select>
 	);
 }
 
-function SegmentLabel({ label, count }: { label: string; count: number }) {
+function Checking() {
+	const { t } = useTranslation();
 	return (
-		<span className="flex items-center gap-1.5">
-			{label}
-			<span className="text-muted-foreground tabular-nums">{formatNumber(count)}</span>
+		<span role="status" className="flex items-center gap-1.5 text-[13px]/[18px] text-muted-foreground">
+			<LoaderCircle className="animate-spin" />
+			{t("content.checking")}
 		</span>
 	);
 }
 
-function lockText(lock: Lock) {
-	return lock === "running" ? i18n.t("content.gameRunning") : i18n.t("catalog.install.waitInstance");
-}
-
-/** Обёртка `span`, чтобы подсказка не перезаписала `data-state` у Switch. */
-function Hint({ text, children }: { text: string | null; children: ReactNode }) {
-	if (!text) return children;
-	return (
-		<Tooltip>
-			<TooltipTrigger asChild>
-				<span className="inline-flex">{children}</span>
-			</TooltipTrigger>
-			<TooltipContent>{text}</TooltipContent>
-		</Tooltip>
-	);
-}
-
-function UpdateAllButton({
+function UpdateAll({
 	instanceId,
-	count,
-	checking,
 	checkedAt,
 	pending,
 	lock,
 }: {
 	instanceId: string;
-	count: number;
-	checking: boolean;
 	checkedAt: number | null;
 	pending: boolean;
-	lock: Lock;
+	lock: ContentLock;
 }) {
 	const { t } = useTranslation();
-	if (checking) {
-		return (
-			<Button variant="outline" aria-disabled className="pointer-events-none text-muted-foreground">
-				<LoaderCircle className="animate-spin" />
-				{t("content.checking")}
-			</Button>
-		);
-	}
-	if (!count) return null;
-	const hint = lock
-		? lockText(lock)
-		: checkedAt
-			? t("content.checkedAt", { when: formatAgo(checkedAt) })
-			: null;
 	const disabled = Boolean(lock) || pending;
+	const hint = lockText(lock) ?? (checkedAt ? t("content.checkedAt", { when: formatAgo(checkedAt) }) : "");
 	return (
-		<Hint text={hint}>
-			<Button
-				variant="outline"
-				aria-disabled={disabled || undefined}
-				className="aria-disabled:opacity-60"
-				onClick={() => {
-					if (!disabled) void updateAllContent(instanceId);
-				}}
-			>
-				{pending ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-				{t("content.updateAll", { count })}
-			</Button>
-		</Hint>
-	);
-}
-
-/** Целая ширина колонок, как в `PixelGrid`. */
-function useColumns(node: HTMLElement | null) {
-	const [layout, setLayout] = useState<{ count: number; width: number } | null>(null);
-	useEffect(() => {
-		if (!node) return;
-		const observer = new ResizeObserver(([entry]) => {
-			const total = entry.contentRect.width;
-			const count = Math.min(
-				MAX_COLUMNS,
-				Math.max(1, Math.floor((total + COLUMN_GAP) / (MIN_COLUMN + COLUMN_GAP))),
-			);
-			const width = Math.max(0, Math.floor((total - COLUMN_GAP * (count - 1)) / count));
-			setLayout((prev) => (prev?.count === count && prev.width === width ? prev : { count, width }));
-		});
-		observer.observe(node);
-		return () => observer.disconnect();
-	}, [node]);
-	return layout;
-}
-
-function GroupHeader({
-	type,
-	count,
-	summary,
-}: {
-	type: ContentType;
-	count: number;
-	summary: Summary | null;
-}) {
-	const { t } = useTranslation();
-	return (
-		<div className="flex h-10 items-end gap-2 border-b pb-2">
-			<h3 className="text-sm/5 font-semibold">{t(`catalog.type.${type}`)}</h3>
-			<span className="text-[13px]/[18px] text-muted-foreground tabular-nums">
-				{formatNumber(count)}
-			</span>
-			{summary && (
-				<span className="ml-auto truncate text-[13px]/[18px] text-muted-foreground tabular-nums">
-					{t("content.summary", { count: summary.count, size: formatBytes(summary.size) })}
-					{summary.disabled > 0 &&
-						` · ${t("content.summaryDisabled", { count: summary.disabled })}`}
-				</span>
-			)}
-		</div>
-	);
-}
-
-/** Порядок — слева направо, потом вниз. */
-function ContentList({
-	groups,
-	summary,
-	renderRow,
-}: {
-	groups: Group[];
-	summary: Summary;
-	renderRow: (item: ContentItem) => ReactNode;
-}) {
-	const [node, setNode] = useState<HTMLDivElement | null>(null);
-	const layout = useColumns(node);
-	const columns = layout?.count ?? 1;
-	const template = layout ? `repeat(${columns}, ${layout.width}px)` : "minmax(0, 1fr)";
-	const rows = groups.reduce((sum, group) => sum + group.items.length, 0);
-
-	const entries: Entry[] = [];
-	groups.forEach((group, index) => {
-		entries.push({ kind: "header", type: group.type, count: group.items.length, first: index === 0 });
-		for (let i = 0; i < group.items.length; i += columns)
-			entries.push({ kind: "row", type: group.type, items: group.items.slice(i, i + columns) });
-	});
-
-	const renderEntry = (entry: Entry) =>
-		entry.kind === "header" ? (
-			<GroupHeader
-				type={entry.type}
-				count={entry.count}
-				summary={entry.first && columns > 1 ? summary : null}
-			/>
-		) : (
-			<div className="grid gap-x-8" style={{ gridTemplateColumns: template }}>
-				{entry.items.map((item) => (
-					<div key={itemKey(item)} className="min-w-0 border-b">
-						{renderRow(item)}
-					</div>
-				))}
-			</div>
-		);
-
-	return (
-		<div ref={setNode} className="mt-1">
-			{rows > VIRTUAL_FROM ? (
-				<VirtualEntries entries={entries} render={renderEntry} />
-			) : (
-				groups.map((group, index) => (
-					<section key={group.type} className={cn(index > 0 && "mt-2")}>
-						<GroupHeader
-							type={group.type}
-							count={group.items.length}
-							summary={index === 0 && columns > 1 ? summary : null}
-						/>
-						<div className="grid gap-x-8" style={{ gridTemplateColumns: template }}>
-							{group.items.map((item) => (
-								<div key={itemKey(item)} className="min-w-0 border-b">
-									{renderRow(item)}
-								</div>
-							))}
-						</div>
-					</section>
-				))
-			)}
-		</div>
-	);
-}
-
-function ContentRow({
-	instance,
-	item,
-	lock,
-	busy,
-	showSource,
-	sourceEnabled,
-	onRemove,
-}: {
-	instance: Instance;
-	item: ContentItem;
-	lock: Lock;
-	busy: boolean;
-	showSource: boolean;
-	/** Источник выключен — вместо нашей страницы «Открыть на сайте». */
-	sourceEnabled: boolean;
-	onRemove: (item: ContentItem) => void;
-}) {
-	const { t } = useTranslation();
-	const pending = usePendingAction();
-	const project = item.project;
-	const name = itemName(item);
-	const locked = lock !== null;
-	const hint = locked ? lockText(lock) : null;
-	const dim = !item.enabled && "opacity-50";
-	const size = formatBytes(item.size);
-	// В сборке из модпака помечаем файлы, которые добавил пользователь.
-	const fromPack = Boolean(instance.modpack);
-	const mine = fromPack && !item.fromModpack ? t("modpack.addedByYou") : null;
-	const subtitle = project
-		? [project.author, showSource ? SOURCE_NAMES[project.source] : null, size, mine]
-				.filter(Boolean)
-				.join(" · ")
-		: item.world
-			? [t("content.inWorld", { world: item.world }), size, mine].filter(Boolean).join(" · ")
-			: fromPack && item.fromModpack
-				? size
-				: t("content.manualSize", { size });
-
-	const siteUrl = project && !sourceEnabled ? project.url : null;
-	const update = item.update;
-	const viaHint =
-		update?.via && project
-			? t("content.updateViaHint", {
-					via: SOURCE_NAMES[update.via],
-					source: SOURCE_NAMES[project.source],
-				})
-			: null;
-	const updateText = update
-		? update.siteOnly
-			? t("content.updateSiteOnly", { version: update.number })
-			: t("content.updateTo", { version: update.number })
-		: "";
-	const updateHint = viaHint ? `${updateText}. ${viaHint}` : updateText;
-	const open = () => {
-		if (siteUrl) openSite(siteUrl);
-		else if (project && sourceEnabled) openProject({ source: project.source, id: project.id }, item.type);
-		else showInFolder(instance.id, item);
-	};
-
-	return (
-		<div
-			className="relative -mx-3 flex h-14 items-center gap-3 rounded-lg px-3 transition-colors duration-(--duration-fast) ease-out hover:bg-accent"
-			onKeyDown={(event) => {
-				if (!isDeleteKey(event) || locked) return;
-				if ((event.target as HTMLElement).closest("[role=menu]")) return;
-				event.preventDefault();
-				onRemove(item);
-			}}
-		>
-			<button
-				type="button"
-				aria-keyshortcuts={ariaDeleteKey}
-				className="relative -my-1 -ml-1 flex min-w-0 flex-1 items-center gap-3 rounded-md border border-transparent py-1 pl-1 text-left"
-				onClick={open}
-			>
-				{project ? (
-					<ProjectIcon url={project.iconUrl} type={item.type} size={40} className={cn(dim)} />
-				) : (
-					<span
-						aria-hidden
-						className={cn(
-							"flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground",
-							dim,
-						)}
-					>
-						{createElement(TYPE_ICONS[item.type])}
-					</span>
-				)}
-				<span className={cn("min-w-0 flex-1", dim)}>
-					<span className="flex min-w-0 items-baseline gap-2">
-						<span className="truncate text-sm/5 font-semibold">{name}</span>
-						{project && <VersionText item={item} game={instance.gameVersion} />}
-					</span>
-					<span className="block truncate text-[13px]/[18px] text-muted-foreground">
-						{subtitle}
-					</span>
-				</span>
-			</button>
-			<span className="flex w-8 shrink-0">
-				{update && project && (
-					<Hint text={hint ?? updateHint}>
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							aria-label={updateHint}
-							aria-disabled={locked || busy || undefined}
-							className="text-primary-text aria-disabled:opacity-60"
-							onClick={(e) => {
-								if (!locked && !busy)
-									void updateProjectItem(instance.id, item, e.currentTarget);
-							}}
-						>
-							{busy ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-						</Button>
-					</Hint>
-				)}
-			</span>
-			<span className="flex shrink-0">
-				<Hint text={hint ?? (item.enabled ? t("content.disable") : t("content.enable"))}>
-					<Switch
-						checked={item.enabled}
-						aria-label={
-							item.enabled
-								? t("content.enabledAria", { name })
-								: t("content.disabledAria", { name })
-						}
-						aria-disabled={locked || undefined}
-						className="aria-disabled:opacity-50"
-						onCheckedChange={(checked) => {
-							if (!locked) void toggleContent(instance.id, item, checked);
-						}}
-					/>
-				</Hint>
-			</span>
-			<DropdownMenu>
-				<DropdownMenuTrigger asChild>
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						aria-label={t("content.menu.label", { name })}
-						className="shrink-0 aria-expanded:bg-accent"
-					>
-						<Ellipsis />
-					</Button>
-				</DropdownMenuTrigger>
-				<DropdownMenuContent align="end" className="w-64" onCloseAutoFocus={pending.onCloseAutoFocus}>
-					<DropdownMenuLabel className="font-normal">
-						<span className="block truncate text-[13px]/[18px] font-semibold">{item.file}</span>
-						<span className="block truncate text-[13px]/[18px] text-muted-foreground">
-							{`${project ? SOURCE_NAMES[project.source] : t("content.source.file")} · ${size}`}
-						</span>
-						{viaHint && (
-							<span className="mt-1 block text-[13px]/[18px] whitespace-normal text-muted-foreground">
-								{viaHint}
-							</span>
-						)}
-					</DropdownMenuLabel>
-					<DropdownMenuSeparator />
-					{update?.siteOnly && project && (
-						<DropdownMenuItem
-							disabled={locked || busy}
-							onSelect={() => pending.defer(() => void updateProjectItem(instance.id, item))}
-						>
-							<ExternalLink />
-							{t("content.menu.updateOnSite", { version: update.number })}
-						</DropdownMenuItem>
-					)}
-					{project && siteUrl && (
-						<DropdownMenuItem onSelect={() => openSite(siteUrl)}>
-							<ExternalLink />
-							{t("content.menu.openOnSite")}
-						</DropdownMenuItem>
-					)}
-					{project && sourceEnabled && (
-						<DropdownMenuItem onSelect={() => pending.defer(open)}>
-							<ArrowUpRight />
-							{t("content.menu.open")}
-						</DropdownMenuItem>
-					)}
-					{project && sourceEnabled && (
-						<DropdownMenuItem
-							onSelect={() =>
-								pending.defer(() =>
-									openProject({ source: project.source, id: project.id }, item.type, {
-										tab: "versions",
-									}),
-								)
-							}
-						>
-							<ArrowUpDown />
-							{t("content.menu.otherVersion")}
-						</DropdownMenuItem>
-					)}
-					<DropdownMenuItem onSelect={() => showInFolder(instance.id, item)}>
-						<FolderOpen />
-						{t("content.menu.showInFolder")}
-					</DropdownMenuItem>
-					<DropdownMenuSeparator />
-					<DropdownMenuItem
-						variant="destructive"
-						disabled={locked}
-						onSelect={() => pending.defer(() => onRemove(item))}
-					>
-						<Trash2 />
-						{t("content.menu.remove")}
-					</DropdownMenuItem>
-				</DropdownMenuContent>
-			</DropdownMenu>
-		</div>
-	);
-}
-
-function VersionText({ item, game }: { item: ContentItem; game: string }) {
-	const { t } = useTranslation();
-	const project = item.project;
-	if (!project) return null;
-	const short = shortVersion(project.versionNumber, game);
-	const via = item.update?.via ?? null;
-	const channel = item.update?.channel;
-	const unstable = channel === "beta" || channel === "alpha" ? channel : null;
-	return (
-		<Tooltip>
+		<Tooltip open={hint ? undefined : false}>
 			<TooltipTrigger asChild>
-				<span className="flex shrink-0 items-center gap-1 text-[13px]/[18px] font-normal text-muted-foreground">
-					<span>{short}</span>
-					{item.update && (
-						<>
-							<ArrowRight />
-							<span className="text-primary-text">
-								{shortVersion(item.update.number, game)}
-							</span>
-							{unstable && (
-								<span className="text-warning">{t(`content.updateChannel.${unstable}`)}</span>
-							)}
-							{via && <span>{t("content.updateVia", { source: SOURCE_NAMES[via] })}</span>}
-						</>
-					)}
-				</span>
+				<Button
+					variant="outline"
+					size="sm"
+					aria-disabled={disabled || undefined}
+					className="focus-visible:-outline-offset-2 aria-disabled:cursor-default aria-disabled:opacity-45"
+					onClick={() => {
+						if (!disabled) void updateAllContent(instanceId);
+					}}
+				>
+					{pending ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+					{t("content.updateAllShort")}
+				</Button>
 			</TooltipTrigger>
-			<TooltipContent className="max-w-80">
-				{t("content.versionHint", { version: project.versionNumber, file: item.file })}
-				{via && (
-					<span className="mt-1 block">
-						{t("content.updateViaHint", {
-							via: SOURCE_NAMES[via],
-							source: SOURCE_NAMES[project.source],
-						})}
-					</span>
-				)}
-			</TooltipContent>
+			<TooltipContent>{hint}</TooltipContent>
 		</Tooltip>
 	);
 }
 
-function VirtualEntries({ entries, render }: { entries: Entry[]; render: (entry: Entry) => ReactNode }) {
-	const scrollRef = useScrollContainer();
-	const listRef = useRef<HTMLDivElement>(null);
-	const [margin, setMargin] = useState(0);
+/** Каталог выключен или не ответил: обновления проверены не у всех. */
+function CatalogNotice({
+	instanceId,
+	content,
+	check,
+}: {
+	instanceId: string;
+	content: InstanceContent;
+	check: UpdatesCheck | null;
+}) {
+	const { t } = useTranslation();
+	const sources = useSources().items;
+	const { items } = content;
+	const disabled = items.find((item) => item.project && !isSourceEnabled(item.project.source, sources))
+		?.project?.source;
 
-	useLayoutEffect(() => {
-		const main = scrollRef.current;
-		const list = listRef.current;
-		if (!main || !list) return;
-		setMargin(list.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop);
-	}, [scrollRef]);
-
-	// Компилятор React не мемоизирует компонент с виртуализатором — так и нужно.
-	// eslint-disable-next-line react-hooks/incompatible-library
-	const virtualizer = useVirtualizer({
-		count: entries.length,
-		getScrollElement: () => scrollRef.current,
-		estimateSize: (index) => (entries[index].kind === "header" ? HEADER_HEIGHT : ROW_HEIGHT),
-		overscan: 8,
-		scrollMargin: margin,
-		getItemKey: (index) => {
-			const entry = entries[index];
-			return entry.kind === "header" ? `h:${entry.type}` : `r:${itemKey(entry.items[0])}`;
-		},
-	});
-
+	let text: string | null = null;
+	let Icon: LucideIcon = WifiOff;
+	if (disabled) {
+		Icon = Info;
+		text = t("content.sourceDisabled", { source: SOURCE_NAMES[disabled] });
+	} else if (check?.status !== "checking") {
+		// Свежая проверка обновлений важнее того, что ядро видело при чтении списка.
+		const failed =
+			check?.status === "done" ? check.failedSources : check ? [] : (content.failedSources ?? []);
+		const error = check?.status === "error" ? check.error : null;
+		const network = error?.code === "network";
+		if (error && !network) {
+			Icon = CircleAlert;
+			text =
+				error.code === "source_unavailable" && error.details === "timeout"
+					? t("content.sourcesTimeout")
+					: t("content.updatesFailed", { error: errorText(error) });
+		} else if (failed.length)
+			text = failuresText(failed, (source) => sourceTotal(items, source, "check"), "check");
+		// Удачная проверка значит, что сеть есть: прежний признак `offline` уже не важен.
+		else if (network || (content.offline && check?.status !== "done")) text = t("content.offline");
+	}
+	if (!text) return null;
 	return (
-		<div ref={listRef} className="relative" style={{ height: virtualizer.getTotalSize() }}>
-			{virtualizer.getVirtualItems().map((row) => (
-				<div
-					key={row.key}
-					className="absolute inset-x-0 top-0"
-					style={{
-						height: row.size,
-						transform: `translateY(${row.start - virtualizer.options.scrollMargin}px)`,
-					}}
+		<div className="flex h-8 shrink-0 items-center gap-1.5 text-[13px]/[18px] text-muted-foreground">
+			<Icon className="shrink-0" />
+			<span className="min-w-0 truncate" title={text}>
+				{text}
+			</span>
+			{!disabled && (
+				<Button
+					variant="ghost"
+					size="sm"
+					className="shrink-0 focus-visible:-outline-offset-2"
+					onClick={() => void checkContentUpdates(instanceId, true)}
 				>
-					{render(entries[row.index])}
-				</div>
-			))}
+					<RotateCcw />
+					{t("common.retry")}
+				</Button>
+			)}
 		</div>
 	);
 }
 
-function RemoveDialog({
-	instanceId,
-	item,
-	onClose,
-}: {
-	instanceId: string;
-	item: ContentItem | null;
-	onClose: () => void;
-}) {
-	const { t } = useTranslation();
-	const [busy, setBusy] = useState(false);
-	// Название держим, пока диалог закрывается.
-	const [shown, setShown] = useState<ContentItem | null>(item);
-	if (item && item !== shown) setShown(item);
-	const name = shown ? itemName(shown) : "";
-
-	const confirm = async () => {
-		if (!shown || busy) return;
-		setBusy(true);
-		const ok = await removeContent(instanceId, [shown]);
-		setBusy(false);
-		if (ok) onClose();
-	};
-
+export function ContentSkeleton({ layout }: { layout: InstanceLayout }) {
+	const { columns, column } = tileLayout(layout, []);
+	const { height } = layout.main;
+	const step = 48 + TILE_GAP;
+	const rows = Math.ceil((height - TOOLBAR - GROUP_HEADER) / step);
 	return (
-		<AlertDialog
-			open={item !== null}
-			onOpenChange={(open) => {
-				if (!open && !busy) onClose();
-			}}
-		>
-			<AlertDialogContent className="max-w-[400px] gap-6 sm:max-w-[400px] data-[size=default]:sm:max-w-[400px]">
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle className="break-words">
-						{t("content.remove.title", { name })}
-					</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{t("content.remove.description")}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus disabled={busy}>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button variant="destructive" disabled={busy} onClick={() => void confirm()}>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{t("common.remove")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
-	);
-}
-
-function ContentSkeleton() {
-	return (
-		<div aria-busy className="mt-1">
-			<div className="flex h-10 items-end border-b pb-2">
-				<Skeleton className="h-4 w-28" />
+		<div aria-busy className="relative overflow-clip" style={{ height }}>
+			<div className="flex h-9 items-center gap-2">
+				<Skeleton className="h-9 w-31 rounded-lg" />
+				<Skeleton className="h-9 flex-1 rounded-lg" />
+				<Skeleton className="h-9 w-28 rounded-lg" />
 			</div>
-			{Array.from({ length: 8 }, (_, i) => (
-				<div key={i} className="flex h-[57px] items-center gap-3 border-b">
-					<Skeleton className="size-10 rounded-lg" />
-					<div className="flex flex-1 flex-col gap-1.5">
-						<Skeleton className="h-4 w-48" />
-						<Skeleton className="h-3 w-32" />
-					</div>
-					<Skeleton className="h-5 w-9" />
-				</div>
+			<Skeleton className="mt-[17px] h-4 w-36" />
+			{Array.from({ length: rows * columns }, (_, i) => (
+				<ContentTileSkeleton
+					key={i}
+					icon={32}
+					style={{
+						left: (i % columns) * (column + TILE_GAP),
+						top: TOOLBAR + GROUP_HEADER + Math.floor(i / columns) * step,
+						width: column,
+						height: 48,
+					}}
+				/>
 			))}
 		</div>
 	);

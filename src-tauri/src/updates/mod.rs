@@ -1,6 +1,7 @@
 //! Обновление с GitHub Releases. Плагин проверяет подпись и запускает установщик,
 //! а пакет качаем сами (`fetch.rs`) — с докачкой и замером скорости.
 
+mod accept;
 mod fetch;
 mod state;
 
@@ -413,6 +414,8 @@ pub async fn app_update_check<R: Runtime>(
 	app: AppHandle<R>,
 	state: State<'_, Updates>,
 ) -> Result<Option<UpdateInfo>, AppError> {
+	// Интерфейс зовёт эту команду сразу после первого кадра.
+	accept::window_is_alive();
 	if !enabled() {
 		return Ok(None);
 	}

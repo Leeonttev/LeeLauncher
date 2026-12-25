@@ -1,5 +1,5 @@
-import { useEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { useSyncExternalStore } from "react";
+import { toast } from "@/lib/toast";
 import { getAccounts, lastAccountId, onAccountLogin, reloadAccounts } from "@/lib/accounts";
 import {
 	skinsApi,
@@ -22,15 +22,12 @@ import { readStorage, writeStorage } from "@/lib/storage";
 const NO_ACCOUNT = "";
 /** Ядро пропускает смену скина не чаще раза в 10 с. */
 const WEAR_PAUSE_SECONDS = 10;
-const CELEBRATION_MS = 1200;
-const WORN_HINT_MS = 5000;
 /** Сколько новые карточки помнят, что появились от действия пользователя. */
 const FRESH_MS = 600;
-/** Потом голова берётся с mc-heads.net; поздний ответ всё равно применится. */
+/** Поздний ответ всё равно применится. */
 const WORN_WAIT_MS = 5000;
 const MODEL_SAVE_DELAY = 300;
 export const SKIN_NAME_MAX = 48;
-export const SEARCH_FROM = 12;
 
 /** Только в памяти. `skinId: null` — текущий скин; поля `model`/`capeId` нет — как в профиле, `capeId: null` — без плаща. */
 export type SkinDraft = { skinId: string | null; model?: SkinModel; capeId?: string | null };
@@ -43,7 +40,6 @@ export type ProfileState = {
 };
 
 export type WornView = {
-	/** Пока `loading`, голова — скелетон, запроса к mc-heads.net нет. */
 	status: "loading" | "ready" | "error";
 	map: Record<string, WornSkin>;
 };
@@ -86,9 +82,8 @@ export type SkinsStore = {
 	waits: Record<string, number>;
 	/** Mojang отверг и свежий токен: флага `needsRelogin` в ядре в этом случае нет. */
 	relogin: Record<string, true>;
-	celebration: { seq: number; accountId: string } | null;
-	/** Аккаунт, на который только что надели скин: под кнопкой подсказка про игру. */
-	wornHint: string | null;
+	/** Итог смены на открытой странице: его читает кнопка, тоста нет. */
+	done: string | null;
 	addedSeq: number;
 	/** Добавлены пользователем только что: только они появляются с анимацией. */
 	fresh: string[];
@@ -114,8 +109,7 @@ let state: SkinsStore = {
 	resetting: {},
 	waits: {},
 	relogin: {},
-	celebration: null,
-	wornHint: null,
+	done: null,
 	addedSeq: 0,
 	fresh: [],
 	dialogs: { kind: null, session: 0 },
@@ -137,13 +131,14 @@ export function useSkins(): SkinsStore {
 	return useSyncExternalStore(subscribe, () => state);
 }
 
-/**
- * Только записи: аватар не должен перерисовываться от каждой примерки.
- * Чтение запускается с первой головы, а не только из оболочки (после HMR оболочка его не повторит).
- */
-export function useWornSkins(): WornView {
-	useEffect(ensureWorn, []);
-	return useSyncExternalStore(subscribe, () => state.worn);
+/** Только записи, без сети. Чтение запускается с первой подписки, а не только из оболочки. */
+export function subscribeWornSkins(listener: () => void): () => void {
+	ensureWorn();
+	return subscribe(listener);
+}
+
+export function getWornSkins(): Record<string, WornSkin> {
+	return state.worn.map;
 }
 
 let librarySeq = 0;
@@ -244,13 +239,13 @@ export function initSkins() {
 
 let wornStarted = false;
 
-/** Один раз за жизнь модуля; не ответил за 5 с — головы идут по прежней цепочке, без вечного скелетона. */
+/** Один раз за жизнь модуля; не ответил за 5 с — считаем, что записей нет. */
 function ensureWorn() {
 	if (wornStarted) return;
 	wornStarted = true;
 	setTimeout(() => {
 		if (state.worn.status !== "loading") return;
-		console.warn("skins_worn не ответил: голова — из прежней цепочки");
+		console.warn("skins_worn не ответил");
 		set({ worn: { status: "error", map: {} } });
 	}, WORN_WAIT_MS);
 	void loadWorn();
@@ -274,6 +269,7 @@ function nextProfileSeq(accountId: string) {
 
 export function setSkinsPageAccount(accountId: string | null) {
 	pageAccount = accountId;
+	if (state.done) set({ done: null });
 }
 
 function applyProfile(accountId: string, profile: SkinProfile) {
@@ -415,6 +411,8 @@ function setDraft(key: string, draft: SkinDraft | null) {
 	const drafts = { ...state.drafts };
 	if (draft && !isEmptyDraft(draft)) drafts[key] = draft;
 	else delete drafts[key];
+	// Примеряют другое: «Повторить» из прежнего тоста надело бы не то.
+	toast.clear(toastKey(key));
 	set({ drafts });
 }
 
@@ -651,23 +649,10 @@ function startWait(accountId: string, seconds: number) {
 	waitTimer ??= setInterval(refreshWaits, 1000);
 }
 
-let celebrationSeq = 0;
-let celebrationTimer: ReturnType<typeof setTimeout> | null = null;
-
-let wornHintTimer: ReturnType<typeof setTimeout> | null = null;
-
-function celebrate(accountId: string) {
-	if (celebrationTimer !== null) clearTimeout(celebrationTimer);
-	if (wornHintTimer !== null) clearTimeout(wornHintTimer);
-	set({ celebration: { seq: ++celebrationSeq, accountId }, wornHint: accountId });
-	celebrationTimer = setTimeout(() => {
-		celebrationTimer = null;
-		set({ celebration: null });
-	}, CELEBRATION_MS);
-	wornHintTimer = setTimeout(() => {
-		wornHintTimer = null;
-		set({ wornHint: null });
-	}, WORN_HINT_MS);
+/** Страница этого аккаунта открыта — итог виден на ней, иначе скажет тост. */
+function showDone(accountId: string, text: string, description?: string) {
+	if (pageAccount === accountId) set({ done: text });
+	else toast.success(text, { description });
 }
 
 export function skinChangeBusy(): boolean {
@@ -692,8 +677,14 @@ function showDetails(title: string, details: string) {
 	set({ dialogs: { kind: "details", session: state.dialogs.session + 1, title, details } });
 }
 
+/** Один тост об изменении на аккаунт: старое «Повторить» надело бы прежний скин поверх нового. */
+function toastKey(accountId: string) {
+	return `skins:${accountId}`;
+}
+
 function showChangeError(accountId: string, err: unknown, title: string, retry: () => void) {
 	const error = toAppError(err);
+	const key = toastKey(accountId);
 	const pause = Number.parseInt(error.details ?? "", 10);
 	if (error.code === "skin_too_often") {
 		startWait(accountId, pause > 0 ? pause : WEAR_PAUSE_SECONDS);
@@ -702,15 +693,15 @@ function showChangeError(accountId: string, err: unknown, title: string, retry: 
 	if (error.code === "rate_limited" && pause > 0) {
 		startWait(accountId, pause);
 		toast.error(title, {
+			key,
 			description: i18n.t("skins.toast.rateLimited", { time: waitTimeText(pause) }),
-			duration: 8000,
 		});
 		return;
 	}
 	if (error.code === "needs_relogin") {
 		set({ relogin: { ...state.relogin, [accountId]: true } });
 		void reloadAccounts();
-		toast.error(errorText(error));
+		toast.error(errorText(error), { key });
 		return;
 	}
 	const details = error.details
@@ -720,7 +711,7 @@ function showChangeError(accountId: string, err: unknown, title: string, retry: 
 			}
 		: undefined;
 	if (error.code === "skin_rejected") {
-		toast.error(errorText(error), { action: details });
+		toast.error(errorText(error), { key, action: details });
 		return;
 	}
 	// 429 — пауза ядра, остальное от повтора не изменится. Часы можно поправить, поэтому `clock_out_of_sync` не здесь.
@@ -737,10 +728,12 @@ function showChangeError(accountId: string, err: unknown, title: string, retry: 
 	const again = final ? undefined : { label: i18n.t("common.retry"), onClick: retry };
 	// Две кнопки сжимают текст тоста в столбик.
 	const preferDetails = ["unknown", "storage", "skin_not_found"].includes(error.code);
+	const shown = preferDetails ? details : undefined;
 	toast.error(title, {
+		key,
+		sticky: !shown && Boolean(again),
 		description: errorText(error),
-		action: (preferDetails ? details : undefined) ?? again,
-		duration: 8000,
+		action: shown ?? again,
 	});
 }
 
@@ -766,6 +759,8 @@ function openReplaceDialog(account: Account, changes: SkinChanges, returnFocus: 
 
 async function apply(account: Account, sent: SkinChanges, allowLosePrevious = false) {
 	if (state.applying[account.id] || state.resetting[account.id]) return;
+	toast.clear(toastKey(account.id));
+	set({ done: null });
 	setApplying(account.id, true);
 	const skinSent = sent.skinId !== undefined || sent.model !== undefined;
 	try {
@@ -781,17 +776,14 @@ async function apply(account: Account, sent: SkinChanges, allowLosePrevious = fa
 		if (savedPrevious && !state.items.some((skin) => skin.id === savedPrevious.id))
 			set({ items: withPendingModels([savedPrevious, ...state.items]) });
 		startWait(account.id, WEAR_PAUSE_SECONDS);
-		celebrate(account.id);
 		const nick = account.username;
-		const notes = [
-			i18n.t("skins.toast.wornHint"),
-			...(savedPrevious ? [i18n.t("skins.toast.savedPrevious")] : []),
-		].join(". ");
 		if (capeError) {
 			const pause = Number.parseInt(capeError.details ?? "", 10);
 			const limited = capeError.code === "rate_limited" || capeError.code === "skin_too_often";
 			if (limited && pause > 0) startWait(account.id, pause);
 			toast.warning(i18n.t("skins.toast.partial"), {
+				key: toastKey(account.id),
+				sticky: !limited,
 				description: errorText(capeError),
 				action: limited
 					? undefined
@@ -799,15 +791,17 @@ async function apply(account: Account, sent: SkinChanges, allowLosePrevious = fa
 							label: i18n.t("common.retry"),
 							onClick: () => void apply(account, { capeId: sent.capeId }),
 						},
-				duration: 8000,
 			});
-			if (savedPrevious) toast(i18n.t("skins.toast.savedPrevious"));
-		} else if (skinSent) toast.success(i18n.t("skins.toast.worn", { nick }), { description: notes });
-		else
-			toast.success(
-				i18n.t(sent.capeId ? "skins.toast.capeWorn" : "skins.toast.capeRemoved", { nick }),
-				{ description: i18n.t("skins.toast.wornHint") },
+		} else
+			showDone(
+				account.id,
+				skinSent
+					? i18n.t("skins.toast.worn", { nick })
+					: i18n.t(sent.capeId ? "skins.toast.capeWorn" : "skins.toast.capeRemoved", { nick }),
+				i18n.t("skins.toast.wornHint"),
 			);
+		// Иначе новая ячейка в списке появилась бы без объяснения.
+		if (savedPrevious) toast(i18n.t("skins.toast.savedPrevious"));
 	} catch (err) {
 		// На сервере ничего не менялось, поэтому паузы нет.
 		if (toAppError(err).code === "skin_previous_unknown")
@@ -856,12 +850,14 @@ export function confirmReplaceSkin({ account, changes }: ReplaceRequest) {
 
 export async function takeOffSkin(account: Account) {
 	if (state.applying[account.id] || state.resetting[account.id]) return;
+	toast.clear(toastKey(account.id));
+	set({ done: null });
 	setResetting(account.id, true);
 	try {
 		nextProfileSeq(account.id);
 		applyProfile(account.id, await skinsApi.reset(account.id));
 		startWait(account.id, WEAR_PAUSE_SECONDS);
-		toast.success(i18n.t("skins.toast.takenOff", { nick: account.username }));
+		showDone(account.id, i18n.t("skins.toast.takenOff", { nick: account.username }));
 	} catch (err) {
 		showChangeError(account.id, err, i18n.t("skins.toast.takeOffFailed"), () => {
 			void takeOffSkin(account);
@@ -891,8 +887,8 @@ export async function renameSkin(id: string, name: string) {
 	set({ items: state.items.map((skin) => (skin.id === id ? { ...skin, name: updated.name } : skin)) });
 }
 
-export async function removeSkin(id: string) {
-	await skinsApi.remove(id);
+export async function removeSkin(id: string, allowPermanent: boolean) {
+	await skinsApi.remove(id, allowPermanent);
 	const items = state.items.filter((skin) => skin.id !== id);
 	set({ items, drafts: prunedDrafts(items) });
 	// На аккаунте скин остаётся и виден из кэша, но в библиотеке его больше нет.
@@ -922,6 +918,5 @@ export function closeSkinDialog() {
 import.meta.hot?.dispose(() => {
 	for (const unlisten of unlisteners) unlisten();
 	if (waitTimer !== null) clearInterval(waitTimer);
-	if (wornHintTimer !== null) clearTimeout(wornHintTimer);
 	if (freshTimer !== null) clearTimeout(freshTimer);
 });

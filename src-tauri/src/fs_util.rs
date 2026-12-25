@@ -117,6 +117,52 @@ pub fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
 	Some(root.join(path))
 }
 
+/// Прячет файл в проводнике или показывает его. Не на Windows — ничего.
+#[cfg(windows)]
+pub fn set_hidden(path: &Path, hidden: bool) -> io::Result<()> {
+	use std::os::windows::ffi::OsStrExt;
+	use std::os::windows::fs::MetadataExt;
+	use windows_sys::Win32::Storage::FileSystem::{
+		FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, SetFileAttributesW,
+	};
+	let old = fs::symlink_metadata(path)?.file_attributes();
+	let new = if hidden {
+		(old | FILE_ATTRIBUTE_HIDDEN) & !FILE_ATTRIBUTE_NORMAL
+	} else {
+		old & !FILE_ATTRIBUTE_HIDDEN
+	};
+	if new == old {
+		return Ok(());
+	}
+	// Ноль система пропускает молча.
+	let new = if new == 0 { FILE_ATTRIBUTE_NORMAL } else { new };
+	let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+	// SAFETY: строка с нулём в конце живёт до конца вызова.
+	if unsafe { SetFileAttributesW(wide.as_ptr(), new) } == 0 {
+		return Err(io::Error::last_os_error());
+	}
+	Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_hidden(_path: &Path, _hidden: bool) -> io::Result<()> {
+	Ok(())
+}
+
+/// Один и тот же путь; на Windows — без учёта регистра и вида разделителя.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+	if a == b {
+		return true;
+	}
+	let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+	cfg!(windows) && norm(a) == norm(b)
+}
+
+/// Один и тот же файл на диске: на Windows и macOS `Mod.jar` и `mod.jar` — он же.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+	a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Id из метаданных, который станет именем файла: `A–Z a–z 0–9 . _ + -`, без `..`.
 pub fn is_safe_id(id: &str) -> bool {
 	!id.is_empty()

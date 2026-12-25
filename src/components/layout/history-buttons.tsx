@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Kbd } from "@/components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
 	ariaBackShortcut,
@@ -36,14 +37,14 @@ function HistoryButton({
 					onClick={() => {
 						if (enabled) onClick();
 					}}
-					className="relative flex size-8 items-center justify-center rounded-full text-muted-foreground transition-[color,background-color,opacity,scale] duration-(--duration-fast) ease-out hover:bg-sidebar-accent hover:text-foreground active:scale-[0.98] aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground aria-disabled:active:scale-100"
+					className="relative flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-[color,background-color,opacity,scale] duration-(--duration-fast) ease-out hover:bg-sidebar-accent hover:text-foreground active:scale-[0.98] aria-disabled:opacity-45 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground aria-disabled:active:scale-100"
 				>
 					<Icon />
 				</button>
 			</TooltipTrigger>
 			<TooltipContent side="bottom" sideOffset={6}>
 				{label}
-				<span className="ml-2 opacity-70">{shortcut}</span>
+				<Kbd className="ml-2">{shortcut}</Kbd>
 			</TooltipContent>
 		</Tooltip>
 	);

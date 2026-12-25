@@ -1,19 +1,11 @@
-import { CircleAlert, Info, LoaderCircle, OctagonX, TriangleAlert, WifiOff } from "lucide-react";
-import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowRight, Info, LoaderCircle, OctagonX, WifiOff } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { segmentGroup, segmentItem, segmentThumb } from "@/components/segment";
-import { SlidingMarker } from "@/components/sliding-marker";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { Note } from "@/components/dialog-parts";
+import { FieldNote, FieldRow } from "@/components/instances/field-row";
+import { QuestionDialog } from "@/components/question-dialog";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { LOADER_KINDS, type Instance, type LoaderKind } from "@/lib/api";
@@ -27,11 +19,9 @@ import {
 } from "@/lib/instances";
 import { LOADER_NAMES } from "@/lib/loaders";
 import { readStorage, writeStorage } from "@/lib/storage";
-import { cn } from "@/lib/utils";
 import { retryVersions } from "@/lib/versions";
 import { VersionCombobox } from "@/pages/instances/version-combobox";
 import { useGameVersionOptions, useLoaderVersionOptions } from "@/pages/instances/version-options";
-import { SettingRow } from "@/pages/settings/setting-row";
 
 const SNAPSHOTS_KEY = "show-snapshots";
 const BLOCKING_TASKS = new Set(["content", "modpack", "import"]);
@@ -66,6 +56,7 @@ export function InstanceVersionRows({ instance }: { instance: Instance }) {
 	const [pickedGame, setPickedGame] = useState<string | null>(null);
 	const [pickedLoaderVersion, setPickedLoaderVersion] = useState<{ key: string; id: string } | null>(null);
 	const [snapshots, setSnapshots] = useState(() => readStorage(SNAPSHOTS_KEY) === "true");
+	const [kindOpen, setKindOpen] = useState(false);
 	const [confirming, setConfirming] = useState(false);
 	const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
 	const [sending, setSending] = useState(false);
@@ -191,76 +182,63 @@ export function InstanceVersionRows({ instance }: { instance: Instance }) {
 
 	return (
 		<>
-			<SettingRow
-				inline
-				titleId={kindLabelId}
+			<FieldRow
 				title={t("instance.settings.version.loader.title")}
-				description={t("instance.settings.version.loader.description")}
+				info={t("instance.settings.version.loader.description")}
+				titleId={kindLabelId}
 			>
 				<Tooltip open={lockHint ? undefined : false}>
-					<TooltipTrigger asChild>
-						<RadioGroupPrimitive.Root
-							aria-labelledby={kindLabelId}
-							aria-disabled={locked || undefined}
-							value={kind}
-							orientation="horizontal"
-							onValueChange={(next) => {
-								if (locked) return;
-								setPickedKind(next === saved.kind ? null : (next as LoaderKind));
-							}}
-							className={cn(
-								segmentGroup,
-								"grid w-fit grid-cols-[repeat(5,68px)] aria-disabled:opacity-50",
-							)}
-						>
+					<Select
+						value={kind}
+						open={kindOpen && !locked}
+						onOpenChange={setKindOpen}
+						onValueChange={(next) => {
+							if (!locked) setPickedKind(next === saved.kind ? null : (next as LoaderKind));
+						}}
+					>
+						<TooltipTrigger asChild>
+							<SelectTrigger
+								aria-labelledby={kindLabelId}
+								aria-disabled={locked || undefined}
+								className="w-full aria-disabled:cursor-default aria-disabled:opacity-45"
+							>
+								<SelectValue />
+							</SelectTrigger>
+						</TooltipTrigger>
+						<SelectContent>
 							{LOADER_KINDS.map((item) => (
-								<RadioGroupPrimitive.Item
-									key={item}
-									value={item}
-									aria-disabled={locked || undefined}
-									className={segmentItem}
-								>
-									{item === kind && (
-										<SlidingMarker
-											group={`${ids}kind`}
-											value={kind}
-											className={segmentThumb}
-										/>
-									)}
-									<span className="relative">{LOADER_NAMES[item]}</span>
-								</RadioGroupPrimitive.Item>
+								<SelectItem key={item} value={item}>
+									{LOADER_NAMES[item]}
+								</SelectItem>
 							))}
-						</RadioGroupPrimitive.Root>
-					</TooltipTrigger>
+						</SelectContent>
+					</Select>
 					{lockHint && <TooltipContent>{lockHint}</TooltipContent>}
 				</Tooltip>
-			</SettingRow>
+			</FieldRow>
 
-			<SettingRow
-				inline
+			<FieldRow
 				titleId={gameLabelId}
-				title={t("instance.settings.version.game.title")}
-				description={t("instance.settings.version.game.description")}
+				title="Minecraft"
+				info={t("instance.settings.version.game.description")}
 				note={
 					<>
 						{switchedFrom && game && (
-							<Hint icon={<Info className="shrink-0" />}>
+							<FieldNote icon={Info}>
 								{t("createInstance.versionSwitched", {
 									loader: LOADER_NAMES[kind],
 									version: switchedFrom,
 									newVersion: game,
 								})}
-							</Hint>
+							</FieldNote>
 						)}
 						{offline && !games.failed && (
-							<Hint icon={<WifiOff className="shrink-0" />}>
-								{t("createInstance.offlineCached")}
-							</Hint>
+							<FieldNote icon={WifiOff}>{t("createInstance.offlineCached")}</FieldNote>
 						)}
 					</>
 				}
 			>
-				<div className="w-80 shrink-0">
+				<div>
 					{games.failed ? (
 						<FailedRow onRetry={() => retryVersions(kind, game)} />
 					) : (
@@ -276,7 +254,7 @@ export function InstanceVersionRows({ instance }: { instance: Instance }) {
 								if (!locked) setPickedGame(id === saved.game ? null : id);
 							}}
 							footer={
-								<label className="flex h-11 shrink-0 cursor-pointer items-center justify-between gap-3 border-t px-3 text-sm">
+								<label className="flex h-11 shrink-0 cursor-pointer items-center justify-between gap-3 px-3 text-sm">
 									{t("createInstance.showSnapshots")}
 									<Switch
 										checked={snapshots}
@@ -290,16 +268,15 @@ export function InstanceVersionRows({ instance }: { instance: Instance }) {
 						/>
 					)}
 				</div>
-			</SettingRow>
+			</FieldRow>
 
 			{kind !== "vanilla" && (
-				<SettingRow
-					inline
+				<FieldRow
 					titleId={loaderLabelId}
 					title={t("instance.settings.version.loaderVersion.title", { loader: LOADER_NAMES[kind] })}
-					description={t("instance.settings.version.loaderVersion.description")}
+					info={t("instance.settings.version.loaderVersion.description")}
 				>
-					<div className="w-80 shrink-0">
+					<div>
 						{loaders.failed ? (
 							<FailedRow onRetry={() => retryVersions(kind, game)} />
 						) : (
@@ -317,11 +294,10 @@ export function InstanceVersionRows({ instance }: { instance: Instance }) {
 							/>
 						)}
 					</div>
-				</SettingRow>
+				</FieldRow>
 			)}
 
-			<SettingRow
-				inline
+			<FieldRow
 				title={
 					installing
 						? t("instance.settings.version.installing")
@@ -329,22 +305,24 @@ export function InstanceVersionRows({ instance }: { instance: Instance }) {
 							? t("instance.settings.version.pending")
 							: t("instance.settings.version.current")
 				}
-				description={installing ?? (changed ? target : current)}
 				note={
 					instance.modpack && (
-						<Hint icon={<Info className="shrink-0" />}>
+						<FieldNote icon={Info}>
 							{t("instance.settings.version.modpackNote", { title: instance.modpack.title })}
-						</Hint>
+						</FieldNote>
 					)
 				}
 			>
-				<div className="flex shrink-0 items-center gap-2">
+				<p className="flex min-h-9 items-center text-sm/5">
+					{installing ?? (changed ? target : current)}
+				</p>
+				<div className="mt-1.5 flex flex-wrap justify-end gap-2">
 					{showSecondary && (
 						<Button
 							variant="ghost"
 							size="sm"
 							aria-disabled={(pending && cancelling) || undefined}
-							className="aria-disabled:opacity-50"
+							className="aria-disabled:opacity-45"
 							onFocus={() => {
 								secondaryFocused.current = true;
 							}}
@@ -375,7 +353,7 @@ export function InstanceVersionRows({ instance }: { instance: Instance }) {
 								variant="outline"
 								size="sm"
 								aria-disabled={!canApply || undefined}
-								className="shrink-0 aria-disabled:opacity-50"
+								className="shrink-0 aria-disabled:opacity-45"
 								onClick={openConfirm}
 							>
 								{t("instance.settings.version.apply")}
@@ -384,60 +362,32 @@ export function InstanceVersionRows({ instance }: { instance: Instance }) {
 						{applyHint && <TooltipContent>{applyHint}</TooltipContent>}
 					</Tooltip>
 				</div>
-			</SettingRow>
+			</FieldRow>
 
-			<AlertDialog
+			<QuestionDialog
+				size={480}
 				open={confirming}
-				onOpenChange={(open) => {
-					if (!sending) setConfirming(open);
-				}}
-			>
-				<AlertDialogContent className="max-w-[440px] gap-6 sm:max-w-[440px] data-[size=default]:sm:max-w-[440px]">
-					<AlertDialogHeader className="gap-2">
-						<AlertDialogTitle>{t("instance.settings.version.confirm.title")}</AlertDialogTitle>
-						<AlertDialogDescription asChild>
-							<div className="flex flex-col gap-3 text-sm text-muted-foreground">
-								{confirmation && <ChangeLines confirmation={confirmation} />}
-								<p>{t("instance.settings.version.confirm.text")}</p>
-								{confirmation && <Warnings confirmation={confirmation} />}
-								{dialogBusy && (
-									<p
-										role="status"
-										className="flex items-start gap-1.5 text-[13px]/[18px] font-medium text-foreground"
-									>
-										<CircleAlert className="mt-px shrink-0 text-destructive" />
-										<span className="min-w-0">{dialogBusy}</span>
-									</p>
-								)}
-							</div>
-						</AlertDialogDescription>
-					</AlertDialogHeader>
-					<AlertDialogFooter>
-						<AlertDialogCancel
-							aria-disabled={sending || undefined}
-							className="aria-disabled:opacity-50"
-							onClick={(e) => {
-								if (sending) e.preventDefault();
-							}}
-						>
-							{t("common.cancel")}
-						</AlertDialogCancel>
-						<Tooltip open={dialogBusy ? undefined : false}>
-							<TooltipTrigger asChild>
-								<Button
-									aria-disabled={sending || Boolean(dialogBusy) || undefined}
-									className="aria-disabled:opacity-50"
-									onClick={() => void confirm()}
-								>
-									{sending && <LoaderCircle className="animate-spin" />}
-									{t("instance.settings.version.confirm.submit")}
-								</Button>
-							</TooltipTrigger>
-							{dialogBusy && <TooltipContent>{dialogBusy}</TooltipContent>}
-						</Tooltip>
-					</AlertDialogFooter>
-				</AlertDialogContent>
-			</AlertDialog>
+				onClose={() => setConfirming(false)}
+				title={t("instance.settings.version.confirm.title")}
+				description={t("instance.settings.version.confirm.text")}
+				note={
+					confirmation && (
+						<>
+							<ChangeLines confirmation={confirmation} />
+							<Warnings confirmation={confirmation} />
+							{dialogBusy && (
+								<Note tone="destructive" role="status">
+									{dialogBusy}
+								</Note>
+							)}
+						</>
+					)
+				}
+				confirm={t("instance.settings.version.confirm.submit")}
+				busy={sending}
+				blocked={Boolean(dialogBusy)}
+				onConfirm={() => void confirm()}
+			/>
 		</>
 	);
 }
@@ -445,20 +395,27 @@ export function InstanceVersionRows({ instance }: { instance: Instance }) {
 function ChangeLines({ confirmation: c }: { confirmation: Confirmation }) {
 	const { t } = useTranslation();
 	const { gameVersion, loader } = c.change;
+	const rows: [string, string, string][] = [];
+	if (gameVersion !== c.fromGame) rows.push(["Minecraft", c.fromGame, gameVersion]);
+	if (loader.kind !== c.fromKind || loader.version !== c.fromVersion)
+		rows.push([
+			t("instance.settings.version.loader.title"),
+			loaderLabel(c.fromKind, c.fromVersion),
+			loaderLabel(loader.kind, loader.version),
+		]);
 	return (
-		<ul className="flex flex-col gap-0.5 font-medium text-foreground">
-			{gameVersion !== c.fromGame && (
-				<li>{t("instance.settings.version.confirm.game", { from: c.fromGame, to: gameVersion })}</li>
-			)}
-			{(loader.kind !== c.fromKind || loader.version !== c.fromVersion) && (
-				<li>
-					{t("instance.settings.version.confirm.loader", {
-						from: loaderLabel(c.fromKind, c.fromVersion),
-						to: loaderLabel(loader.kind, loader.version),
-					})}
-				</li>
-			)}
-		</ul>
+		<dl className="flex flex-col">
+			{rows.map(([label, from, to]) => (
+				<div key={label} className="flex min-h-8 items-center text-sm/5">
+					<dt className="w-28 shrink-0 text-muted-foreground">{label}</dt>
+					<dd className="flex min-w-0 flex-wrap items-center gap-x-2">
+						<span className="text-muted-foreground">{from}</span>
+						<ArrowRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+						<span className="font-semibold">{to}</span>
+					</dd>
+				</div>
+			))}
+		</dl>
 	);
 }
 
@@ -493,23 +450,13 @@ function Warnings({ confirmation: c }: { confirmation: Confirmation }) {
 	if (c.modpackTitle) lines.push(t("instance.settings.version.modpackNote", { title: c.modpackTitle }));
 	if (!lines.length) return null;
 	return (
-		<ul className="flex flex-col gap-2">
+		<>
 			{lines.map((line) => (
-				<li key={line} className="flex items-start gap-1.5 text-[13px]/[18px] text-foreground">
-					<TriangleAlert className="mt-px shrink-0 text-warning" />
-					<span className="min-w-0">{line}</span>
-				</li>
+				<Note key={line} tone="warning">
+					{line}
+				</Note>
 			))}
-		</ul>
-	);
-}
-
-function Hint({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-	return (
-		<p className="mt-2 flex max-w-prose items-center gap-1.5 text-[13px]/[18px] text-muted-foreground">
-			{icon}
-			{children}
-		</p>
+		</>
 	);
 }
 

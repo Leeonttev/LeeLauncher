@@ -1,6 +1,8 @@
-import { Check, ChevronsUpDown } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { FieldHint, FieldText } from "@/components/catalog/filter-field";
+import { fieldClass } from "@/components/catalog/field-style";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { readStorage } from "@/lib/storage";
@@ -17,14 +19,18 @@ function substring(value: string, search: string) {
 export function GameVersionPicker({
 	value,
 	onChange,
-	labelledBy,
-	disabled,
+	labelled = false,
+	hint,
+	locked = false,
 	className,
 }: {
 	value: string | null;
 	onChange: (value: string | null) => void;
-	labelledBy: string;
-	disabled?: boolean;
+	/** «Версия 26.2», иначе одно значение. */
+	labelled?: boolean;
+	hint?: string;
+	/** Не открывается, но фокус и подсказка работают. */
+	locked?: boolean;
 	className?: string;
 }) {
 	const { t } = useTranslation();
@@ -53,27 +59,31 @@ export function GameVersionPicker({
 	};
 
 	return (
-		<Popover open={open} onOpenChange={setOpen}>
-			<PopoverTrigger asChild>
-				<button
-					type="button"
-					role="combobox"
-					aria-expanded={open}
-					aria-labelledby={labelledBy}
-					disabled={disabled}
-					className={cn(
-						"relative flex h-9 w-full items-center justify-between gap-3 rounded-lg border border-input bg-field px-3 text-sm transition-[color,border-color] duration-(--duration-fast) focus-visible:border-ring focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary-soft disabled:pointer-events-none aria-expanded:border-ring",
-						className,
-					)}
-				>
-					<span className="truncate font-medium">{value ?? t("catalog.filter.anyVersion")}</span>
-					<ChevronsUpDown className="shrink-0 text-muted-foreground" />
-				</button>
-			</PopoverTrigger>
+		<Popover open={open} onOpenChange={(next) => setOpen(next && !locked)}>
+			<FieldHint text={hint}>
+				<PopoverTrigger asChild>
+					<button
+						type="button"
+						role="combobox"
+						aria-expanded={open}
+						aria-disabled={locked || undefined}
+						aria-label={`${t("catalog.filter.gameVersion")}: ${value ?? t("catalog.filter.anyVersion")}`}
+						className={cn(fieldClass, className)}
+					>
+						<FieldText
+							label={t("catalog.filter.version")}
+							value={value}
+							any={t("catalog.filter.anyVersion")}
+							labelled={labelled}
+						/>
+						<ChevronDown className="shrink-0 text-muted-foreground" />
+					</button>
+				</PopoverTrigger>
+			</FieldHint>
 			<PopoverContent align="start" sideOffset={6} fit className="w-60 overflow-clip p-0">
 				<Command filter={substring} defaultValue={value ?? ANY} className="bg-transparent">
 					<CommandInput placeholder={t("createInstance.searchVersion")} />
-					<CommandList ref={listRef} className="max-h-[264px] p-1.5">
+					<CommandList ref={listRef} className="max-h-[264px] p-1">
 						<CommandEmpty className="py-6 text-center text-sm text-muted-foreground">
 							{t("createInstance.versionNotFound")}
 						</CommandEmpty>

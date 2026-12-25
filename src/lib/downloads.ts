@@ -1,7 +1,10 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
-import { downloadsApi, type Download } from "@/lib/api";
+import { toast } from "@/lib/toast";
+import { downloadsApi, type Download, type Instance } from "@/lib/api";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
+import { formatBytes, formatDuration } from "@/lib/format";
+import { i18n } from "@/lib/i18n";
+import { LOADER_NAMES, javaMajorFor } from "@/lib/loaders";
 import { isPrimaryMod } from "@/lib/platform";
 
 /** Столько же хранит ядро. */
@@ -74,15 +77,21 @@ function withoutItem(id: string) {
 	set({ items: state.items.filter((d) => d.id !== id) });
 }
 
+const cancelling = new Set<string>();
+
 export async function cancelDownload(id: string) {
+	if (cancelling.has(id)) return;
+	cancelling.add(id);
 	try {
 		await downloadsApi.cancel(id);
 	} catch (err) {
+		cancelling.delete(id);
 		showError(err);
 	}
 }
 
-export async function retryDownload(id: string) {
+/** `onError` — свой показ ошибки вместо общего тоста. */
+export async function retryDownload(id: string, onError: (err: unknown) => void = showError) {
 	try {
 		const next = await downloadsApi.retry(id);
 		// Ответ — сразу в список, не дожидаясь `downloads-changed`.
@@ -90,8 +99,14 @@ export async function retryDownload(id: string) {
 			set({ items: [next, ...state.items.filter((d) => d.id !== id)] });
 		}
 	} catch (err) {
-		showError(err);
+		onError(err);
 	}
+}
+
+/** Строку убирает сам лаунчер: ошибка не важна. */
+export function dropDownload(id: string) {
+	withoutItem(id);
+	downloadsApi.dismiss(id).catch((err) => console.info("download_dismiss", err));
 }
 
 export async function dismissDownload(id: string) {
@@ -111,6 +126,109 @@ export async function clearDownloads() {
 	} catch (err) {
 		showError(err);
 		void reloadDownloads();
+	}
+}
+
+/** «310 из 735 МБ · 5 МБ/с · ещё ≈ 1 мин»; `null` — сейчас ничего не качается. */
+export function bytesLine(download: Download, withSpeed = true): string | null {
+	const parts = bytesParts(download, withSpeed);
+	return parts.length ? parts.join(" · ") : null;
+}
+
+/** «310 из 735 МБ», скорость, «ещё ≈ 1 мин» — что известно. */
+export function bytesParts(download: Download, withSpeed = true): string[] {
+	const downloading =
+		download.kind === "java" ||
+		download.kind === "content" ||
+		download.stage === "java" ||
+		download.stage === "downloading" ||
+		download.stage === "modpack_files";
+	if (!downloading) return [];
+	if (download.bytesDone <= 0 && download.bytesTotal === null) return [];
+	const parts = [
+		download.bytesTotal !== null
+			? i18n.t("downloads.bytes", {
+					done: formatBytes(download.bytesDone),
+					total: formatBytes(download.bytesTotal),
+				})
+			: formatBytes(download.bytesDone),
+	];
+	if (withSpeed && download.speed !== null && download.speed > 0)
+		parts.push(i18n.t("downloads.speed", { value: formatBytes(download.speed) }));
+	if (download.etaSecs !== null)
+		parts.push(
+			i18n.t("downloads.eta", {
+				// Вверх до минуты: «ещё ≈ 3 мин» не должно обещать меньше, чем осталось.
+				time:
+					download.etaSecs < 60
+						? i18n.t("downloads.etaSoon")
+						: formatDuration(Math.ceil(download.etaSecs / 60) * 60),
+			}),
+		);
+	return parts;
+}
+
+export function downloadStage(download: Download, instance: Instance | null): string {
+	if (download.kind === "content") {
+		const stage = i18n.t("downloads.stage.downloading");
+		return download.filesTotal
+			? i18n.t("downloads.files", { stage, done: download.filesDone ?? 0, total: download.filesTotal })
+			: stage;
+	}
+	if (download.kind === "java") return i18n.t("downloads.stage.downloading");
+	switch (download.stage) {
+		case "java": {
+			const major = instance
+				? (instance.installed?.javaMajor ?? javaMajorFor(instance.gameVersion))
+				: null;
+			return major
+				? i18n.t("install.stage.java", { version: major })
+				: i18n.t("install.stage.javaGeneric");
+		}
+		case "processors": {
+			const stage = i18n
+				.t("install.stage.loader", { loader: instance ? LOADER_NAMES[instance.loader.kind] : "" })
+				.trim();
+			return download.stepsTotal
+				? i18n.t("downloads.step", {
+						stage,
+						done: download.stepsDone ?? 0,
+						total: download.stepsTotal,
+					})
+				: stage;
+		}
+		case "modpack_files":
+			return download.filesTotal
+				? i18n.t("modpack.stage.filesProgress", {
+						done: download.filesDone ?? 0,
+						total: download.filesTotal,
+					})
+				: i18n.t("modpack.stage.files");
+		case "metadata":
+			return download.kind === "export"
+				? i18n.t("export.stage.metadata")
+				: i18n.t("install.stage.metadata");
+		case "packing":
+			return download.filesTotal
+				? i18n.t("export.stage.packingProgress", {
+						done: download.filesDone ?? 0,
+						total: download.filesTotal,
+					})
+				: i18n.t("export.stage.packing");
+		case "copying": {
+			const stage = i18n.t("install.stage.copying");
+			return download.filesTotal
+				? i18n.t("downloads.files", {
+						stage,
+						done: download.filesDone ?? 0,
+						total: download.filesTotal,
+					})
+				: stage;
+		}
+		case undefined:
+			return i18n.t("install.stage.metadata");
+		default:
+			return i18n.t(`install.stage.${download.stage}`);
 	}
 }
 
@@ -157,6 +275,15 @@ export function setDownloadsOpen(open: boolean) {
 	set({ open, seenUntil: Date.now() });
 }
 
+/** Задачу повторили или убрали в другом месте: её «Повторить» в тосте больше ни к чему не относится. */
+export function onTaskGone(id: string, callback: () => void) {
+	const stop = subscribeDownloads(() => {
+		if (state.items.some((d) => d.id === id)) return;
+		stop();
+		callback();
+	});
+}
+
 export function subscribeDownloads(listener: () => void) {
 	listeners.add(listener);
 	return () => {
@@ -170,9 +297,10 @@ export function getDownloads(): DownloadsStore {
 	return state;
 }
 
-export function addDownload(download: Download) {
+/** `replaces` — прежняя строка, вместо которой запущен повтор. */
+export function addDownload(download: Download, replaces?: string) {
 	if (state.items.some((d) => d.id === download.id)) return;
-	set({ items: [download, ...state.items] });
+	set({ items: [download, ...state.items.filter((d) => d.id !== replaces)] });
 }
 
 export function useDownloads(): DownloadsStore {

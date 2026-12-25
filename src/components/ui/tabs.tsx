@@ -10,10 +10,7 @@ function TabsList({ className, ...props }: React.ComponentProps<typeof TabsPrimi
 	return (
 		<TabsPrimitive.List
 			data-slot="tabs-list"
-			className={cn(
-				"relative flex h-10 items-stretch gap-6 after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-border after:content-['']",
-				className,
-			)}
+			className={cn("relative isolate flex h-11 items-center gap-1", className)}
 			{...props}
 		/>
 	);
@@ -24,7 +21,7 @@ function TabsTrigger({ className, ...props }: React.ComponentProps<typeof TabsPr
 		<TabsPrimitive.Trigger
 			data-slot="tabs-trigger"
 			className={cn(
-				"relative flex h-10 items-center gap-2 rounded-md text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors duration-(--duration-fast) ease-out not-aria-selected:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-0 disabled:pointer-events-none disabled:opacity-50 aria-selected:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0",
+				"relative flex h-9 items-center gap-2 rounded-md px-3.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors duration-(--duration-fast) ease-out not-aria-selected:hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-0 disabled:pointer-events-none disabled:opacity-45 aria-selected:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0",
 				className,
 			)}
 			{...props}

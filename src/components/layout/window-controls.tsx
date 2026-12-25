@@ -30,6 +30,12 @@ export function WindowGlyph({ name }: { name: keyof typeof glyphs }) {
 	);
 }
 
+export const windowControlsClass = "flex h-full shrink-0 items-center pr-page";
+
+/**
+ * Плашка «Закрыть» кончается там же, где содержимое страницы.
+ * Нажимается вся высота полосы, а «Закрыть» — до самого угла экрана.
+ */
 export function WindowButton({
 	label,
 	onClick,
@@ -47,9 +53,9 @@ export function WindowButton({
 			aria-label={label}
 			onClick={onClick}
 			className={cn(
-				"flex h-full w-[46px] items-center justify-center text-foreground/80 transition-colors duration-(--duration-fast) ease-out focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+				"relative flex h-9 w-8 items-center justify-center rounded-lg text-foreground/80 transition-colors duration-(--duration-fast) ease-out after:absolute after:inset-x-0 after:-inset-y-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
 				danger
-					? "hover:bg-titlebar-close hover:text-white active:bg-titlebar-close/90 active:text-white"
+					? "after:-right-page hover:bg-titlebar-close hover:text-white active:bg-titlebar-close/90 active:text-white"
 					: "hover:bg-foreground/6 hover:text-foreground active:bg-foreground/10",
 			)}
 		>

@@ -1,11 +1,10 @@
-import { CircleAlert, CircleCheck, LoaderCircle, RefreshCw, WifiOff } from "lucide-react";
+import { CircleAlert, CircleCheck, LoaderCircle, WifiOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { i18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { runUpdateCheck, useWhatsNew, type UpdateCheck } from "@/lib/whats-new";
+import { useWhatsNew, type UpdateCheck } from "@/lib/whats-new";
 
 const JUST_NOW_MS = 60_000;
 
@@ -46,8 +45,8 @@ export function UpdateCheckStatus({ className, align }: { className?: string; al
 					{t("whatsNew.checking")}
 				</p>
 			) : check.status === "latest" ? (
-				<p className={line}>
-					<CircleCheck className="size-3.5 shrink-0 text-success" aria-hidden />
+				<p className={cn(line, "text-success")}>
+					<CircleCheck className="size-3.5 shrink-0" aria-hidden />
 					{t("whatsNew.checkedAt", { when: checkedWhen(check.at, Math.max(now, check.at)) })}
 				</p>
 			) : check.status === "unavailable" ? (
@@ -64,21 +63,5 @@ export function UpdateCheckStatus({ className, align }: { className?: string; al
 				<p className={cn(line, "text-muted-foreground")}>{t("whatsNew.checkIdle")}</p>
 			)}
 		</div>
-	);
-}
-
-export function UpdateCheckButton() {
-	const { t } = useTranslation();
-	const checking = useWhatsNew().check.status === "checking";
-	return (
-		<Button
-			variant="outline"
-			size="sm"
-			aria-disabled={checking || undefined}
-			onClick={() => void runUpdateCheck()}
-		>
-			<RefreshCw />
-			{t("whatsNew.check")}
-		</Button>
 	);
 }

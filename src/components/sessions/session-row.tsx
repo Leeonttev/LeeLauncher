@@ -1,133 +1,77 @@
-import { ScrollText, Square } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
-import { GameAccount } from "@/components/instances/game-account";
+import { GameAccount, GameHead } from "@/components/instances/game-account";
 import { InstanceThumb } from "@/components/instances/instance-cover";
-import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { SessionActions, type SessionHandlers } from "@/components/sessions/session-actions";
+import { useSessionTime } from "@/components/sessions/use-session-time";
 import type { Instance } from "@/lib/api";
 import { coverArt } from "@/lib/covers";
-import { formatDuration } from "@/lib/format";
-import { openInstanceLog } from "@/lib/instance-page";
-import { openInstanceDialog, useNow, type ProcessInfo } from "@/lib/instances";
+import type { ProcessInfo } from "@/lib/instances";
+import { titleIfTruncated } from "@/lib/truncate";
 import { cn } from "@/lib/utils";
 
-type SessionRowProps = Omit<ComponentProps<"div">, "children"> & {
-	instance: Instance;
-	copy: ProcessInfo;
-	/** `md` — строка 60 на Главной, `sm` — 36 под аккаунтом в поповере «Аккаунты». */
-	size: "sm" | "md";
-	/** Голова и ник: под аккаунтом в поповере они не нужны. */
-	showAccount?: boolean;
-	/** Свои действия, если строку надо сначала закрыть (поповер). */
-	onLog?: () => void;
-	onStop?: (button: HTMLElement) => void;
-};
+type SessionRowProps = Omit<ComponentProps<"div">, "children"> &
+	SessionHandlers & {
+		instance: Instance;
+		copy: ProcessInfo;
+		/**
+		 * `md` — две строки на Главной, `sm` — 36 под аккаунтом в панели «Аккаунты»,
+		 * `own` — на странице самой сборки: вместо неё голова и ник.
+		 */
+		size: "sm" | "md" | "own";
+	};
 
 /** Одна идущая копия игры: сборка, аккаунт, время, «Лог» и «Остановить». */
-export function SessionRow({
-	instance,
-	copy,
-	size,
-	showAccount = size === "md",
-	onLog,
-	onStop,
-	className,
-	...props
-}: SessionRowProps) {
+export function SessionRow({ instance, copy, size, onLog, onStop, className, ...props }: SessionRowProps) {
 	const { t } = useTranslation();
-	const running = copy.phase === "running" && copy.startedAt !== null;
-	const now = useNow(running);
-	const seconds =
-		running && copy.startedAt !== null ? Math.max(0, Math.floor((now - copy.startedAt) / 1000)) : 0;
+	const played = useSessionTime(copy);
 	const nick = copy.account?.username ?? t("instance.stopMany.unknown");
-	const labels = { name: instance.name, nick };
-	const md = size === "md";
+	const own = size === "own";
+	const md = size === "md" || own;
+	const time = played ?? t("instance.launching");
+	const tone = played ? "text-primary-text" : "text-muted-foreground";
 
 	return (
 		<div
 			data-session-row
 			className={cn(
 				"flex min-w-0 items-center",
-				md ? "h-15 gap-3" : "h-9 gap-2.5 rounded-lg px-2",
+				own ? "h-12 gap-2.5" : md ? "h-14 gap-3" : "h-9 gap-2.5 rounded-lg",
 				className,
 			)}
 			{...props}
 		>
-			<InstanceThumb art={coverArt(instance)} size={md ? 40 : 24} />
-			<span className="flex min-w-0 flex-1 flex-col">
-				<span className={cn("truncate font-medium", md ? "text-sm/5" : "text-[13px]/[18px]")}>
-					{instance.name}
+			{own ? (
+				<GameHead account={copy.account} />
+			) : (
+				<InstanceThumb art={coverArt(instance)} size={md ? 40 : 24} />
+			)}
+			{md ? (
+				<span className="min-w-0 flex-1">
+					<span className="block truncate text-sm/5 font-medium" onPointerEnter={titleIfTruncated}>
+						{own ? nick : instance.name}
+					</span>
+					<span className="flex items-center gap-1.5 text-xs/4">
+						{!own && copy.account && (
+							<GameAccount account={copy.account} className="text-muted-foreground" />
+						)}
+						<span className={cn("shrink-0", tone)}>
+							{!own && copy.account ? `· ${time}` : time}
+						</span>
+					</span>
 				</span>
-				{showAccount && copy.account && (
-					<GameAccount
-						account={copy.account}
-						className="text-[13px]/[18px] text-muted-foreground"
-					/>
-				)}
-			</span>
-			<span
-				className={cn(
-					"flex shrink-0 items-center gap-1.5 tabular-nums",
-					md ? "text-[13px]/[18px]" : "text-xs",
-					running ? "text-primary-text" : "text-muted-foreground",
-				)}
-			>
-				{running && <span aria-hidden className="size-1.5 rounded-full bg-primary" />}
-				{running ? formatDuration(seconds) : t("instance.launching")}
-			</span>
-			<span className="flex shrink-0 items-center">
-				<IconButton
-					label={t("sessions.log", labels)}
-					size={md ? "icon-sm" : "icon-xs"}
-					onClick={() => (onLog ? onLog() : openInstanceLog(instance.id, copy.key))}
-				>
-					<ScrollText />
-				</IconButton>
-				<IconButton
-					label={t("sessions.stop", labels)}
-					size={md ? "icon-sm" : "icon-xs"}
-					onClick={(button) =>
-						onStop
-							? onStop(button)
-							: openInstanceDialog("stop", instance.id, {
-									stopKey: copy.key,
-									returnFocus: button,
-								})
-					}
-				>
-					<Square />
-				</IconButton>
-			</span>
+			) : (
+				<>
+					<span
+						className="min-w-0 flex-1 truncate text-[13px]/[18px] font-medium"
+						onPointerEnter={titleIfTruncated}
+					>
+						{instance.name}
+					</span>
+					<span className={cn("shrink-0 text-[13px]/[18px]", tone)}>{time}</span>
+				</>
+			)}
+			<SessionActions instance={instance} copy={copy} filled={!md} onLog={onLog} onStop={onStop} />
 		</div>
-	);
-}
-
-function IconButton({
-	label,
-	size,
-	onClick,
-	children,
-}: {
-	label: string;
-	size: "icon-sm" | "icon-xs";
-	onClick: (button: HTMLElement) => void;
-	children: ReactNode;
-}) {
-	return (
-		<Tooltip>
-			<TooltipTrigger asChild>
-				<Button
-					variant="ghost"
-					size={size}
-					aria-label={label}
-					className="text-muted-foreground hover:text-foreground"
-					onClick={(e) => onClick(e.currentTarget)}
-				>
-					{children}
-				</Button>
-			</TooltipTrigger>
-			<TooltipContent>{label}</TooltipContent>
-		</Tooltip>
 	);
 }

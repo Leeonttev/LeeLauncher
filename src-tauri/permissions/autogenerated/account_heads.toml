@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-account-heads"
+description = "Enables the account_heads command without any pre-configured scope."
+commands.allow = ["account_heads"]
+
+[[permission]]
+identifier = "deny-account-heads"
+description = "Denies the account_heads command without any pre-configured scope."
+commands.deny = ["account_heads"]

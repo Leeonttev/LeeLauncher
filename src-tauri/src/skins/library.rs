@@ -650,28 +650,52 @@ impl Library {
 		})
 	}
 
-	/// Файл — в корзину без замка (это долго), потом запись. Не записалось — скин без файла просто скрыт.
+	/// Сначала запись, потом файл — в корзину без замка (это долго). Не удалился — запись возвращается.
 	/// Скин, который был на аккаунте, запоминается в `dismissed`: иначе надетый вернётся сам.
 	pub fn remove(
 		&self,
 		id: &str,
-		delete: impl FnOnce(&Path) -> io::Result<()>,
+		delete: impl FnOnce(&Path) -> Result<(), AppError>,
 	) -> Result<(), AppError> {
-		let dismiss = self.snapshot()?.find(id).ok_or_else(not_found)?.was_worn();
 		let path = self.png_path(id)?;
-		match delete(&path) {
-			Ok(()) => {}
-			Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-			Err(err) => return Err(crate::content::installed::io_error(&path, &err)),
-		}
-		self.update(|file| {
-			file.skins.retain(|skin| skin.id != id);
-			file.keys.retain(|_, skin_id| skin_id != id);
-			if dismiss {
-				file.dismissed.insert(id.to_owned());
+		let (place, skin, keys, dismissed) = self.update(|file| {
+			let place = file.skins.iter().position(|skin| skin.id == id);
+			let place = place.ok_or_else(not_found)?;
+			let skin = file.skins.remove(place);
+			let mut keys = Vec::new();
+			file.keys.retain(|key, skin_id| {
+				let other = skin_id != id;
+				if !other {
+					keys.push(key.clone());
+				}
+				other
+			});
+			let dismissed = skin.was_worn() && file.dismissed.insert(id.to_owned());
+			Ok((place, skin, keys, dismissed))
+		})?;
+		let Err(err) = delete(&path) else {
+			return Ok(());
+		};
+		let restored = self.update(|file| {
+			if file.find(id).is_none() {
+				file.skins.insert(place.min(file.skins.len()), skin);
+			}
+			for key in keys {
+				file.keys.entry(key).or_insert_with(|| id.to_owned());
+			}
+			if dismissed {
+				file.dismissed.remove(id);
 			}
 			Ok(())
-		})
+		});
+		if let Err(err) = restored {
+			log::error!(
+				"запись скина не вернулась: {:?} {:?}",
+				err.code,
+				err.details
+			);
+		}
+		Err(err)
 	}
 
 	/// Файл скина. Скина нет или файл пропал — `skin_not_found`.
@@ -858,15 +882,41 @@ mod tests {
 
 	#[cfg(windows)]
 	#[test]
-	fn remove_busy_file_keeps_skin() {
+	fn refused_removal_keeps_skin() {
+		use crate::trash::{NoRoom, remove_files};
 		let f = fixture();
 		let a = f.add("a.png", 1);
-		let err = f
-			.lib
-			.remove(&a.id, |_| Err(io::Error::from_raw_os_error(32)))
-			.unwrap_err();
-		assert_eq!(err.code, ErrorCode::FileInUse);
-		assert_eq!(f.lib.skins().unwrap().len(), 1);
+		f.lib
+			.record_worn(&skin(64, 64, 1), SkinModel::Classic, "acc", "k")
+			.unwrap();
+		let before = std::fs::read(f.index()).unwrap();
+		let remove = |permanent| {
+			f.lib.remove(&a.id, |path| {
+				let no_bin = |_: &Path, _| Err(NoRoom::NoBin);
+				remove_files(&[path.into()], permanent, no_bin, |_| panic!("корзины нет"))
+			})
+		};
+		let err = remove(false).unwrap_err();
+		assert_eq!(err.code, ErrorCode::TrashUnavailable);
+		assert_eq!(err.details.as_deref(), Some("no_bin"));
+		assert_eq!(std::fs::read(f.index()).unwrap(), before);
+		assert!(f.lib.png_path(&a.id).unwrap().is_file());
+
+		// Файл уходит, только когда запись уже стёрта на диске.
+		let busy = f.lib.remove(&a.id, |_| {
+			let saved = std::fs::read_to_string(f.index()).unwrap();
+			let saved: Value = serde_json::from_str(&saved).unwrap();
+			assert!(saved["skins"].as_array().unwrap().is_empty());
+			assert_eq!(saved["dismissed"], serde_json::json!([a.id]));
+			Err(AppError::new(ErrorCode::FileInUse))
+		});
+		assert_eq!(busy.unwrap_err().code, ErrorCode::FileInUse);
+		assert_eq!(std::fs::read(f.index()).unwrap(), before);
+
+		remove(true).unwrap();
+		assert!(!f.lib.png_path(&a.id).unwrap().exists());
+		let saved: Value = serde_json::from_slice(&std::fs::read(f.index()).unwrap()).unwrap();
+		assert_eq!(saved["dismissed"], serde_json::json!([a.id]));
 	}
 
 	/// Кладёт настоящий скин в папку библиотеки под его настоящим id.
@@ -901,7 +951,7 @@ mod tests {
 		f.lib
 			.remove(&a.id, |path| {
 				deleted.push(path.to_path_buf());
-				std::fs::remove_file(path)
+				std::fs::remove_file(path).map_err(|e| storage(path, e))
 			})
 			.unwrap();
 		assert_eq!(deleted.len(), 1);
@@ -1352,7 +1402,9 @@ mod tests {
 			.unwrap()
 			.id;
 		f.lib
-			.remove(&id, |path| std::fs::remove_file(path))
+			.remove(&id, |path| {
+				std::fs::remove_file(path).map_err(|e| storage(path, e))
+			})
 			.unwrap();
 		let back = f
 			.lib

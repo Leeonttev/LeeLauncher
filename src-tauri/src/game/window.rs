@@ -248,6 +248,8 @@ pub fn write_dock_icon(layout: &Layout, instance_id: &str, input: &IconInput) ->
 	Some(path)
 }
 
+/// Поля читает только Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Branding {
 	pub title: String,
 	pub icon: IconInput,

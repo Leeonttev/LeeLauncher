@@ -105,13 +105,13 @@
 
 .md pre {
 	padding: 12px 14px;
-	border-radius: 12px;
+	border-radius: 10px;
 	overflow-x: auto;
 	background: var(--muted);
 }
 
 .md img {
-	border-radius: 12px;
+	border-radius: 10px;
 }
 
 .md pre code {

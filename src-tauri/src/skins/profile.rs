@@ -284,6 +284,11 @@ impl ProfileStore {
 			used.extend(profile.skin.map(|skin| skin.key));
 			used.extend(profile.capes.into_iter().filter_map(|cape| cape.key));
 		}
+		self.keep_textures(&used);
+	}
+
+	/// Удаляет текстуры, которых нет в `used`.
+	pub fn keep_textures(&self, used: &HashSet<String>) {
 		let Ok(entries) = std::fs::read_dir(&self.textures) else {
 			return;
 		};
@@ -324,7 +329,7 @@ mod tests {
 			.into_stored("t".into())
 	}
 
-	/// Образец — Minecraft Wiki и `MinecraftProfile` в `D:\www\Chunk`.
+	/// Образец — из Minecraft Wiki.
 	#[test]
 	fn parses_wiki_sample() {
 		let body = format!(

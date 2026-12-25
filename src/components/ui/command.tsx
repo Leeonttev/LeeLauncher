@@ -3,12 +3,14 @@ import * as React from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import { cn } from "cn";
 
+import { Kbd } from "@/components/ui/kbd";
+
 function Command({ className, ...props }: React.ComponentProps<typeof CommandPrimitive>) {
 	return (
 		<CommandPrimitive
 			data-slot="command"
 			className={cn(
-				"flex h-full min-h-0 w-full flex-col overflow-clip bg-popover text-popover-foreground",
+				"flex h-full min-h-0 w-full flex-col overflow-clip text-popover-foreground",
 				className,
 			)}
 			{...props}
@@ -18,12 +20,12 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
 
 function CommandInput({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.Input>) {
 	return (
-		<div data-slot="command-input-wrapper" className="flex h-10 items-center gap-2 border-b px-3">
+		<div data-slot="command-input-wrapper" className="flex h-10 items-center gap-2 px-3">
 			<Search className="text-muted-foreground" />
 			<CommandPrimitive.Input
 				data-slot="command-input"
 				className={cn(
-					"flex h-10 w-full bg-transparent py-3 text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
+					"flex h-10 w-full bg-transparent py-3 text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-45",
 					className,
 				)}
 				{...props}
@@ -65,7 +67,7 @@ function CommandSeparator({ className, ...props }: React.ComponentProps<typeof C
 	return (
 		<CommandPrimitive.Separator
 			data-slot="command-separator"
-			className={cn("-mx-1 h-px bg-border", className)}
+			className={cn("h-2", className)}
 			{...props}
 		/>
 	);
@@ -76,7 +78,7 @@ function CommandItem({ className, ...props }: React.ComponentProps<typeof Comman
 		<CommandPrimitive.Item
 			data-slot="command-item"
 			className={cn(
-				"relative flex min-h-8 cursor-pointer items-center gap-2.5 rounded-[11px] px-2.5 py-1.5 text-sm outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
+				"relative flex min-h-8 cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-sm outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
 				className,
 			)}
 			{...props}
@@ -84,14 +86,8 @@ function CommandItem({ className, ...props }: React.ComponentProps<typeof Comman
 	);
 }
 
-function CommandShortcut({ className, ...props }: React.ComponentProps<"span">) {
-	return (
-		<span
-			data-slot="command-shortcut"
-			className={cn("ml-auto text-xs tracking-widest text-muted-foreground", className)}
-			{...props}
-		/>
-	);
+function CommandShortcut({ className, ...props }: React.ComponentProps<"kbd">) {
+	return <Kbd data-slot="command-shortcut" className={cn("ml-auto", className)} {...props} />;
 }
 
 export {

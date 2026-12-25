@@ -1,20 +1,18 @@
-import { Check, Copy, LoaderCircle, OctagonX } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { CancelButton, FieldLabel, LogBox, MainButton, Note, ResultHeader } from "@/components/dialog-parts";
+import { QuestionDialog } from "@/components/question-dialog";
+import { TrashDialog } from "@/components/trash-dialog";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { getAccounts } from "@/lib/accounts";
 import { errorText, toAppError } from "@/lib/errors";
 import {
@@ -75,14 +73,13 @@ function RenameDialog({ store }: { store: SkinsStore }) {
 				if (!next && !busy) closeSkinDialog();
 			}}
 		>
-			<DialogContent
-				className="w-[448px] max-w-[calc(100vw-2rem)] gap-0 p-6 sm:max-w-[448px]"
-				onCloseAutoFocus={(event) => restoreFocus(event, lastFocus.current)}
-			>
-				<DialogTitle className="pr-10">{t("skins.rename.title")}</DialogTitle>
-				<DialogDescription className="sr-only">
-					{shown ? skinDisplayName(shown.skin, skinsAccount()?.id ?? null) : null}
-				</DialogDescription>
+			<DialogContent size={400} onCloseAutoFocus={(event) => restoreFocus(event, lastFocus.current)}>
+				<DialogHeader>
+					<DialogTitle>{t("skins.rename.title")}</DialogTitle>
+					<DialogDescription className="sr-only">
+						{shown ? skinDisplayName(shown.skin, skinsAccount()?.id ?? null) : null}
+					</DialogDescription>
+				</DialogHeader>
 				{shown && (
 					<RenameForm
 						key={shown.session}
@@ -130,38 +127,39 @@ function RenameForm({
 	};
 
 	return (
-		<form onSubmit={(event) => void submit(event)} className="mt-5">
-			<Label htmlFor="skin-name">{t("skins.rename.label")}</Label>
-			<Input
-				id="skin-name"
-				autoFocus
-				value={value}
-				maxLength={SKIN_NAME_MAX}
-				spellCheck={false}
-				autoComplete="off"
-				aria-invalid={Boolean(error)}
-				className="mt-2"
-				onFocus={(event) => event.currentTarget.select()}
-				onChange={(event) => {
-					setValue(event.target.value);
-					setError(null);
-				}}
-			/>
-			{error && (
-				<p role="alert" className="mt-2 flex items-start gap-1.5 text-[13px]/[18px] text-destructive">
-					<OctagonX className="mt-px shrink-0" />
-					<span className="min-w-0">{error}</span>
-				</p>
-			)}
-			<div className="mt-6 flex justify-end gap-2">
-				<Button type="button" variant="ghost" disabled={busy} onClick={closeSkinDialog}>
-					{t("common.cancel")}
-				</Button>
-				<Button type="submit" disabled={!canSubmit}>
-					{busy && <LoaderCircle className="animate-spin" />}
-					{t("common.save")}
-				</Button>
+		<form onSubmit={(event) => void submit(event)} noValidate className="flex flex-col gap-5">
+			<div>
+				<FieldLabel htmlFor="skin-name">{t("skins.rename.label")}</FieldLabel>
+				<Input
+					id="skin-name"
+					autoFocus
+					value={value}
+					maxLength={SKIN_NAME_MAX}
+					spellCheck={false}
+					autoComplete="off"
+					readOnly={busy}
+					aria-invalid={Boolean(error) || undefined}
+					aria-describedby={error ? "skin-name-error" : undefined}
+					onFocus={(event) => event.currentTarget.select()}
+					onChange={(event) => {
+						setValue(event.target.value);
+						setError(null);
+					}}
+				/>
+				{error && (
+					<Note id="skin-name-error" tone="destructive" role="alert" className="mt-1.5">
+						{error}
+					</Note>
+				)}
 			</div>
+			<DialogFooter>
+				<CancelButton blocked={busy} onClick={closeSkinDialog}>
+					{t("common.cancel")}
+				</CancelButton>
+				<MainButton type="submit" busy={busy} blocked={!busy && !canSubmit}>
+					{t("common.save")}
+				</MainButton>
+			</DialogFooter>
 		</form>
 	);
 }
@@ -170,7 +168,6 @@ function RemoveDialog({ store }: { store: SkinsStore }) {
 	const { t } = useTranslation();
 	const dialog = store.dialogs.kind === "remove" ? store.dialogs : null;
 	const shown = useLast(dialog);
-	const [busy, setBusy] = useState(false);
 	const lastFocus = useRef<HTMLElement | null>(null);
 	const removedNext = useRef<{ next: string | null } | null>(null);
 	useEffect(() => {
@@ -181,9 +178,8 @@ function RemoveDialog({ store }: { store: SkinsStore }) {
 	const wornSomewhere =
 		dialog !== null &&
 		getAccounts().accounts.some((a) => currentSkin(store, a.id)?.skinId === dialog.skin.id);
-	// Запись стирается раньше, чем диалог закроется: текст на это время не меняем.
 	const text = useLast(
-		dialog && !busy
+		dialog
 			? history
 				? t("skins.removeHistory.text")
 				: wornSomewhere
@@ -191,70 +187,44 @@ function RemoveDialog({ store }: { store: SkinsStore }) {
 					: t("skins.remove.text")
 			: null,
 	);
+	const name = shown ? skinDisplayName(shown.skin, skinsAccount()?.id ?? null) : "";
 
-	const confirm = async () => {
-		if (!dialog || busy) return;
+	const remove = async (allowPermanent: boolean) => {
+		if (!dialog) return null;
 		const index = store.items.findIndex((skin) => skin.id === dialog.skin.id);
 		const next = store.items[index + 1]?.id ?? store.items[index - 1]?.id ?? null;
-		setBusy(true);
 		try {
-			await removeSkin(dialog.skin.id);
+			await removeSkin(dialog.skin.id, allowPermanent);
 			removedNext.current = { next };
+			return null;
 		} catch (err) {
-			toast.error(errorText(toAppError(err)));
-		} finally {
-			setBusy(false);
-			closeSkinDialog();
+			return toAppError(err);
 		}
 	};
 
 	return (
-		<AlertDialog
+		<TrashDialog
 			open={Boolean(dialog)}
-			onOpenChange={(next) => {
-				if (!next && !busy) closeSkinDialog();
+			onClose={closeSkinDialog}
+			title={history ? t("skins.removeHistory.title") : t("skins.remove.title", { name })}
+			description={text ?? ""}
+			permanentDescription={t("common.permanent.file", { name })}
+			confirm={history ? t("skins.removeHistory.confirm") : undefined}
+			remove={remove}
+			onCloseAutoFocus={(event) => {
+				const removed = removedNext.current;
+				removedNext.current = null;
+				if (!removed) {
+					restoreFocus(event, lastFocus.current);
+					return;
+				}
+				event.preventDefault();
+				const card = removed.next
+					? document.querySelector<HTMLElement>(`[data-skin-card="${removed.next}"]`)
+					: null;
+				(card ?? document.querySelector<HTMLElement>("[data-skins-add]"))?.focus();
 			}}
-		>
-			<AlertDialogContent
-				onCloseAutoFocus={(event) => {
-					const removed = removedNext.current;
-					removedNext.current = null;
-					if (!removed) {
-						restoreFocus(event, lastFocus.current);
-						return;
-					}
-					event.preventDefault();
-					const card = removed.next
-						? document.querySelector<HTMLElement>(`[data-skin-card="${removed.next}"]`)
-						: null;
-					(card ?? document.querySelector<HTMLElement>("[data-skins-add]"))?.focus();
-				}}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle className="break-words">
-						{history
-							? t("skins.removeHistory.title")
-							: t("skins.remove.title", {
-									name: shown
-										? skinDisplayName(shown.skin, skinsAccount()?.id ?? null)
-										: "",
-								})}
-					</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{text}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus disabled={busy}>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button variant="destructive" disabled={busy} onClick={() => void confirm()}>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{history ? t("skins.removeHistory.confirm") : t("common.remove")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+		/>
 	);
 }
 
@@ -266,6 +236,9 @@ function TakeOffDialog({ store }: { store: SkinsStore }) {
 		if (dialog) lastFocus.current = dialog.returnFocus;
 	}, [dialog]);
 
+	// Скина нет в библиотеке: вернуть его из лаунчера не получится.
+	const unsaved = useLast(dialog ? currentSkin(store, dialog.accountId)?.skinId === null : null);
+
 	const confirm = () => {
 		const account = getAccounts().accounts.find((a) => a.id === dialog?.accountId);
 		closeSkinDialog();
@@ -273,30 +246,16 @@ function TakeOffDialog({ store }: { store: SkinsStore }) {
 	};
 
 	return (
-		<AlertDialog
+		<QuestionDialog
 			open={Boolean(dialog)}
-			onOpenChange={(next) => {
-				if (!next) closeSkinDialog();
-			}}
-		>
-			<AlertDialogContent
-				className="max-w-[400px] gap-6 sm:max-w-[400px] data-[size=default]:sm:max-w-[400px]"
-				onCloseAutoFocus={(event) => restoreFocus(event, lastFocus.current)}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle>{t("skins.takeOff.title")}</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{t("skins.takeOff.text")}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus>{t("common.cancel")}</AlertDialogCancel>
-					<Button variant="destructive" onClick={confirm}>
-						{t("skins.takeOff.confirm")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+			onClose={closeSkinDialog}
+			onCloseAutoFocus={(event) => restoreFocus(event, lastFocus.current)}
+			title={t("skins.takeOff.title")}
+			description={unsaved ? t("skins.takeOff.textUnsaved") : t("skins.takeOff.text")}
+			note={unsaved && <Note tone="warning">{t("skins.takeOff.unsaved")}</Note>}
+			confirm={t("skins.takeOff.confirm")}
+			onConfirm={confirm}
+		/>
 	);
 }
 
@@ -310,36 +269,19 @@ function ReplaceDialog({ store }: { store: SkinsStore }) {
 	}, [dialog]);
 
 	return (
-		<AlertDialog
+		<QuestionDialog
 			open={Boolean(dialog)}
-			onOpenChange={(next) => {
-				if (!next) closeSkinDialog();
+			onClose={closeSkinDialog}
+			onCloseAutoFocus={(event) => restoreFocus(event, lastFocus.current)}
+			title={t("skins.replace.title")}
+			description={t("skins.replace.text")}
+			confirm={t("skins.replace.confirm")}
+			destructive
+			onConfirm={() => {
+				closeSkinDialog();
+				if (dialog) confirmReplaceSkin(dialog);
 			}}
-		>
-			<AlertDialogContent
-				className="max-w-[400px] gap-6 sm:max-w-[400px] data-[size=default]:sm:max-w-[400px]"
-				onCloseAutoFocus={(event) => restoreFocus(event, lastFocus.current)}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle>{t("skins.replace.title")}</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{t("skins.replace.text")}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus>{t("common.cancel")}</AlertDialogCancel>
-					<Button
-						variant="destructive"
-						onClick={() => {
-							closeSkinDialog();
-							if (dialog) confirmReplaceSkin(dialog);
-						}}
-					>
-						{t("skins.replace.confirm")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+		/>
 	);
 }
 
@@ -347,13 +289,6 @@ function DetailsDialog({ store }: { store: SkinsStore }) {
 	const { t } = useTranslation();
 	const dialog = useLast(store.dialogs.kind === "details" ? store.dialogs : null);
 	const open = store.dialogs.kind === "details";
-	const [copied, setCopied] = useState(false);
-	useEffect(() => {
-		if (!copied) return;
-		const timer = setTimeout(() => setCopied(false), 1500);
-		return () => clearTimeout(timer);
-	}, [copied]);
-
 	return (
 		<Dialog
 			open={open}
@@ -361,26 +296,18 @@ function DetailsDialog({ store }: { store: SkinsStore }) {
 				if (!next) closeSkinDialog();
 			}}
 		>
-			<DialogContent className="w-[448px] max-w-[calc(100vw-2rem)] gap-0 p-6 sm:max-w-[448px]">
-				<DialogTitle className="pr-10">{dialog?.title}</DialogTitle>
-				<DialogDescription className="sr-only">{t("common.details")}</DialogDescription>
-				<pre className="mt-4 max-h-60 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs/[18px] break-all whitespace-pre-wrap select-text">
+			<DialogContent size={560} dismissOutside>
+				<ResultHeader tone="destructive" title={dialog?.title}>
+					<DialogDescription className="sr-only">{t("common.detailsTitle")}</DialogDescription>
+				</ResultHeader>
+				<LogBox title={t("common.detailsTitle")} copy={dialog?.details} className="max-h-[200px]">
 					{dialog?.details}
-				</pre>
-				<div className="mt-4 flex justify-end">
-					<Button
-						variant="outline"
-						onClick={() => {
-							navigator.clipboard.writeText(dialog?.details ?? "").then(
-								() => setCopied(true),
-								() => toast.error(t("errors.fallback")),
-							);
-						}}
-					>
-						{copied ? <Check /> : <Copy />}
-						{copied ? t("common.copied") : t("common.copy")}
+				</LogBox>
+				<DialogFooter>
+					<Button autoFocus variant="secondary" onClick={closeSkinDialog}>
+						{t("common.close")}
 					</Button>
-				</div>
+				</DialogFooter>
 			</DialogContent>
 		</Dialog>
 	);

@@ -82,7 +82,7 @@ export function GroupCombobox({
 					aria-labelledby={labelledBy}
 					disabled={disabled}
 					className={cn(
-						"relative flex h-10 items-center justify-between gap-3 rounded-lg border border-input bg-field px-3 text-sm transition-[color,border-color] duration-(--duration-fast) focus-visible:border-ring focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary-soft disabled:pointer-events-none disabled:opacity-50 aria-expanded:border-ring",
+						"relative flex h-10 items-center justify-between gap-3 rounded-lg border border-transparent bg-control px-3 text-sm transition-[color,background-color,border-color] duration-(--duration-fast) hover:bg-field-hover focus-visible:border-ring focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-45 aria-expanded:bg-field-hover",
 						className,
 					)}
 				>
@@ -110,7 +110,7 @@ export function GroupCombobox({
 						placeholder={t("groups.field.search")}
 						onValueChange={setQuery}
 					/>
-					<CommandList ref={listRef} className="max-h-[264px] p-1.5">
+					<CommandList ref={listRef} className="max-h-[264px] p-1">
 						{canCreate && (
 							<CommandItem
 								value={CREATE}

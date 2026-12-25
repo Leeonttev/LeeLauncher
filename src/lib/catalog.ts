@@ -13,6 +13,7 @@ import {
 	type SearchSort,
 	type SourceInfo,
 } from "@/lib/api";
+import { reflowScroll, type CatalogLayout, type ScrollView } from "@/lib/catalog-layout";
 import { toAppError, type AppError } from "@/lib/errors";
 import { i18n } from "@/lib/i18n";
 import { navigate, projectPath } from "@/lib/router";
@@ -30,7 +31,6 @@ export type CatalogType = CatalogProjectType;
 export const CATALOG_TYPES: CatalogType[] = ["mod", "resourcepack", "shader", "datapack", "world", "modpack"];
 
 export const SEARCH_SORTS: SearchSort[] = ["relevance", "downloads", "follows", "newest", "updated", "name"];
-export const PAGE_SIZE = 20;
 /** Дальше источники не отдают. */
 export const MAX_OFFSET = 10_000;
 /** Сохранённый список источника показывается без запроса, если он не старше этого. */
@@ -228,6 +228,12 @@ export type CatalogResults = {
 	/** Пока идёт новый запрос, старый список виден. */
 	hitsKey: string | null;
 	hits: ProjectHit[];
+	/** Тип показанных проектов: пока идёт новый запрос, вкладка уже другая. */
+	hitsType: CatalogType;
+	/** Место следующей порции: повторы из `hits` убраны, поэтому по их числу считать нельзя. */
+	offset: number;
+	/** Пришла пустая порция. */
+	ended: boolean;
 	/** В «Все» — верхняя оценка (сумма каталогов). */
 	total: number;
 	offline: boolean;
@@ -236,7 +242,12 @@ export type CatalogResults = {
 	error: AppError | null;
 	loadingMore: boolean;
 	moreError: AppError | null;
+	/** Порция, с которой начат список: у всех его порций одна. */
+	limit: number;
 };
+
+/** Запрос без размера порции: он зависит от окна и не должен менять ключ. */
+export type CatalogQuery = Omit<SearchParams, "limit">;
 
 export type CatalogState = {
 	source: CatalogSource;
@@ -254,6 +265,7 @@ export type CatalogState = {
 	contextFlash: number;
 	results: CatalogResults;
 	scrollTop: number;
+	scrollView: ScrollView | null;
 };
 
 /** Своё у источника: категории, порции, прокрутка. Лежит, пока показан другой. */
@@ -262,6 +274,7 @@ type SourceStash = {
 	categories: string[];
 	results: CatalogResults;
 	scrollTop: number;
+	scrollView: ScrollView | null;
 	at: number;
 };
 
@@ -302,6 +315,9 @@ const EMPTY_RESULTS: CatalogResults = {
 	key: null,
 	hitsKey: null,
 	hits: [],
+	hitsType: "mod",
+	offset: 0,
+	ended: false,
 	total: 0,
 	offline: false,
 	cursor: null,
@@ -309,6 +325,7 @@ const EMPTY_RESULTS: CatalogResults = {
 	error: null,
 	loadingMore: false,
 	moreError: null,
+	limit: 20,
 };
 
 const initialSource = loadSource();
@@ -324,6 +341,7 @@ let state: CatalogState = {
 	contextFlash: 0,
 	results: EMPTY_RESULTS,
 	scrollTop: 0,
+	scrollView: null,
 };
 let stash: Partial<Record<CatalogSource, SourceStash>> = {};
 const listeners = new Set<() => void>();
@@ -361,6 +379,7 @@ function switchSource(next: CatalogSource, persist: boolean) {
 						}
 					: { ...current, loadingMore: false },
 			scrollTop: state.scrollTop,
+			scrollView: state.scrollView,
 			at: Date.now(),
 		},
 	};
@@ -381,6 +400,7 @@ function switchSource(next: CatalogSource, persist: boolean) {
 		filters: { ...state.filters, categories: usable && info.categories ? saved.categories : [] },
 		results,
 		scrollTop: usable ? saved.scrollTop : 0,
+		scrollView: usable ? saved.scrollView : null,
 	});
 }
 
@@ -439,8 +459,17 @@ export function setCatalogContext(id: string | null, options?: { persist?: boole
 	});
 }
 
-export function saveCatalogScroll(top: number) {
-	state = { ...state, scrollTop: top };
+export function saveCatalogScroll(top: number, { columns, area }: CatalogLayout) {
+	state = { ...state, scrollTop: top, scrollView: { columns, area, opened: null } };
+}
+
+/** К этой плитке вернёт «Назад», даже если размер окна сменился. */
+export function markOpenedTile(index: number, { columns, area }: Pick<CatalogLayout, "columns" | "area">) {
+	state = { ...state, scrollView: { columns, area, opened: index } };
+}
+
+export function savedCatalogScroll(layout: Pick<CatalogLayout, "columns" | "area">) {
+	return reflowScroll(state.scrollTop, state.scrollView, layout);
 }
 
 export function contextInstance(instances: Instance[], id = state.contextId): Instance | null {
@@ -451,7 +480,9 @@ export function instanceLoaders(type: CatalogType, instance: Instance, shaderLoa
 	const kind = instance.loader.kind;
 	if (type === "mod") {
 		if (kind === "vanilla") return [];
-		return kind === "quilt" ? ["quilt", "fabric"] : [kind];
+		if (kind === "quilt") return ["quilt", "fabric"];
+		// Первый NeoForge ещё запускал моды Forge.
+		return kind === "neoforge" && instance.gameVersion === "1.20.1" ? ["neoforge", "forge"] : [kind];
 	}
 	if (type === "shader") return kind === "vanilla" || !shaderLoaders ? [] : ["iris"];
 	return [];
@@ -475,7 +506,7 @@ export function effectiveFilters(s: CatalogState, instance: Instance | null) {
 	};
 }
 
-export function searchParams(s: CatalogState, instance: Instance | null): SearchParams {
+export function searchParams(s: CatalogState, instance: Instance | null): CatalogQuery {
 	const { gameVersions, loaders } = effectiveFilters(s, instance);
 	return {
 		source: s.source,
@@ -485,30 +516,35 @@ export function searchParams(s: CatalogState, instance: Instance | null): Search
 		loaders: loaders.length ? loaders : undefined,
 		categories: s.source !== "all" && s.filters.categories.length ? s.filters.categories : undefined,
 		sort: effectiveSort(s),
-		limit: PAGE_SIZE,
 		instanceId: s.type === "modpack" ? undefined : instance?.id,
 	};
 }
 
-export async function searchCatalog(params: SearchParams, force = false) {
+export async function searchCatalog(params: CatalogQuery, limit: number, force = false) {
 	const key = JSON.stringify(params);
 	if (!force && state.results.key === key && state.results.status !== "error") return;
 	const seq = ++requestSeq;
 	setResults({ status: "loading", key, error: null, moreError: null, loadingMore: false });
 	try {
 		const result = await withDeadline(
-			catalogApi.search(params.source === "all" ? params : { ...params, offset: 0 }),
+			catalogApi.search(
+				params.source === "all" ? { ...params, limit } : { ...params, limit, offset: 0 },
+			),
 		);
 		if (seq !== requestSeq) return;
 		setResults({
 			status: "ready",
 			hitsKey: key,
 			hits: result.hits,
+			hitsType: params.type,
+			offset: limit,
+			ended: result.hits.length === 0,
 			total: result.total,
 			offline: result.offline,
 			cursor: result.cursor ?? null,
 			partial: result.partial ?? [],
 			error: null,
+			limit,
 		});
 	} catch (err) {
 		if (seq !== requestSeq) return;
@@ -527,15 +563,15 @@ export async function searchCatalog(params: SearchParams, force = false) {
 }
 
 export function hasMoreResults(results: CatalogResults, source: CatalogSource): boolean {
-	if (source === "all") return results.cursor !== null;
-	const count = results.hits.length;
-	return count < results.total && count < MAX_OFFSET;
+	if (source === "all") return !results.ended && results.cursor !== null;
+	const { offset, limit, total, ended } = results;
+	return !ended && offset < total && offset + limit <= MAX_OFFSET;
 }
 
 /** Id у разных каталогов могут совпасть. */
 export const hitKey = (hit: Pick<ProjectHit, "source" | "id">) => `${hit.source}:${hit.id}`;
 
-export async function loadMoreCatalog(params: SearchParams) {
+export async function loadMoreCatalog(params: CatalogQuery) {
 	const results = state.results;
 	if (results.status !== "ready" || results.loadingMore) return;
 	// Курсор и смещение относятся к показанному списку: другому запросу они не годятся.
@@ -543,19 +579,26 @@ export async function loadMoreCatalog(params: SearchParams) {
 	const all = params.source === "all";
 	if (!hasMoreResults(results, all ? "all" : DEFAULT_SOURCE)) return;
 	const seq = requestSeq;
+	const { limit } = results;
 	setResults({ loadingMore: true, moreError: null });
 	try {
 		const result = await withDeadline(
 			catalogApi.search(
 				all
-					? { ...params, cursor: results.cursor ?? undefined }
-					: { ...params, offset: results.hits.length },
+					? { ...params, limit, cursor: results.cursor ?? undefined }
+					: { ...params, limit, offset: results.offset },
 			),
 		);
 		if (seq !== requestSeq || state.results.hitsKey !== results.hitsKey) return;
 		// Проекты могут сдвинуться между порциями — убираем повторы.
 		const seen = new Set(state.results.hits.map(hitKey));
+		const empty = result.hits.length === 0;
+		const failed = result.partial?.[0];
 		setResults({
+			offset: results.offset + limit,
+			// В «Все» пусто бывает и потому, что каталог не ответил: тогда можно повторить.
+			ended: empty && !failed,
+			moreError: empty && failed ? toAppError(failed.error) : null,
 			hits: [...state.results.hits, ...result.hits.filter((h) => !seen.has(hitKey(h)))],
 			total: result.total,
 			offline: state.results.offline || result.offline,
@@ -676,23 +719,62 @@ export function searchModpacks(query: string, source: ContentSource = DEFAULT_SO
 	navigate("/catalog");
 }
 
+/** Все модпаки: без прежнего запроса и фильтров. */
+export function openModpackCatalog() {
+	set({ type: "modpack", query: "", appliedQuery: "", filters: EMPTY_FILTERS, scrollTop: 0 });
+	navigate("/catalog");
+}
+
+/** Каталог, в котором есть миры, если он включён. */
+export function worldsSource(items: SourceInfo[]): SourceInfo | null {
+	return items.find((info) => info.enabled && info.types.includes("world")) ?? null;
+}
+
+/** Каталог миров для сборки; выбранный источник без миров сменится только на этот раз. */
+export function openWorldsCatalog(instanceId: string) {
+	const source = worldsSource(sources.items);
+	if (!source) return;
+	if (!viewInfo(state.source).types.includes("world")) switchSource(source.id, false);
+	set({ type: "world", query: "", appliedQuery: "", filters: EMPTY_FILTERS, scrollTop: 0 });
+	setCatalogContext(instanceId, { flash: true });
+	navigate("/catalog");
+}
+
 /* Тип вкладки, под которым показывать проект (датапак бывает выложен модом). */
 
 const projectTypes = new Map<string, CatalogType>();
-export type ProjectTab = "description" | "versions" | "gallery";
+const PROJECT_TABS = ["description", "versions", "gallery"] as const;
+export type ProjectTab = (typeof PROJECT_TABS)[number];
 
 /** Последняя вкладка проекта: её открывают «Назад» и «Вперёд». Переход из списка её сбрасывает. */
 const projectTabs = new Map<string, ProjectTab>();
 const projectUrls = new Map<string, string>();
 const projectTwins = new Map<string, AlsoOn[]>();
+/** Известное из плитки: видно, пока страница проекта загружается. */
+export type ProjectHint = { title: string; author?: string | null; iconUrl?: string | null };
+const projectHints = new Map<string, ProjectHint>();
+
+/** Прокрутка разделов на время работы: никого не перерисовывает. */
+const projectScrolls = new Map<string, number>();
+
+export function savedProjectScroll(id: string, tab: ProjectTab) {
+	return projectScrolls.get(`${id}:${tab}`) ?? 0;
+}
+
+export function saveProjectScroll(id: string, tab: ProjectTab, top: number) {
+	projectScrolls.set(`${id}:${tab}`, top);
+}
 
 /** `url` — страница на сайте на случай, если проект не нашёлся. `alsoOn` — двойники склеенной строки «Все». */
 export function openProject(
-	project: { source: ContentSource; id: string },
+	project: { source: ContentSource; id: string } & Partial<ProjectHint>,
 	type?: CatalogType,
 	options?: { tab?: "versions"; url?: string; alsoOn?: AlsoOn[] },
 ) {
 	if (type) projectTypes.set(project.id, type);
+	for (const tab of PROJECT_TABS) projectScrolls.delete(`${project.id}:${tab}`);
+	const { title, author, iconUrl } = project;
+	if (title) projectHints.set(project.id, { title, author, iconUrl });
 	if (options?.tab) projectTabs.set(project.id, options.tab);
 	else projectTabs.delete(project.id);
 	if (options?.url) projectUrls.set(project.id, options.url);
@@ -703,6 +785,10 @@ export function openProject(
 
 export function projectUrlHint(id: string): string | undefined {
 	return projectUrls.get(id);
+}
+
+export function projectHint(id: string): ProjectHint | undefined {
+	return projectHints.get(id);
 }
 
 export function projectAlsoOnHint(id: string): AlsoOn[] {

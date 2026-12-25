@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from "react";
-import { useAppearance } from "@/lib/appearance";
 import {
 	COVER_SIZE,
+	COVER_SKY,
 	coverUrls,
 	focusStyle,
 	type CoverArt,
@@ -10,64 +10,31 @@ import {
 } from "@/lib/covers";
 import { cn } from "@/lib/utils";
 
-export const coverFrame = "overflow-clip rounded-xl";
-
 type InstanceCoverProps = {
 	scene: Scene;
 	variant?: CoverVariant;
 	/** Только целый масштаб, иначе пиксели станут разной ширины. */
 	scale?: 2 | 4;
-	/** Параллакс при наведении на ближайший `group`. Только при ×4. */
-	parallax?: boolean;
 	className?: string;
 };
 
 /** Центр округляется до целого пикселя: колонки бывают дробной ширины, а `translate(-50%)` размыл бы края. */
-export function InstanceCover({
-	scene,
-	variant = "card",
-	scale = 4,
-	parallax = false,
-	className,
-}: InstanceCoverProps) {
-	const { reduceMotion } = useAppearance();
+export function InstanceCover({ scene, variant = "card", scale = 4, className }: InstanceCoverProps) {
 	const { back, front } = coverUrls(scene, variant);
 	const width = COVER_SIZE[variant].width * scale;
 	const height = COVER_SIZE[variant].height * scale;
-	const shift = parallax && scale === 4 && !reduceMotion;
 	const style: CSSProperties = {
 		width,
 		height,
 		left: `round(down, 50% - ${width / 2}px, 1px)`,
 		top: `round(down, 50% - ${height / 2}px, 1px)`,
 	};
-	const layer = cn(
-		"pointer-events-none absolute max-w-none select-none [image-rendering:pixelated]",
-		shift && "transition-transform duration-(--duration-slow) ease-out",
-	);
+	const layer = "pointer-events-none absolute max-w-none select-none [image-rendering:pixelated]";
 
 	return (
 		<div aria-hidden className={cn("relative overflow-clip bg-muted", className)}>
-			<img
-				src={back}
-				alt=""
-				draggable={false}
-				style={style}
-				className={cn(
-					layer,
-					shift && "group-hover:-translate-x-1 group-has-[:focus-visible]:-translate-x-1",
-				)}
-			/>
-			<img
-				src={front}
-				alt=""
-				draggable={false}
-				style={style}
-				className={cn(
-					layer,
-					shift && "group-hover:translate-x-1 group-has-[:focus-visible]:translate-x-1",
-				)}
-			/>
+			<img src={back} alt="" draggable={false} style={style} className={layer} />
+			<img src={front} alt="" draggable={false} style={style} className={layer} />
 		</div>
 	);
 }
@@ -77,7 +44,6 @@ type CoverImageProps = {
 	/** Для сцены. `wide` — ещё и большой файл своей картинки. */
 	variant?: CoverVariant;
 	scale?: 2 | 4;
-	parallax?: boolean;
 	/** Сторона значка по центру (вид «Значок»); нет — только размытый фон. */
 	icon?: number;
 	/** Длинные списки: картинка грузится, когда дойдёт до экрана. */
@@ -90,7 +56,6 @@ export function CoverImage({
 	art,
 	variant = "card",
 	scale = 4,
-	parallax = false,
 	icon,
 	lazy = false,
 	className,
@@ -107,15 +72,7 @@ export function CoverImage({
 	// Значок без своего фона и без значка по центру — пустое место: лучше сцена.
 	const bare = art.kind === "icon" && !art.blur && icon === undefined;
 	if (art.kind === "scene" || !src || failed === src || bare)
-		return (
-			<InstanceCover
-				scene={art.scene}
-				variant={variant}
-				scale={scale}
-				parallax={parallax}
-				className={className}
-			/>
-		);
+		return <InstanceCover scene={art.scene} variant={variant} scale={scale} className={className} />;
 	const loading = lazy ? "lazy" : "eager";
 	const fail = () => setFailed(src);
 	return (
@@ -190,9 +147,9 @@ export function CoverIcon({
 
 const THUMB_CLASS = {
 	24: "size-6 rounded-sm",
-	32: "size-8 rounded-sm",
-	40: "size-10 rounded-md",
-	48: "size-12 rounded-md",
+	32: "size-8 rounded-md",
+	40: "size-10 rounded-lg",
+	48: "size-12 rounded-lg",
 } as const;
 
 /** Квадрат для списков и поповеров: центр сцены ×2, своя картинка по точке фокуса, значок — сам по себе. */
@@ -223,4 +180,82 @@ export function InstanceThumb({
 		);
 	if (art.kind === "image") return <CoverImage art={art} lazy className={frame} />;
 	return <InstanceCover scene={art.scene} scale={2} className={frame} />;
+}
+
+/** Квадрат любого размера: сцена ×4 (в списках ×2), своя картинка по точке фокуса, значок — на весь квадрат. */
+export function SquareCover({
+	art,
+	size,
+	scale = 4,
+	className,
+}: {
+	art: CoverArt;
+	size: number;
+	scale?: 2 | 4;
+	className?: string;
+}) {
+	const [failed, setFailed] = useState<string | null>(null);
+	/** Мелкий файл значка: растягивать на весь квадрат нельзя. */
+	const [small, setSmall] = useState<{ src: string; size: number } | null>(null);
+	const src =
+		art.kind === "image" ? (size > 160 ? art.large : art.small) : art.kind === "icon" ? art.icon : null;
+	const frame = cn("relative shrink-0 overflow-clip", className);
+	const box = { width: size, height: size };
+
+	if (art.kind === "scene" || !src || failed === src) {
+		const { back, front } = coverUrls(art.scene, "card");
+		const width = COVER_SIZE.card.width * scale;
+		const sceneHeight = COVER_SIZE.card.height * scale;
+		const style: CSSProperties = {
+			width,
+			height: sceneHeight,
+			left: Math.floor((size - width) / 2),
+			// Выше картинки — прижата к низу, небо продолжает цвет подложки.
+			top: size > sceneHeight ? size - sceneHeight : Math.floor((size - sceneHeight) / 2),
+		};
+		return (
+			<div aria-hidden className={frame} style={{ ...box, backgroundColor: COVER_SKY[art.scene] }}>
+				{[back, front].map((layer) => (
+					<img
+						key={layer}
+						src={layer}
+						alt=""
+						draggable={false}
+						style={style}
+						className="pointer-events-none absolute max-w-none select-none [image-rendering:pixelated]"
+					/>
+				))}
+			</div>
+		);
+	}
+	const icon = art.kind === "icon";
+	const drawn = icon && small?.src === src ? small.size : null;
+	return (
+		<div
+			aria-hidden
+			className={cn("flex items-center justify-center", icon ? "bg-control" : "bg-muted", frame)}
+			style={box}
+		>
+			<img
+				src={src}
+				alt=""
+				draggable={false}
+				decoding="async"
+				onError={() => setFailed(src)}
+				onLoad={(event) => {
+					const natural = event.currentTarget.naturalWidth;
+					if (icon && natural > 0 && natural < 64)
+						setSmall({ src, size: Math.min(size, Math.round(natural * 1.5)) });
+				}}
+				style={
+					art.kind === "image"
+						? focusStyle(art.focus, art.zoom)
+						: drawn
+							? { width: drawn, height: drawn }
+							: undefined
+				}
+				className={cn("pointer-events-none object-cover select-none", !drawn && "size-full")}
+			/>
+		</div>
+	);
 }

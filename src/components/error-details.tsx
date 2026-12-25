@@ -1,12 +1,13 @@
 import { Check, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 
-export function ErrorDetails({ details, className }: { details: string; className?: string }) {
+/** Технические подробности: текст и «Скопировать». */
+export function ErrorText({ details }: { details: string }) {
 	const { t } = useTranslation();
 	const [copied, setCopied] = useState(false);
 
@@ -24,6 +25,21 @@ export function ErrorDetails({ details, className }: { details: string; classNam
 	};
 
 	return (
+		<>
+			<pre className="max-h-40 overflow-auto rounded-lg bg-muted p-3 text-left font-mono text-xs/[18px] break-all whitespace-pre-wrap select-text">
+				{details}
+			</pre>
+			<Button variant="ghost" size="sm" className="mt-2 -ml-2" onClick={copy}>
+				{copied ? <Check /> : <Copy />}
+				{copied ? t("common.copied") : t("common.copy")}
+			</Button>
+		</>
+	);
+}
+
+export function ErrorDetails({ details, className }: { details: string; className?: string }) {
+	const { t } = useTranslation();
+	return (
 		<Collapsible className={cn("group/details mt-3", className)}>
 			<CollapsibleTrigger asChild>
 				<Button variant="ghost" size="sm" className="-ml-2 h-7 gap-1 px-2 text-muted-foreground">
@@ -31,14 +47,8 @@ export function ErrorDetails({ details, className }: { details: string; classNam
 					{t("common.details")}
 				</Button>
 			</CollapsibleTrigger>
-			<CollapsibleContent className="-mx-2 -mb-1.5 overflow-hidden px-2 pb-1.5 data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
-				<pre className="mt-2 max-h-40 overflow-auto rounded-lg bg-muted p-3 text-left font-mono text-xs/[18px] break-all whitespace-pre-wrap select-text">
-					{details}
-				</pre>
-				<Button variant="ghost" size="sm" className="mt-2 -ml-2" onClick={copy}>
-					{copied ? <Check /> : <Copy />}
-					{copied ? t("common.copied") : t("common.copy")}
-				</Button>
+			<CollapsibleContent className="-mx-2 -mb-1.5 overflow-hidden px-2 pt-2 pb-1.5 data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
+				<ErrorText details={details} />
 			</CollapsibleContent>
 		</Collapsible>
 	);

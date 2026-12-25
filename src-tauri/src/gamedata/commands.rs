@@ -49,25 +49,32 @@ pub async fn instance_worlds(l: L<'_>, id: String) -> Result<Vec<World>, AppErro
 	.map_err(join_error)
 }
 
-/// Удаляет мир в корзину. Пока игра сборки запущена — `instance_busy`.
+/// Удаляет мир в корзину; не поместится — `trash_unavailable`, мир цел. `allow_permanent` — стереть
+/// насовсем. Пока игра сборки запущена — `instance_busy`.
 #[tauri::command]
 pub async fn instance_world_remove(
 	app: AppHandle,
 	l: L<'_>,
 	id: String,
 	folder: String,
+	allow_permanent: Option<bool>,
 ) -> Result<(), AppError> {
+	let permanent = allow_permanent.unwrap_or(false);
 	let (_, dir) = instance(&l, &id).await?;
 	if l.instances.is_running(&id) {
 		return Err(AppError::coded(ErrorCode::InstanceBusy, id));
 	}
 	let world = super::world_dir(&dir, &folder)?;
 	tokio::task::spawn_blocking(move || {
-		crate::trash::delete(&world).map_err(|e| crate::content::installed::io_error(&world, &e))
+		if permanent {
+			super::erase_world(&world)
+		} else {
+			super::recycle_world(&world, crate::trash::room, crate::trash::recycle)
+		}
 	})
 	.await
 	.map_err(join_error)??;
-	log::info!("сборка {id}: мир удалён в корзину");
+	log::info!("сборка {id}: мир удалён, насовсем: {permanent}");
 	super::watch::emit(&app, super::watch::EVENT_WORLDS, &id);
 	// Датапаки мира были в списке контента.
 	super::watch::emit(&app, crate::content::EVENT_CHANGED, &id);
@@ -120,17 +127,21 @@ pub async fn instance_screenshot_copy(l: L<'_>, id: String, file: String) -> Res
 	.map_err(join_error)?
 }
 
+/// В корзину; не поместится — `trash_unavailable`, файл цел. `allow_permanent` — стереть насовсем.
 #[tauri::command]
 pub async fn instance_screenshot_remove(
 	app: AppHandle,
 	l: L<'_>,
 	id: String,
 	file: String,
+	allow_permanent: Option<bool>,
 ) -> Result<(), AppError> {
 	let (_, dir) = instance(&l, &id).await?;
 	let path = super::screenshot_path(&dir, &file)?;
 	tokio::task::spawn_blocking(move || {
-		crate::trash::delete(&path).map_err(|e| crate::content::installed::io_error(&path, &e))
+		use crate::trash;
+		let permanent = allow_permanent.unwrap_or(false);
+		trash::remove_files(&[path], permanent, trash::room, trash::recycle)
 	})
 	.await
 	.map_err(join_error)??;

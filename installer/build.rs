@@ -8,6 +8,7 @@ const DELAY_LOAD: &[&str] = &[
 	"dwrite.dll",
 	"dwmapi.dll",
 	"urlmon.dll",
+	"version.dll",
 	"bcryptprimitives.dll",
 ];
 

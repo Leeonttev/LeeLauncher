@@ -1,53 +1,86 @@
 import {
-	ChevronRight,
+	CircleAlert,
 	Coffee,
+	Folder,
 	Gamepad2,
-	Info,
+	MessageCircle,
 	Palette,
+	RefreshCw,
 	ShieldCheck,
-	SlidersHorizontal,
-	Sparkles,
+	TriangleAlert,
 	type LucideIcon,
 } from "lucide-react";
 import type { KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Badge } from "@/components/ui/badge";
-import type { SettingsSection } from "@/lib/router";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { defaultMemory, JAVA_MAJORS, javaMissing, useGameSettings } from "@/lib/game-settings";
+import { SETTINGS_SECTIONS, type SettingsSection } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
 const ICONS: Record<SettingsSection, LucideIcon> = {
 	appearance: Palette,
 	game: Gamepad2,
+	discord: MessageCircle,
 	java: Coffee,
 	security: ShieldCheck,
-	advanced: SlidersHorizontal,
-	about: Info,
+	folders: Folder,
 };
 
-const MAIN_SECTIONS: SettingsSection[] = ["appearance", "game", "java", "security", "advanced"];
+type Attention = { icon: LucideIcon; tone: string; text: string };
 
-const itemClass =
-	"flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm font-medium transition-[color,background-color,opacity] duration-(--duration-fast) ease-out";
+/** Где в настройках нужно внимание. */
+function useAttention(): Partial<Record<SettingsSection, Attention>> {
+	const { t } = useTranslation();
+	const game = useGameSettings();
+	const settings = game.settings.value;
+	const installs = game.java.value;
+	const result: Partial<Record<SettingsSection, Attention>> = {};
+
+	const total = game.memory.value?.totalMb ?? 0;
+	const memory = settings ? defaultMemory(game) : null;
+	if (memory && total > 0 && memory.maxMb > total * 0.75)
+		result.game = { icon: TriangleAlert, tone: "text-warning", text: t("settings.attention.memory") };
+
+	if (settings && installs) {
+		if (JAVA_MAJORS.some((major) => javaMissing(game, major)))
+			result.java = {
+				icon: CircleAlert,
+				tone: "text-destructive",
+				text: t("settings.attention.javaMissing"),
+			};
+		else if (installs.some((java) => java.managed && java.updateAvailable))
+			result.java = {
+				icon: RefreshCw,
+				tone: "text-primary-text",
+				text: t("settings.attention.javaUpdate"),
+			};
+	}
+
+	if (settings && (!settings.java4shellMitigation || settings.protectServerPacks === false))
+		result.security = {
+			icon: TriangleAlert,
+			tone: "text-warning",
+			text: t("settings.attention.protection"),
+		};
+	return result;
+}
 
 type NavProps = {
 	section: SettingsSection;
-	/** Поиск идёт: число совпадений по разделам, выбранный раздел не подсвечен. */
+	/** Идёт поиск: число совпадений по разделам вместо значков внимания. */
 	counts: Partial<Record<SettingsSection, number>> | null;
-	unseen: boolean;
-	onSelect: (section: SettingsSection, via: "pointer" | "keyboard") => void;
-	onWhatsNew: () => void;
+	item: number;
+	onSelect: (section: SettingsSection, focusHeading: boolean) => void;
 };
 
-/** ↑/↓, Home/End — по пунктам колонки; без поиска раздел открывается сразу при переходе. */
-export function SettingsNav({ section, counts, unseen, onSelect, onWhatsNew }: NavProps) {
+/** ↑/↓, Home/End ведут страницу следом за фокусом; Enter и щелчок переносят фокус в блок. */
+export function SettingsNav({ section, counts, item, onSelect }: NavProps) {
 	const { t } = useTranslation();
-	const searching = counts !== null;
+	const attention = useAttention();
 
 	const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		if (event.altKey || event.ctrlKey || event.metaKey) return;
-		const items = Array.from(
-			event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-settings-nav-item]"),
-		);
+		const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
 		const at = items.indexOf(document.activeElement as HTMLButtonElement);
 		if (at === -1) return;
 		let next: number;
@@ -57,78 +90,60 @@ export function SettingsNav({ section, counts, unseen, onSelect, onWhatsNew }: N
 		else if (event.key === "End") next = items.length - 1;
 		else return;
 		event.preventDefault();
-		const target = items[next];
-		target.focus();
-		const value = target.dataset.section as SettingsSection | undefined;
-		if (value && !searching) onSelect(value, "keyboard");
-	};
-
-	const item = (value: SettingsSection) => {
-		const Icon = ICONS[value];
-		const count = counts?.[value] ?? 0;
-		const selected = !searching && value === section;
-		return (
-			<li key={value}>
-				<button
-					type="button"
-					data-settings-nav-item
-					data-section={value}
-					tabIndex={value === section ? 0 : -1}
-					aria-current={value === section ? "page" : undefined}
-					onClick={() => onSelect(value, "pointer")}
-					className={cn(
-						itemClass,
-						selected
-							? "bg-primary-soft text-foreground"
-							: "text-muted-foreground hover:bg-accent hover:text-foreground",
-						searching && (count ? "text-foreground" : "opacity-45"),
-					)}
-				>
-					<Icon className={cn(selected && "text-primary-text")} />
-					<span className="min-w-0 flex-1 truncate">{t(`settings.sections.${value}.title`)}</span>
-					{searching && count > 0 && (
-						<>
-							<span
-								aria-hidden
-								className="text-xs font-semibold text-primary-text tabular-nums"
-							>
-								{count}
-							</span>
-							<span className="sr-only">{t("settings.search.matches", { count })}</span>
-						</>
-					)}
-				</button>
-			</li>
-		);
+		if (next === at) return;
+		items[next].focus();
+		if (!counts) onSelect(SETTINGS_SECTIONS[next], false);
 	};
 
 	return (
-		<nav aria-label={t("settings.navLabel")} onKeyDown={onKeyDown} className="mt-4">
-			<ul className="flex flex-col gap-0.5">{MAIN_SECTIONS.map(item)}</ul>
-			<div aria-hidden className="mx-1 my-3 h-px bg-border" />
-			<ul className="flex flex-col gap-0.5">
-				<li>
+		<nav aria-label={t("settings.navLabel")} onKeyDown={onKeyDown}>
+			{SETTINGS_SECTIONS.map((value) => {
+				const Icon = ICONS[value];
+				const count = counts?.[value] ?? 0;
+				const current = value === section;
+				const mark = counts ? undefined : attention[value];
+				return (
 					<button
+						key={value}
 						type="button"
-						data-settings-nav-item
-						onClick={onWhatsNew}
+						tabIndex={current ? 0 : -1}
+						aria-current={current && !counts ? "true" : undefined}
+						onClick={() => onSelect(value, true)}
 						className={cn(
-							itemClass,
-							"text-muted-foreground hover:bg-accent hover:text-foreground",
-							searching && "opacity-45",
+							"group/item row-plate flex w-full items-center gap-2.5 px-2.5 text-left text-sm font-medium [--row-gap:1px] aria-[current]:font-semibold",
+							counts && !count && "opacity-45",
 						)}
+						style={{ height: item }}
 					>
-						<Sparkles />
-						<span className="min-w-0 flex-1 truncate">{t("whatsNew.title")}</span>
-						{unseen ? (
-							<Badge>{t("whatsNew.badgeNew")}</Badge>
-						) : (
-							<ChevronRight className="text-muted-foreground" aria-hidden />
+						<Icon className="size-[18px] shrink-0 text-muted-foreground group-aria-[current]/item:text-foreground" />
+						<span className="min-w-0 flex-1 truncate">
+							{t(`settings.sections.${value}.title`)}
+						</span>
+						{counts && (
+							<>
+								<span
+									aria-hidden
+									className="text-[13px] font-normal text-muted-foreground tabular-nums"
+								>
+									{count}
+								</span>
+								<span className="sr-only">{t("settings.search.matches", { count })}</span>
+							</>
+						)}
+						{mark && (
+							<Tooltip>
+								<TooltipTrigger asChild>
+									<span className="-mr-1 flex size-6 shrink-0 items-center justify-center">
+										<mark.icon className={cn("size-3.5", mark.tone)} aria-hidden />
+										<span className="sr-only">{mark.text}</span>
+									</span>
+								</TooltipTrigger>
+								<TooltipContent>{mark.text}</TooltipContent>
+							</Tooltip>
 						)}
 					</button>
-				</li>
-				{item("about")}
-			</ul>
+				);
+			})}
 		</nav>
 	);
 }

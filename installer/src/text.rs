@@ -26,14 +26,14 @@ impl Lang {
 }
 
 const TEXTS: &[(&str, &str, &str)] = &[
-	("step.welcome", "Приветствие", "Welcome"),
-	("step.folder", "Папка и ярлыки", "Folder and shortcuts"),
-	("step.checks", "Проверка системы", "System check"),
+	("step.start", "Язык и папка", "Language and folder"),
+	("step.existing", "Что сделать", "What to do"),
+	("step.checks", "Проверка", "System check"),
 	("step.webview", "WebView2", "WebView2"),
 	("step.install", "Установка", "Install"),
 	("step.test", "Пробный запуск", "Test run"),
 	("step.done", "Готово", "Done"),
-	("step.skipped", "уже есть", "already there"),
+	("step.skipped", "есть", "ready"),
 	("version", "Версия {v}", "Version {v}"),
 	("common.next", "Далее", "Next"),
 	("common.back", "Назад", "Back"),
@@ -41,31 +41,25 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	("common.close", "Закрыть", "Close"),
 	("common.retry", "Повторить", "Try again"),
 	("common.details", "Подробнее", "Details"),
-	("common.hideDetails", "Скрыть подробности", "Hide details"),
 	("common.copy", "Скопировать", "Copy"),
 	("common.copied", "Скопировано", "Copied"),
 	(
-		"welcome.title",
+		"start.title",
 		"Установка LeeLauncher",
 		"Install LeeLauncher",
 	),
-	(
-		"welcome.text",
-		"Лаунчер Minecraft: сборки, моды, скины. Займёт пару минут, права администратора не нужны",
-		"A Minecraft launcher for instances, mods and skins. Takes a couple of minutes, no admin rights needed",
-	),
-	("welcome.language", "Язык", "Language"),
-	("folder.title", "Куда установить", "Where to install"),
-	(
-		"folder.text",
-		"Папка программ вашей учётной записи",
-		"The programs folder of your account",
-	),
+	("start.language", "Язык", "Language"),
+	("folder.label", "Папка", "Folder"),
 	("folder.change", "Изменить…", "Change…"),
 	(
 		"folder.space",
-		"Нужно {need} · свободно {free} на диске {drive}",
-		"Needs {need} · {free} free on {drive}",
+		"Нужно {need}, свободно {free}. Права администратора не нужны",
+		"Needs {need}, {free} free. No admin rights needed",
+	),
+	(
+		"folder.need",
+		"Нужно {need}. Права администратора не нужны",
+		"Needs {need}. No admin rights required",
 	),
 	(
 		"folder.desktop",
@@ -79,25 +73,21 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"folder.errData",
-		"Сюда нельзя: здесь хранятся данные лаунчера",
-		"Can’t install here: the launcher keeps its data in this folder",
+		"Здесь лежат данные лаунчера, выберите другую папку",
+		"The launcher keeps its data here, choose another folder",
 	),
 	(
 		"folder.errAdmin",
-		"Для этой папки нужны права администратора. Выберите другую",
-		"This folder needs admin rights. Choose another one",
+		"Нужны права администратора, выберите другую папку",
+		"Admin rights needed, choose another folder",
 	),
 	(
 		"folder.errRoot",
 		"Выберите папку, а не весь диск",
 		"Choose a folder, not a whole drive",
 	),
-	("checks.title", "Проверка системы", "System check"),
-	(
-		"checks.text",
-		"Смотрим, всё ли готово для лаунчера",
-		"Making sure everything is ready",
-	),
+	("checks.otherFolder", "Другая папка", "Other folder"),
+	("checks.title", "Проверяем компьютер", "Checking your PC"),
 	("checks.windows", "Windows", "Windows"),
 	(
 		"checks.windowsOk",
@@ -106,90 +96,58 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"checks.windowsErr",
-		"Нужна 64-битная Windows 10 версии 1809 или новее",
-		"Requires 64-bit Windows 10 version 1809 or later",
+		"нужна 64-битная Windows 10 (1809) или новее",
+		"needs 64-bit Windows 10 (1809) or later",
 	),
 	("checks.disk", "Место на диске", "Disk space"),
 	(
 		"checks.diskOk",
-		"Свободно {free}, нужно {need}",
+		"свободно {free}, нужно {need}",
 		"{free} free, {need} needed",
 	),
 	(
 		"checks.diskErr",
-		"Не хватает места: нужно {need}",
-		"Not enough space: {need} needed",
+		"есть {free} из {need}",
+		"{free} of {need}",
 	),
 	("checks.access", "Доступ к папке", "Folder access"),
-	(
-		"checks.accessOk",
-		"Можно записывать файлы",
-		"Files can be written",
-	),
-	(
-		"checks.accessErr",
-		"Нет доступа к папке",
-		"No access to the folder",
-	),
-	(
-		"checks.otherFolder",
-		"Выбрать другую папку",
-		"Choose another folder",
-	),
+	("checks.accessOk", "можно записывать", "writable"),
+	("checks.accessErr", "нет доступа", "no access"),
 	("checks.webview", "WebView2", "WebView2"),
-	("checks.webviewOk", "Версия {v}", "Version {v}"),
+	("checks.webviewOk", "версия {v}", "version {v}"),
 	(
 		"checks.webviewWarn",
-		"Не найден. Установим на следующем шаге",
-		"Not found. We’ll install it next",
+		"не найден, поставим дальше",
+		"not found, we’ll install it next",
 	),
-	("checks.closed", "LeeLauncher закрыт", "LeeLauncher closed"),
-	("checks.closedOk", "Готово", "Ready"),
-	(
-		"checks.closedErr",
-		"LeeLauncher открыт. Закройте его, чтобы продолжить",
-		"LeeLauncher is open. Close it to continue",
-	),
-	(
-		"checks.closeApp",
-		"Закрыть LeeLauncher",
-		"Close LeeLauncher",
-	),
-	("checks.net", "Сеть", "Network"),
-	(
-		"checks.netOk",
-		"Есть доступ к Microsoft",
-		"Microsoft is reachable",
-	),
+	("checks.closed", "LeeLauncher", "LeeLauncher"),
+	("checks.closedOk", "закрыт", "closed"),
+	("checks.closedErr", "открыт", "is open"),
+	("checks.closeApp", "Закрыть его", "Close it"),
+	("checks.net", "Интернет", "Internet"),
+	("checks.netOk", "есть", "connected"),
 	(
 		"checks.netWarn",
-		"Нет интернета. Он нужен, чтобы установить WebView2",
-		"No internet. It’s needed to install WebView2",
+		"нет, нужен для WebView2",
+		"offline, WebView2 needs it",
 	),
-	("checks.checking", "Проверяем…", "Checking…"),
-	("checks.waiting", "Ждём", "Waiting"),
+	("checks.checking", "проверяем", "checking"),
 	("webview.title", "Нужен WebView2", "WebView2 is needed"),
 	(
 		"webview.text",
-		"На нём нарисован интерфейс лаунчера. Это бесплатный компонент Microsoft, тот же, что в браузере Edge. В Windows 11 он обычно уже есть, а здесь его нет",
-		"The launcher’s interface runs on it. It’s a free Microsoft component, the same one Edge uses. Windows 11 usually has it, but this PC doesn’t",
+		"На нём работает окно лаунчера. Это бесплатный компонент Microsoft, в Windows 11 он обычно уже есть, а здесь его нет.",
+		"The launcher window runs on it. It’s a free Microsoft component. Windows 11 usually has it, but this PC doesn’t.",
 	),
 	(
 		"webview.size",
-		"Скачаем установщик Microsoft (2 МБ), он докачает ещё около 130 МБ",
-		"We’ll download Microsoft’s installer (2 MB), it fetches about 130 MB more",
-	),
-	(
-		"webview.trust",
-		"Ставится с серверов Microsoft и обновляется сам",
-		"Comes from Microsoft’s servers and updates itself",
+		"Скачаем около 130 МБ с серверов Microsoft",
+		"We’ll download about 130 MB from Microsoft",
 	),
 	(
 		"webview.time",
-		"Займёт 1–3 минуты, нужен интернет",
-		"Takes 1–3 minutes, needs internet",
+		"Обычно занимает 1–3 минуты",
+		"Usually takes 1–3 minutes",
 	),
-	("webview.about", "Что такое WebView2", "What is WebView2"),
 	("webview.install", "Установить WebView2", "Install WebView2"),
 	("webview.installing", "Устанавливаем…", "Installing…"),
 	(
@@ -199,8 +157,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"webview.runText",
-		"Работает установщик Microsoft. Не выключайте компьютер",
-		"Microsoft’s installer is running. Don’t turn off your PC",
+		"Работает установщик Microsoft, не выключайте компьютер",
+		"Microsoft’s installer is running, keep your PC on",
 	),
 	(
 		"webview.runLabel",
@@ -220,10 +178,11 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"webview.waitText",
-		"Установщик Microsoft уже работает, прервать его нельзя. После него окно можно закрыть",
-		"Microsoft’s installer is already running and can’t be stopped. You can close the window after it finishes",
+		"Установщик Microsoft уже работает, прервать его нельзя. После него окно можно закрыть.",
+		"Microsoft’s installer is already running and can’t be stopped. You can close the window after it finishes.",
 	),
 	("webview.waitOk", "Понятно", "Got it"),
+	("webview.errStep", "Установка WebView2", "WebView2 setup"),
 	(
 		"webview.errTitle",
 		"WebView2 не установился",
@@ -231,8 +190,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"webview.errText",
-		"Установщик Microsoft не смог скачать файлы. Проверьте интернет и попробуйте ещё раз или скачайте WebView2 с сайта Microsoft",
-		"Microsoft’s installer couldn’t download its files. Check your connection and try again, or get WebView2 from Microsoft’s site",
+		"Файлы Microsoft не скачались. Проверьте интернет и повторите или возьмите WebView2 на сайте Microsoft.",
+		"Microsoft’s files didn’t download. Check your connection and try again, or get WebView2 from Microsoft’s site.",
 	),
 	("webview.site", "Сайт Microsoft", "Microsoft website"),
 	(
@@ -241,11 +200,6 @@ const TEXTS: &[(&str, &str, &str)] = &[
 		"WebView2 installed · {v}",
 	),
 	("install.title", "Устанавливаем", "Installing"),
-	(
-		"install.text",
-		"Копируем файлы лаунчера",
-		"Copying the launcher files",
-	),
 	("install.files", "Файлы программы", "Program files"),
 	("install.shortcuts", "Ярлыки", "Shortcuts"),
 	(
@@ -256,13 +210,13 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	("test.title", "Пробный запуск", "Test run"),
 	(
 		"test.text",
-		"Открываем лаунчер незаметно и проверяем окно. Ваши данные не трогаем",
-		"Opening the launcher in the background to check it works. Your data stays untouched",
+		"Открываем лаунчер незаметно, ваши данные не трогаем",
+		"Opening the launcher in the background, your data stays untouched",
 	),
 	("test.starts", "Программа запускается", "The app starts"),
-	("test.startsOk", "Ответила за {t} с", "Responded in {t} s"),
+	("test.startsOk", "{t} с", "{t} s"),
 	("test.webview", "WebView2 работает", "WebView2 works"),
-	("test.render", "Интерфейс рисуется", "The interface renders"),
+	("test.render", "Окно рисуется", "The window renders"),
 	(
 		"done.title",
 		"LeeLauncher установлен",
@@ -273,38 +227,50 @@ const TEXTS: &[(&str, &str, &str)] = &[
 		"LeeLauncher обновлён до {v}",
 		"LeeLauncher updated to {v}",
 	),
+	("done.version", "Версия", "Version"),
 	(
-		"done.shortcuts",
-		"Ярлыки на рабочем столе и в меню «Пуск»",
-		"Shortcuts are on the desktop and in the Start menu",
+		"done.both",
+		"рабочий стол и меню «Пуск»",
+		"desktop and Start menu",
 	),
-	(
-		"done.desktop",
-		"Ярлык на рабочем столе",
-		"The shortcut is on the desktop",
-	),
-	(
-		"done.startMenu",
-		"Ярлык в меню «Пуск»",
-		"The shortcut is in the Start menu",
-	),
-	(
-		"done.folder",
-		"Найти его можно в папке {path}",
-		"You’ll find it in {path}",
-	),
+	("done.desktop", "рабочий стол", "desktop"),
+	("done.startMenu", "меню «Пуск»", "Start menu"),
 	("done.launch", "Запустить LeeLauncher", "Launch LeeLauncher"),
-	("err.copyTitle", "Не удалось установить", "Couldn’t install"),
+	(
+		"err.copyTitle",
+		"Файлы не записались",
+		"The files weren’t written",
+	),
 	(
 		"err.copyText",
-		"Файлы не записались. Возможно, папку занял антивирус или другая программа",
-		"Files weren’t written. An antivirus or another app may be using the folder",
+		"Возможно, папку занял антивирус или другая программа.",
+		"An antivirus or another app may be using the folder.",
 	),
 	("err.spaceTitle", "Не хватает места", "Not enough space"),
 	(
 		"err.spaceText",
-		"На диске {drive} закончилось место. Освободите {need} и попробуйте ещё раз",
-		"{drive} ran out of space. Free up {need} and try again",
+		"На диске {drive} закончилось место. Освободите {need} и повторите.",
+		"{drive} ran out of space. Free up {need} and try again.",
+	),
+	(
+		"err.systemTitle",
+		"Windows не дала закончить установку",
+		"Windows didn’t let the setup finish",
+	),
+	(
+		"err.systemText",
+		"Не записались ярлыки или запись в «Установленных приложениях». Всё вернули как было, можно повторить.",
+		"The shortcuts or the entry in Installed apps couldn’t be saved. Everything is back as it was, you can try again.",
+	),
+	(
+		"err.rollbackTitle",
+		"Не удалось вернуть всё как было",
+		"Couldn’t put everything back",
+	),
+	(
+		"err.rollbackText",
+		"Сборки, миры и аккаунты не тронуты. Закройте LeeLauncher и повторите: установка начнётся заново.",
+		"Your instances, worlds and accounts are untouched. Close LeeLauncher and try again: the setup will start over.",
 	),
 	(
 		"err.testTitle",
@@ -313,8 +279,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"err.testText",
-		"Файлы установлены, но пробный запуск не прошёл. Попробуйте ещё раз. Если не поможет, скопируйте подробности и отправьте автору",
-		"Files are installed but the test run failed. Try again. If it keeps failing, copy the details and send them to the author",
+		"Файлы на месте, но окно не открылось. Повторите. Если не поможет, скопируйте подробности и отправьте автору.",
+		"The files are in place, but the window didn’t open. Try again. If that doesn’t help, copy the details and send them to the author.",
 	),
 	("err.logs", "Папка логов", "Logs folder"),
 	("err.finishAnyway", "Всё равно завершить", "Finish anyway"),
@@ -325,8 +291,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"err.wvText",
-		"WebView2 установлен, но не запускается. Переустановите его",
-		"WebView2 is installed but won’t start. Reinstall it",
+		"WebView2 установлен, но не запускается. Переустановите его.",
+		"WebView2 is installed but won’t start. Reinstall it.",
 	),
 	(
 		"err.wvReinstall",
@@ -334,9 +300,14 @@ const TEXTS: &[(&str, &str, &str)] = &[
 		"Reinstall WebView2",
 	),
 	(
-		"err.noPayload",
+		"err.payloadTitle",
 		"В этом установщике нет лаунчера",
 		"This installer has no launcher inside",
+	),
+	(
+		"err.payloadText",
+		"Файл повреждён или собран не полностью. Скачайте установщик заново.",
+		"This installer is damaged or incomplete. Download it again.",
 	),
 	(
 		"cancel.title",
@@ -345,33 +316,28 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"cancel.text",
-		"Скопированные файлы удалим. Установку можно будет начать заново",
-		"Copied files will be removed. You can start again later",
+		"Скопированные файлы удалим. Начать заново можно в любой момент.",
+		"Copied files will be removed. You can start again any time.",
 	),
 	("cancel.stop", "Прервать", "Stop"),
-	("cancel.keep", "Продолжить установку", "Keep installing"),
+	("cancel.keep", "Продолжить", "Keep going"),
 	(
 		"existing.title",
 		"LeeLauncher уже установлен",
 		"LeeLauncher is already installed",
 	),
-	(
-		"existing.text",
-		"Версия {old}. Сборки, миры и аккаунты не тронем",
-		"Version {old}. Your instances, worlds and accounts stay as they are",
-	),
 	("existing.update", "Обновить до {new}", "Update to {new}"),
 	(
 		"existing.updateText",
-		"Поставим новую версию поверх старой",
-		"Installs the new version over the old one",
+		"Сборки, миры и аккаунты останутся",
+		"Your instances, worlds and accounts will stay",
 	),
 	("existing.updateAction", "Обновить", "Update"),
 	("existing.reinstall", "Переустановить", "Reinstall"),
 	(
 		"existing.reinstallText",
-		"Заменим файлы программы, если что-то сломалось",
-		"Replaces the program files in case something broke",
+		"Заменим файлы, если что-то сломалось",
+		"Replaces the files if something broke",
 	),
 	(
 		"existing.downgrade",
@@ -387,8 +353,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	("existing.remove", "Удалить", "Uninstall"),
 	(
 		"existing.removeText",
-		"Программу удалим, данные по вашему выбору",
-		"Removes the app, your data only if you choose",
+		"Данные по вашему выбору",
+		"Your data is up to you",
 	),
 	(
 		"uninstall.title",
@@ -417,10 +383,11 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"uninstall.warn",
-		"Миры и сборки удалятся навсегда, вернуть их не получится",
+		"Миры и сборки удалятся навсегда",
 		"Worlds and instances will be gone for good",
 	),
 	("uninstall.action", "Удалить", "Uninstall"),
+	("uninstall.actionAll", "Удалить всё", "Delete everything"),
 	("uninstall.running", "Удаляем", "Uninstalling"),
 	(
 		"uninstall.done",
@@ -429,8 +396,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	(
 		"uninstall.doneData",
-		"Ваши данные остались в {path}",
-		"Your data is still in {path}",
+		"Ваши данные остались в папке",
+		"Your data is still in this folder",
 	),
 	(
 		"uninstall.doneAll",
@@ -439,39 +406,78 @@ const TEXTS: &[(&str, &str, &str)] = &[
 	),
 	("uninstall.openFolder", "Открыть папку", "Open folder"),
 	(
+		"uninstall.errStep",
+		"Удаление LeeLauncher",
+		"Uninstalling LeeLauncher",
+	),
+	(
 		"uninstall.errTitle",
 		"Не удалось удалить",
 		"Couldn’t uninstall",
 	),
 	(
 		"uninstall.errText",
-		"Часть файлов занята другой программой. Закройте её и попробуйте ещё раз",
-		"Some files are in use by another app. Close it and try again",
+		"Часть файлов занята другой программой. Закройте её и повторите.",
+		"Some files are used by another app. Close it and try again.",
 	),
 	(
-		"silent.title",
-		"Обновляем LeeLauncher до {v}",
-		"Updating LeeLauncher to {v}",
+		"uninstall.errOpen",
+		"LeeLauncher открыт. Закройте его и повторите.",
+		"LeeLauncher is open. Close it and try again.",
 	),
+	("silent.title", "Обновляем до {v}", "Updating to {v}"),
 	(
 		"silent.text",
 		"Лаунчер откроется сам",
 		"The launcher will open by itself",
 	),
-	(
-		"silent.progress",
-		"Заменяем файлы · {percent}%",
-		"Replacing files · {percent}%",
-	),
+	("silent.progress", "Заменяем файлы", "Replacing files"),
 	("silent.errTitle", "Не удалось обновить", "Couldn’t update"),
 	(
 		"silent.errText",
 		"Прежняя версия на месте. Попробуйте ещё раз",
 		"The previous version is still here. Try again",
 	),
+	(
+		"silent.errOpen",
+		"LeeLauncher ещё открыт. Закройте его и повторите",
+		"LeeLauncher is still open. Close it and try again",
+	),
+	(
+		"silent.errBusy",
+		"Открыт другой установщик LeeLauncher. Закройте его и повторите",
+		"Another LeeLauncher installer is open. Close it and try again",
+	),
+	("silent.copy", "Скопировать подробности", "Copy details"),
+	(
+		"busy.text",
+		"Другой установщик LeeLauncher ещё работает. Подождите минуту и запустите снова.",
+		"Another LeeLauncher installer is still running. Wait a minute and start it again.",
+	),
+	(
+		"shutdown.reason",
+		"LeeLauncher устанавливается, это займёт меньше минуты",
+		"LeeLauncher is being installed, it takes less than a minute",
+	),
+	(
+		"silent.errRollback",
+		"Прежнюю версию вернуть не удалось, данные не тронуты. Повторите или скачайте установщик заново",
+		"The previous version couldn’t be restored, your data is untouched. Try again or download the installer",
+	),
 	("silent.openPrevious", "Открыть прежнюю", "Open previous"),
-	("window.minimize", "Свернуть", "Minimize"),
-	("window.close", "Закрыть", "Close"),
+	(
+		"folder.errSpace",
+		"Нужно {need}, а свободно {free}",
+		"{need} needed, only {free} free",
+	),
+	(
+		"test.failedNote",
+		"Пробный запуск не прошёл",
+		"The test run failed",
+	),
+	("done.folder", "Папка", "Folder"),
+	("done.shortcuts", "Ярлыки", "Shortcuts"),
+	("existing.text", "Версия {old}", "Version {old}"),
 	("size.kb", "{n} КБ", "{n} KB"),
 	("size.mb", "{n} МБ", "{n} MB"),
 	("size.gb", "{n} ГБ", "{n} GB"),
@@ -537,6 +543,21 @@ mod tests {
 		keys.sort();
 		keys.dedup();
 		assert_eq!(keys.len(), TEXTS.len(), "повтор ключа");
+	}
+
+	#[test]
+	fn every_key_is_used() {
+		let code = concat!(
+			include_str!("app.rs"),
+			include_str!("main.rs"),
+			include_str!("window.rs"),
+			include_str!("ui.rs"),
+			include_str!("text.rs")
+		);
+		for (key, _, _) in TEXTS {
+			let quoted = format!("\"{key}\"");
+			assert!(code.matches(&quoted).count() > 1, "не нужен {key}");
+		}
 	}
 
 	#[test]

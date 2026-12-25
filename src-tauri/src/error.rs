@@ -59,6 +59,11 @@ pub enum ErrorCode {
 	UpdateInProgress,
 	GameRunning,
 	CoverRejected,
+	TrashUnavailable,
+	FeedbackTooLong,
+	FeedbackTooOften,
+	FeedbackRejected,
+	FeedbackUnconfirmed,
 }
 
 impl ErrorCode {
@@ -123,6 +128,7 @@ impl ErrorCode {
 			}
 			Self::SkinNotFound => "Скин не найден",
 			Self::CoverRejected => "Эта картинка не подходит для обложки",
+			Self::TrashUnavailable => "Не поместится в корзину: удалить можно только насовсем",
 			Self::SkinRejected => "Mojang не принял этот скин",
 			Self::SkinTooOften => "Скин сейчас нельзя сменить. Подождите немного",
 			Self::SkinPreviousUnknown => {
@@ -135,6 +141,10 @@ impl ErrorCode {
 			}
 			Self::UpdateInProgress => "Обновление уже скачивается",
 			Self::GameRunning => "Закройте игру, чтобы обновить лаунчер",
+			Self::FeedbackTooLong => "Слишком длинный текст. Сократите его и отправьте снова",
+			Self::FeedbackTooOften => "Сообщение недавно отправлено. Подождите немного",
+			Self::FeedbackRejected => "Сервис не принял сообщение. Попробуйте позже",
+			Self::FeedbackUnconfirmed => "Связь оборвалась: неизвестно, дошло ли сообщение",
 		}
 	}
 }

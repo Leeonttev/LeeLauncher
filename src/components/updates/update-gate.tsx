@@ -1,285 +1,197 @@
-import { Check, Download, Info, LoaderCircle, OctagonX, RotateCw, Square, WifiOff } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Download, ExternalLink, Info, LoaderCircle, OctagonX, RotateCw } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { AppIcon } from "@/components/brand/identity";
+import { Spark } from "@/components/brand/identity";
 import { ErrorDetails } from "@/components/error-details";
-import { InstanceThumb } from "@/components/instances/instance-cover";
-import { coverArt } from "@/lib/covers";
-import { MarkdownView } from "@/components/markdown";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { QuestionDialog } from "@/components/question-dialog";
 import { Button } from "@/components/ui/button";
-import { external, type Download as DownloadTask, type Instance, type UpdateProgress } from "@/lib/api";
-import { useAppearance } from "@/lib/appearance";
+import { Progress } from "@/components/ui/progress";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { UpdateNotes } from "@/components/updates/update-notes";
+import {
+	WaitingCoreGame,
+	WaitingGames,
+	WaitingPanels,
+	WaitingTasks,
+} from "@/components/updates/update-waiting";
+import { useUpdateNotes } from "@/hooks/use-update-notes";
+import { external, type UpdateProgress } from "@/lib/api";
 import { initDownloads, useDownloads } from "@/lib/downloads";
 import type { AppError } from "@/lib/errors";
-import { formatBytes, formatDuration } from "@/lib/format";
+import { formatBytes, formatDuration, formatPercent } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
 import { allCopies, initInstances, useInstances } from "@/lib/instances";
+import { toast } from "@/lib/toast";
 import {
 	RELEASES_URL,
 	activeTasks,
 	canSkip,
 	cancelTasksAndUpdate,
-	localizedNotes,
 	skipUpdate,
 	startUpdate,
 	stopGames,
 	useUpdates,
+	type UpdatePhase,
 } from "@/lib/updates";
 import { cn } from "@/lib/utils";
-
-const easeOut = [0.22, 1, 0.36, 1] as const;
 
 function etaText(seconds: number) {
 	if (seconds < 60) return i18n.t("update.etaSeconds", { count: Math.max(1, Math.ceil(seconds)) });
 	return formatDuration(Math.ceil(seconds / 60) * 60);
 }
 
-function taskName(task: DownloadTask, instances: Instance[]) {
-	if (task.kind === "java") return i18n.t("downloads.java", { major: task.javaMajor ?? "" });
-	const instance = instances.find((i) => i.id === task.instanceId);
-	return instance?.name ?? task.title ?? i18n.t("downloads.instanceFallback");
-}
-
-function listText(names: string[]) {
-	const unique = [...new Set(names)];
-	const shown = unique.slice(0, 3);
-	const text = new Intl.ListFormat(i18n.language, { type: "conjunction" }).format(shown);
-	return unique.length > shown.length ? `${text}…` : text;
-}
+const TITLES = {
+	found: "update.title",
+	downloading: "update.titleDownloading",
+	ready: "update.titleReady",
+	installing: "update.titleInstalling",
+	error: "update.title",
+} as const satisfies Record<UpdatePhase, string>;
 
 /** Закрыть нельзя: только обновиться, а после двух неудач подряд — продолжить без обновления. */
 export function UpdateGate() {
-	const { t, i18n: i18next } = useTranslation();
+	const { t } = useTranslation();
 	const store = useUpdates();
 	const instancesStore = useInstances();
 	const downloads = useDownloads();
-	const { reduceMotion } = useAppearance();
 	const mainRef = useRef<HTMLButtonElement>(null);
-	const rootRef = useRef<HTMLDivElement>(null);
+	const headingRef = useRef<HTMLHeadingElement>(null);
 	const [confirm, setConfirm] = useState<"stop" | "tasks" | null>(null);
+	const notes = useUpdateNotes(store.info?.notes ?? null);
 
 	useEffect(() => {
 		initInstances();
 		initDownloads();
-		mainRef.current?.focus();
 	}, []);
 
-	const phase = store.phase;
-	const installing = phase === "installing";
-	const wasInstalling = useRef(false);
+	const { phase, info, error } = store;
 	useEffect(() => {
-		// Если установка не удалась, фокус возвращается на «Повторить».
-		if (installing) rootRef.current?.focus();
-		else if (wasInstalling.current) mainRef.current?.focus();
-		wasInstalling.current = installing;
-	}, [installing]);
+		// Кнопка появилась — фокус на неё, пропала — на заголовок, чтобы он не потерялся.
+		(mainRef.current ?? headingRef.current)?.focus({ preventScroll: true });
+	}, [phase]);
 
-	const info = store.info;
 	if (!info) return null;
 
-	const gameIds = Object.keys(instancesStore.processes);
-	// Копии одной сборки — отдельные игры.
-	const copyCount = allCopies(instancesStore).length;
-	const games = gameIds
-		.map((id) => instancesStore.instances.find((i) => i.id === id))
-		.filter((i): i is Instance => Boolean(i));
-	const playing = gameIds.length > 0 || store.coreGame;
+	const copies = allCopies(instancesStore);
 	const tasks = activeTasks(downloads.items);
-	const waitingTasks = phase === "ready" && !playing && tasks.length > 0;
-	const notes = installing ? null : localizedNotes(info.notes, i18next.language);
-	const size = info.size ?? store.progress?.total ?? null;
-
-	const title =
-		phase === "installing"
-			? t("update.titleInstalling")
-			: phase === "ready"
-				? t("update.titleReady")
-				: t("update.title");
-	const meta = installing
-		? t("update.restartHint")
-		: size !== null && phase !== "ready"
-			? t("update.metaSize", {
-					version: info.version,
-					current: info.currentVersion,
-					size: formatBytes(size),
-				})
-			: t("update.meta", { version: info.version, current: info.currentVersion });
-
-	let blockKey = "none";
-	let block: ReactNode = null;
-	if (installing) {
-		blockKey = "installing";
-		block = (
-			<div
-				role="progressbar"
-				aria-label={t("update.titleInstalling")}
-				className="relative h-2 overflow-clip rounded-full bg-border"
-			>
-				<div className="progress-indeterminate absolute inset-y-0 left-0 w-[30%] rounded-full bg-primary" />
-			</div>
+	const ready = phase === "ready";
+	const waiting: ReactNode[] = [];
+	if (copies.length > 0 && (ready || phase === "downloading"))
+		waiting.push(
+			<WaitingGames key="games" copies={copies} onStop={ready ? () => setConfirm("stop") : null} />,
 		);
-	} else if (phase === "error" && store.error) {
-		blockKey = "error";
-		block = <ErrorBlock error={store.error} />;
-	} else {
-		const parts: ReactNode[] = [];
-		if (phase === "downloading") {
-			parts.push(<DownloadProgress key="progress" progress={store.progress} />);
-		}
-		if (playing) {
-			parts.push(
-				<GameRow
-					key="game"
-					games={games}
-					count={copyCount}
-					onStop={gameIds.length > 0 ? () => setConfirm("stop") : null}
-				/>,
-			);
-		} else if (waitingTasks) {
-			parts.push(
-				<p key="tasks" className="flex items-center gap-2 text-[13px]/[18px]">
-					<LoaderCircle className="shrink-0 animate-spin text-primary-text" />
-					<span className="min-w-0">
-						{t("update.waitTasks", {
-							count: tasks.length,
-							names: listText(tasks.map((task) => taskName(task, instancesStore.instances))),
-						})}
-					</span>
-				</p>,
-			);
-		}
-		if (parts.length) {
-			blockKey = [phase === "downloading" && "progress", playing && "game", waitingTasks && "tasks"]
-				.filter(Boolean)
-				.join("-");
-			block = <div className="flex flex-col gap-4">{parts}</div>;
-		}
-	}
-
-	let mainLabel = t("update.action");
-	let mainIcon = <Download />;
-	let mainBusy = false;
-	if (phase === "error") {
-		mainLabel = t("update.retry");
-		mainIcon = <RotateCw />;
-	} else if (phase === "downloading") {
-		mainLabel = t("update.downloadingAction");
-		mainIcon = <LoaderCircle className="animate-spin" />;
-		mainBusy = true;
-	} else if (phase === "ready") {
-		mainLabel = playing ? t("update.downloadedWaitGame") : t("update.downloaded");
-		mainIcon = <Check />;
-		mainBusy = true;
-	}
+	else if (store.coreGame && ready) waiting.push(<WaitingCoreGame key="core" />);
+	if (ready && tasks.length > 0)
+		waiting.push(<WaitingTasks key="tasks" tasks={tasks} onCancel={() => setConfirm("tasks")} />);
 
 	const skip = canSkip(store);
-	const hint = phase === "found" ? t("update.mandatoryHint") : skip ? t("update.skipHint") : null;
-	const fade = { duration: reduceMotion ? 0 : 0.16, ease: easeOut };
+	const actionable = phase === "found" || phase === "error";
 
 	return (
-		<div className="min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto">
+		<div className="flex min-h-0 flex-1 items-center justify-center px-page pt-2 pb-page">
 			<div
-				ref={rootRef}
-				tabIndex={-1}
 				className={cn(
-					"mx-auto w-[560px] max-w-full px-8 pb-10 outline-none",
-					installing ? "pt-[180px]" : "pt-12",
+					"flex max-h-full min-h-[min(440px,100%)] w-full gap-4",
+					notes ? (notes.short ? "max-w-260" : "max-w-360") : "max-w-100",
 				)}
 			>
-				<header className="flex items-center gap-5">
-					<AppIcon size={64} />
-					<div className="min-w-0">
-						<h1 className="text-[28px]/[34px] font-semibold tracking-[-0.025em]">{title}</h1>
-						<p className="mt-1 text-[13px]/[18px] text-muted-foreground">{meta}</p>
-					</div>
-				</header>
-
-				{notes && (
-					<section aria-labelledby="update-notes" className="mt-8">
-						<h2
-							id="update-notes"
-							className="mb-1.5 text-[13px]/[18px] font-medium text-muted-foreground"
+				<div
+					className={cn(
+						"flex min-h-0 shrink-0 flex-col gap-4 overflow-y-auto",
+						notes ? "w-70 min-[1100px]:w-85 min-[1600px]:w-100" : "w-full",
+					)}
+				>
+					<section className="flex flex-1 shrink-0 flex-col rounded-2xl bg-panel p-5">
+						<Spark accent size={44} className="self-start text-foreground" />
+						<h1
+							ref={headingRef}
+							tabIndex={-1}
+							className="mt-4 text-2xl/[30px] font-semibold tracking-[-0.02em] outline-none"
 						>
-							{t("update.notes")}
-						</h2>
-						<div className="max-h-60 overflow-y-auto border-y border-border pt-1 pb-3 select-text [@media(max-height:639px)]:max-h-40">
-							<MarkdownView source={notes} className="md-compact" />
-						</div>
-					</section>
-				)}
-
-				<div aria-live="polite" className={cn(block !== null && "mt-6")}>
-					<AnimatePresence mode="wait" initial={false}>
-						{block !== null && (
-							<motion.div
-								key={blockKey}
-								initial={{ opacity: 0 }}
-								animate={{ opacity: 1 }}
-								exit={{ opacity: 0 }}
-								transition={fade}
-							>
-								{block}
-							</motion.div>
+							{t(TITLES[phase])}
+						</h1>
+						<p className="mt-1.5 text-sm/5 text-muted-foreground">
+							<span className="font-semibold text-foreground">{info.version}</span>
+							{" · "}
+							{t("update.meta", { current: info.currentVersion })}
+						</p>
+						{phase === "found" && info.size !== null && (
+							<p className="text-sm/5 text-muted-foreground">{formatBytes(info.size)}</p>
 						)}
-					</AnimatePresence>
-				</div>
 
-				{!installing && (
-					<>
-						<div className="mt-6 flex flex-wrap gap-2">
-							<Button
-								ref={mainRef}
-								size="xl"
-								aria-disabled={mainBusy || undefined}
-								className="aria-disabled:opacity-60"
-								onClick={() => {
-									if (!mainBusy) void startUpdate();
-								}}
-							>
-								{mainIcon}
-								{mainLabel}
-							</Button>
-							{waitingTasks && (
+						<div className="mt-auto pt-6">
+							{phase === "downloading" && <DownloadProgress progress={store.progress} />}
+							{phase === "installing" && (
+								<>
+									<Progress
+										value={null}
+										variant="line"
+										role="progressbar"
+										aria-label={t("update.titleInstalling")}
+									/>
+									<p
+										role="status"
+										className="mt-3 text-[13px]/[18px] text-muted-foreground"
+									>
+										{t("update.restartHint")}
+									</p>
+								</>
+							)}
+							<div role="alert">
+								{phase === "error" && error && <ErrorBlock error={error} />}
+							</div>
+							{actionable && (
 								<Button
-									variant="ghost"
-									size="lg"
-									className="self-center"
-									onClick={() => setConfirm("tasks")}
+									ref={mainRef}
+									size="xl"
+									className={cn("w-full", phase === "error" && "mt-4")}
+									onClick={() => void startUpdate()}
 								>
-									{t("update.cancelTasks")}
+									{phase === "error" ? <RotateCw /> : <Download />}
+									{phase === "error" ? t("update.retry") : t("update.action")}
+								</Button>
+							)}
+							{phase === "error" && error?.code === "update_bad_signature" && (
+								<Button
+									variant="outline"
+									className="mt-2 w-full"
+									onClick={() =>
+										void external
+											.open(RELEASES_URL)
+											.catch(() => toast.error(t("common.openLinkFailed")))
+									}
+								>
+									<ExternalLink />
+									{t("update.fromGithub")}
 								</Button>
 							)}
 							{skip && (
-								<Button
-									variant="ghost"
-									size="lg"
-									className="self-center"
-									onClick={skipUpdate}
-								>
-									{t("update.skip")}
-								</Button>
+								<Tooltip>
+									<TooltipTrigger asChild>
+										<Button variant="ghost" className="mt-2 w-full" onClick={skipUpdate}>
+											{t("update.skip")}
+										</Button>
+									</TooltipTrigger>
+									<TooltipContent>{t("update.skipHint")}</TooltipContent>
+								</Tooltip>
+							)}
+							{phase === "found" && (
+								<p className="mt-3 text-[13px]/[18px] text-muted-foreground">
+									{t("update.mandatoryHint")}
+								</p>
 							)}
 						</div>
-						{hint && <p className="mt-3 text-[13px]/[18px] text-muted-foreground">{hint}</p>}
-					</>
-				)}
+					</section>
+					{waiting.length > 0 && <WaitingPanels>{waiting}</WaitingPanels>}
+				</div>
+				{notes && <UpdateNotes notes={notes} />}
 			</div>
 
 			<ConfirmDialogs
 				kind={confirm}
-				gameCount={copyCount}
+				gameCount={copies.length}
 				onClose={() => setConfirm(null)}
-				returnFocus={mainRef}
+				restoreFocus={() => (mainRef.current ?? headingRef.current)?.focus()}
 			/>
 		</div>
 	);
@@ -290,103 +202,68 @@ function DownloadProgress({ progress }: { progress: UpdateProgress | null }) {
 	const done = progress?.downloaded ?? 0;
 	const total = progress?.total ?? null;
 	const percent = total ? Math.min(100, Math.floor((done / total) * 100)) : null;
-	const speed = progress?.speedBps ?? null;
+	const speed =
+		progress?.speedBps != null ? t("update.speed", { value: formatBytes(progress.speedBps) }) : null;
+	const reconnect = progress?.reconnect ?? null;
 
 	let detail: string;
-	if (progress?.reconnect) {
-		detail = t("update.reconnecting", progress.reconnect);
-	} else if (total) {
-		detail =
-			speed !== null
-				? t("update.bytes", {
-						done: formatBytes(done),
-						total: formatBytes(total),
-						speed: t("update.speed", { value: formatBytes(speed) }),
-					})
-				: t("update.waitingServer", { done: formatBytes(done), total: formatBytes(total) });
+	if (total) {
+		const sizes = { done: formatBytes(done), total: formatBytes(total) };
+		detail = reconnect
+			? t("downloads.bytes", sizes)
+			: speed
+				? t("update.bytes", { ...sizes, speed })
+				: t("update.waitingServer", sizes);
 	} else {
 		detail =
-			speed !== null
-				? t("update.speed", { value: formatBytes(speed) })
-				: t("update.waitingServerShort");
+			[done > 0 ? formatBytes(done) : null, reconnect ? null : speed].filter(Boolean).join(" · ") ||
+			t("update.waitingServerShort");
 	}
 
 	return (
 		<div>
-			<div className="flex items-baseline justify-between gap-4" aria-hidden>
-				<span className="text-sm font-semibold tabular-nums">
-					{percent !== null
-						? t("update.progress", { percent })
-						: t("update.progressUnknown", { done: formatBytes(done) })}
-				</span>
-				{progress?.etaSecs != null && !progress.reconnect && (
-					<span className="text-[13px]/[18px] text-muted-foreground tabular-nums">
-						{t("update.eta", { time: etaText(progress.etaSecs) })}
-					</span>
-				)}
+			<div className="flex items-baseline justify-between gap-4 text-sm/5 font-semibold" aria-hidden>
+				<span>{t("update.downloading")}</span>
+				{percent !== null && <span className="tabular-nums">{formatPercent(percent)}</span>}
 			</div>
-			<div
+			<Progress
+				value={percent === null ? null : percent / 100}
 				role="progressbar"
 				aria-label={t("update.progressLabel")}
 				aria-valuemin={0}
 				aria-valuemax={100}
-				aria-valuenow={percent === null ? undefined : Math.floor(percent / 10) * 10}
-				className="relative mt-2 h-2 overflow-clip rounded-full bg-border"
+				aria-valuenow={percent ?? undefined}
+				className="mt-2"
+			/>
+			<div
+				className="mt-2 flex flex-wrap justify-between gap-x-3 text-[13px]/[18px] text-muted-foreground"
+				aria-hidden
 			>
-				{percent === null ? (
-					<div className="progress-indeterminate absolute inset-y-0 left-0 w-[30%] rounded-full bg-primary" />
-				) : (
-					<div
-						className="absolute inset-0 origin-left bg-primary transition-transform duration-(--duration-fast) ease-out"
-						style={{ transform: `scaleX(${percent / 100})` }}
-					/>
+				<span>{detail}</span>
+				{progress?.etaSecs != null && !reconnect && (
+					<span>{t("update.eta", { time: etaText(progress.etaSecs) })}</span>
 				)}
 			</div>
-			<p className="mt-2 text-[13px]/[18px] text-muted-foreground tabular-nums" aria-hidden>
-				{detail}
+			{/* Вслух — раз в четверть. */}
+			<p role="status" className="sr-only">
+				{percent !== null &&
+					`${t("update.downloading")} ${formatPercent(Math.floor(percent / 25) * 25)}`}
 			</p>
-			{progress?.slow && !progress.reconnect && (
-				<p className="mt-3 flex items-start gap-2 text-[13px]/[18px] text-warning">
-					<Info className="mt-px shrink-0" />
-					<span className="min-w-0">{t("update.slow")}</span>
-				</p>
-			)}
-		</div>
-	);
-}
-
-function GameRow({
-	games,
-	count,
-	onStop,
-}: {
-	games: Instance[];
-	count: number;
-	/** `null` — игру видит только ядро, остановить её отсюда нельзя. */
-	onStop: (() => void) | null;
-}) {
-	const { t } = useTranslation();
-	const first = games[0];
-	const name = first?.name ?? t("downloads.instanceFallback");
-	const heading =
-		count === 0
-			? t("update.gameUnknown")
-			: count > 1
-				? t("update.gameMore", { name, count: count - 1 })
-				: t("update.game", { name });
-	return (
-		<div className="flex items-center gap-3 border-y border-border py-3">
-			{first && <InstanceThumb art={coverArt(first)} size={40} />}
-			<div className="min-w-0 flex-1">
-				<p className="truncate text-sm font-semibold">{heading}</p>
-				<p className="text-[13px]/[18px] text-muted-foreground">{t("update.gameText")}</p>
+			<div role="status" className="text-[13px]/[18px]">
+				{reconnect ? (
+					<p className="mt-3 flex items-start gap-2">
+						<LoaderCircle className="mt-px shrink-0 animate-spin text-muted-foreground" />
+						{t("update.reconnecting", reconnect)}
+					</p>
+				) : (
+					progress?.slow && (
+						<p className="mt-3 flex items-start gap-2">
+							<Info className="mt-px shrink-0 text-warning" />
+							{t("update.slow")}
+						</p>
+					)
+				)}
 			</div>
-			{onStop && (
-				<Button variant="outline" size="sm" className="shrink-0" onClick={onStop}>
-					<Square />
-					{count > 1 ? t("update.stopGames") : t("update.stopGame")}
-				</Button>
-			)}
 		</div>
 	);
 }
@@ -416,24 +293,13 @@ function ErrorBlock({ error }: { error: AppError }) {
 	const details = error.details ?? (network || corrupt || disk ? null : error.message);
 
 	return (
-		<div className="flex gap-3">
-			<span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
-				{network ? <WifiOff className="size-5" /> : <OctagonX className="size-5" />}
-			</span>
-			<div className="min-w-0 flex-1">
-				<p className="text-sm font-semibold">{heading}</p>
-				<p className="mt-0.5 text-[13px]/[18px] text-muted-foreground">{text}</p>
-				{corrupt && (
-					<Button
-						variant="link"
-						className="mt-1 h-auto px-0 text-[13px]"
-						onClick={() => void external.open(RELEASES_URL).catch(() => {})}
-					>
-						{t("update.fromGithub")}
-					</Button>
-				)}
-				{details && <ErrorDetails details={details} className="mt-1" />}
-			</div>
+		<div>
+			<p className="flex items-center gap-2 text-sm/5 font-semibold text-destructive">
+				<OctagonX className="shrink-0" />
+				{heading}
+			</p>
+			<p className="mt-1.5 text-[13px]/[18px] text-muted-foreground">{text}</p>
+			{details && <ErrorDetails details={details} className="mt-1" />}
 		</div>
 	);
 }
@@ -442,16 +308,21 @@ function ConfirmDialogs({
 	kind,
 	gameCount,
 	onClose,
-	returnFocus,
+	restoreFocus,
 }: {
 	kind: "stop" | "tasks" | null;
 	gameCount: number;
 	onClose: () => void;
-	returnFocus: RefObject<HTMLButtonElement | null>;
+	restoreFocus: () => void;
 }) {
 	const { t } = useTranslation();
 	const [busy, setBusy] = useState(false);
-	const stop = kind === "stop";
+	// Пока ядро занято и окно закрывается, вопрос прежний, хотя игр уже нет.
+	const [shown, setShown] = useState({ kind, gameCount });
+	if (kind && !busy && (kind !== shown.kind || gameCount !== shown.gameCount))
+		setShown({ kind, gameCount });
+	const stop = shown.kind === "stop";
+	const many = shown.gameCount > 1;
 
 	const confirm = async () => {
 		setBusy(true);
@@ -462,47 +333,38 @@ function ConfirmDialogs({
 	};
 
 	return (
-		<AlertDialog open={kind !== null} onOpenChange={(open) => !open && !busy && onClose()}>
-			<AlertDialogContent
-				className="max-w-[448px] gap-6 sm:max-w-[448px] data-[size=default]:sm:max-w-[448px]"
-				onEscapeKeyDown={(e) => busy && e.preventDefault()}
-				onCloseAutoFocus={(event) => {
-					const target = returnFocus.current;
-					if (!target?.isConnected) return;
-					event.preventDefault();
-					target.focus();
-				}}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle>
-						{stop ? t("instance.stopDialog.title") : t("update.cancelTasksTitle")}
-					</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{stop ? t("instance.stopDialog.description") : t("update.cancelTasksText")}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel
-						autoFocus
-						aria-disabled={busy || undefined}
-						onClick={(event) => busy && event.preventDefault()}
-					>
-						{stop ? t("common.cancel") : t("update.wait")}
-					</AlertDialogCancel>
-					<Button
-						variant="destructive"
-						aria-disabled={busy || undefined}
-						onClick={() => !busy && void confirm()}
-					>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{stop
-							? gameCount > 1
-								? t("update.stopGames")
-								: t("instance.stopDialog.confirm")
-							: t("update.cancelTasksConfirm")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+		<QuestionDialog
+			open={kind !== null}
+			onClose={onClose}
+			title={
+				stop
+					? many
+						? t("sessions.stopAllConfirm.title")
+						: t("instance.stopDialog.title")
+					: t("update.cancelTasksTitle")
+			}
+			description={
+				stop
+					? many
+						? t("sessions.stopAllConfirm.description", { count: shown.gameCount })
+						: t("instance.stopDialog.description")
+					: t("update.cancelTasksText")
+			}
+			cancel={stop ? undefined : t("update.wait")}
+			confirm={
+				stop
+					? many
+						? t("update.stopAll")
+						: t("instance.stopDialog.confirm")
+					: t("update.cancelTasksConfirm")
+			}
+			destructive
+			busy={busy}
+			onConfirm={() => void confirm()}
+			onCloseAutoFocus={(event) => {
+				event.preventDefault();
+				restoreFocus();
+			}}
+		/>
 	);
 }

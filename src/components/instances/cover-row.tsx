@@ -1,9 +1,10 @@
-import { CircleAlert, Crosshair, FolderOpen, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Crosshair, LoaderCircle } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { CoverRadioGroup } from "@/components/instances/cover-picker";
-import { CoverStatus } from "@/components/instances/cover-studio";
+import { CoverStatus, CoverSummary } from "@/components/instances/cover-field";
+import { FieldLabel, Note } from "@/components/dialog-parts";
 import { Button } from "@/components/ui/button";
 import { instancesApi, type Instance, type InstancePatch } from "@/lib/api";
 import {
@@ -16,7 +17,7 @@ import {
 	type CoverValue,
 	type FocusTarget,
 } from "@/lib/cover-editor";
-import { coverOf, customArt, isCover } from "@/lib/covers";
+import { coverArt, coverOf, customArt, isCover, type CoverArt } from "@/lib/covers";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
 import { getInstances, updateInstance, upsertInstance } from "@/lib/instances";
 
@@ -51,8 +52,10 @@ function saveValue(id: string, value: CoverValue) {
 	return updateInstance(id, patch).then(Boolean);
 }
 
-export function CoverRow({ instance, labelledBy }: { instance: Instance; labelledBy: string }) {
+/** Содержимое окна «Картинка сборки»: всё сохраняется сразу. */
+export function CoverRow({ instance }: { instance: Instance }) {
 	const { t } = useTranslation();
+	const labelId = useId();
 	const saved = savedValue(instance);
 	const [draft, setDraft] = useState(saved);
 	const [lastSaved, setLastSaved] = useState(saved);
@@ -69,6 +72,14 @@ export function CoverRow({ instance, labelledBy }: { instance: Instance; labelle
 		setLastSaved(saved);
 		setDraft(saved);
 	}
+
+	const alive = useRef(false);
+	useEffect(() => {
+		alive.current = true;
+		return () => {
+			alive.current = false;
+		};
+	}, []);
 
 	// Уходя со страницы, не теряем выбор, который ещё ждёт сохранения.
 	useEffect(
@@ -122,7 +133,7 @@ export function CoverRow({ instance, labelledBy }: { instance: Instance; labelle
 		setError(null);
 		try {
 			const picture = await prepareCover();
-			if (picture) edit(newFrame(picture), returnFocus);
+			if (picture && alive.current) edit(newFrame(picture), returnFocus);
 		} catch (err) {
 			setError(toAppError(err));
 		} finally {
@@ -141,87 +152,91 @@ export function CoverRow({ instance, labelledBy }: { instance: Instance; labelle
 		}
 	};
 
+	const packArt = instance.modpackCover
+		? customArt({ ...instance.modpackCover, view: "icon" }, scene)
+		: null;
+	const ownArt = custom && !missing ? customArt(custom, scene) : null;
+	// Крупная картинка меняется сразу, не дожидаясь сохранения.
+	const art: CoverArt =
+		draft === saved
+			? coverArt(instance)
+			: isCover(draft)
+				? { kind: "scene", scene: draft }
+				: ((draft === "custom" ? ownArt : packArt) ?? coverArt(instance));
+
 	return (
-		<div>
-			<CoverRadioGroup
-				value={draft}
-				labelledBy={labelledBy}
-				layout="row"
-				onChange={change}
-				modpackArt={
-					instance.modpackCover
-						? customArt({ ...instance.modpackCover, view: "icon" }, scene)
-						: null
+		<div className="flex flex-col gap-5">
+			<CoverSummary
+				art={art}
+				title={isCover(draft) ? t(`covers.${draft}`) : t(`covers.${draft}.name`)}
+				actions={
+					custom &&
+					(missing ? (
+						<Button
+							type="button"
+							variant="secondary"
+							size="sm"
+							aria-disabled={reading || undefined}
+							onClick={() => void pick(tile)}
+						>
+							{reading && <LoaderCircle className="animate-spin" />}
+							{t("instance.settings.cover.pickAgain")}
+						</Button>
+					) : (
+						<>
+							<Button
+								type="button"
+								variant="secondary"
+								size="sm"
+								onClick={(event) => edit(frameOfCustom(custom), event.currentTarget)}
+							>
+								<Crosshair />
+								{t("instance.settings.cover.adjust")}
+							</Button>
+							<Button type="button" variant="ghost" size="sm" onClick={() => void remove()}>
+								{t("instance.settings.cover.remove")}
+							</Button>
+						</>
+					))
 				}
-				customArt={custom && !missing ? customArt(custom, scene) : null}
-				customBusy={reading}
-				customRef={customRef}
-				onPickCustom={() => void pick(tile)}
-				onEditCustom={() => {
-					if (custom && !missing) edit(frameOfCustom(custom), tile);
-				}}
-			/>
-			{custom && !missing && (
-				<div className="mt-4 flex min-w-0 items-center gap-2">
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						onClick={(event) => edit(frameOfCustom(custom), event.currentTarget)}
-					>
-						<Crosshair />
-						{t("instance.settings.cover.adjust")}
-					</Button>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						aria-disabled={reading || undefined}
-						onClick={(event) => void pick(event.currentTarget)}
-					>
-						<FolderOpen />
-						{t("instance.settings.cover.replace")}
-					</Button>
-					<Button
-						type="button"
-						variant="ghost"
-						size="sm"
-						className="text-muted-foreground"
-						onClick={() => void remove()}
-					>
-						<Trash2 />
-						{t("instance.settings.cover.remove")}
-					</Button>
-					<span
-						title={custom.fileName}
-						className="ml-2 min-w-0 truncate text-[13px]/[18px] text-muted-foreground"
-					>
-						{t("instance.settings.cover.file", {
-							name: custom.fileName,
-							width: custom.width,
-							height: custom.height,
-						})}
-					</span>
-				</div>
-			)}
-			{missing && (
-				<div className="mt-3 flex min-w-0 items-center gap-2 text-[13px]/[18px]">
-					<CircleAlert className="shrink-0 text-warning" />
-					<span className="min-w-0 truncate">
-						{t("instance.settings.cover.missing", { scene: t(`covers.${scene}`) })}
-					</span>
-					<Button
-						type="button"
-						variant="ghost"
-						size="sm"
-						aria-disabled={reading || undefined}
-						onClick={(event) => void pick(event.currentTarget)}
-					>
-						{t("instance.settings.cover.pickAgain")}
-					</Button>
-				</div>
-			)}
-			<CoverStatus studio={{ reading, error }} />
+			>
+				{missing ? (
+					<Note tone="warning" className="mt-0.5">
+						{t("instance.settings.cover.missing")}
+					</Note>
+				) : (
+					custom &&
+					draft === "custom" && (
+						<p
+							title={custom.fileName}
+							className="truncate text-[13px]/[18px] text-muted-foreground"
+						>
+							{t("instance.settings.cover.file", {
+								name: custom.fileName,
+								width: custom.width,
+								height: custom.height,
+							})}
+						</p>
+					)
+				)}
+			</CoverSummary>
+			<div>
+				<FieldLabel id={labelId}>{t("covers.ready")}</FieldLabel>
+				<CoverRadioGroup
+					value={draft}
+					labelledBy={labelId}
+					onChange={change}
+					modpackArt={packArt}
+					customArt={ownArt}
+					customBusy={reading}
+					customRef={customRef}
+					onPickCustom={() => void pick(tile)}
+					onEditCustom={() => {
+						if (custom && !missing) edit(frameOfCustom(custom), tile);
+					}}
+				/>
+				<CoverStatus studio={{ reading, error }} className="mt-2" />
+			</div>
 		</div>
 	);
 }

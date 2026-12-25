@@ -18,10 +18,10 @@ function Input({
 		<div
 			data-slot="input-frame"
 			className={cn(
-				"relative flex h-9 w-full min-w-0 items-center rounded-lg border border-input bg-field transition-[border-color,outline-color] duration-(--duration-fast)",
-				"has-[input:focus-visible]:border-ring has-[input:focus-visible]:outline-3 has-[input:focus-visible]:outline-offset-0 has-[input:focus-visible]:outline-primary-soft",
-				"has-[input[aria-invalid=true]]:border-destructive has-[input[aria-invalid=true]]:outline-destructive/20",
-				"has-[input:disabled]:opacity-50",
+				"relative flex h-9 w-full min-w-0 items-center rounded-lg border border-transparent bg-control transition-[background-color,border-color] duration-(--duration-fast) hover:bg-field-hover",
+				"has-[input:focus-visible]:border-ring has-[input:focus-visible]:outline-1 has-[input:focus-visible]:outline-offset-0 has-[input:focus-visible]:outline-ring",
+				"has-[input[aria-invalid=true]]:border-destructive has-[input[aria-invalid=true]:focus-visible]:border-destructive has-[input[aria-invalid=true]:focus-visible]:outline-destructive",
+				"has-[input:disabled]:opacity-45",
 				className,
 			)}
 		>

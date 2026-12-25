@@ -1,5 +1,6 @@
 //! Команды модпаков, переноса и экспорта.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,8 +10,9 @@ use tauri::{AppHandle, Emitter, State};
 use tokio_util::sync::CancellationToken;
 
 use super::export::{self, ExportPreview};
-use super::install::{self, InspectSource, Preview, UpdatePreview, Work};
+use super::install::{self, Apply, InspectSource, Preview, Start, UpdatePreview, Work};
 use super::launchers::{self, Category, ImportItem, ImportSource};
+use super::pending::{self, PendingWork};
 use super::{PackAction, PackOrigin, PackRequest, PackTask};
 use crate::content::{self, ContentVersion, SourceKind, VersionFilter};
 use crate::covers::CoverChoice;
@@ -18,8 +20,8 @@ use crate::download::Progress;
 use crate::downloads::{Download, Target};
 use crate::error::{AppError, ErrorCode};
 use crate::instances::commands::TauriEvents;
-use crate::instances::install::{InstallEvents, InstallStage};
-use crate::instances::{Instance, InstanceCover};
+use crate::instances::install::{InstallEvents, InstallMode, InstallStage};
+use crate::instances::{InstallState, Instance, InstanceCover};
 use crate::lang::Lang;
 use crate::launcher::Launcher;
 
@@ -129,6 +131,7 @@ pub async fn modpack_inspect(
 	});
 	let result = async {
 		let prepared = install::prepare(&l, &inspect, progress, &cancel).await?;
+		l.packs.pick(&prepared);
 		install::preview(&l, &prepared, &cancel).await
 	}
 	.await;
@@ -182,15 +185,6 @@ pub async fn modpack_inspect_cancel(l: L<'_>, request_id: String) -> Result<(), 
 pub struct PackStarted {
 	pub instance: Instance,
 	pub download: Download,
-}
-
-fn task_info(action: PackAction, link: &super::ModpackLink) -> PackTask {
-	PackTask {
-		action,
-		title: link.title.clone(),
-		icon_url: link.icon_url.clone(),
-		launcher: None,
-	}
 }
 
 /// Создаёт сборку из модпака (`token` из `modpack_inspect`) и ставит её в фоне (задача
@@ -264,13 +258,18 @@ pub async fn modpack_install(
 		optional: optional.clone(),
 	};
 	let prepared_icon = prepared.link.icon_url.is_some();
-	let info = task_info(PackAction::Install, &prepared.link);
-	let started = install::begin(&l, &instance.id, request, info, true).await?;
+	let info = install::task_info(PackAction::Install, &prepared.link);
+	let mark = PendingWork::Install {
+		token: prepared.token.clone(),
+		link: prepared.link.clone(),
+		optional: optional.clone(),
+	};
+	let started = install::begin(&l, &instance.id, request, info, true, Start::New(mark)).await?;
 	let download = task(&l, &started.task_id)?;
 	let work = Work::Install {
 		prepared,
 		optional,
-		repair: false,
+		how: Apply::Full,
 	};
 	spawn(app.clone(), l.inner().clone(), started, work);
 	// Без выбора — иконка модпака (как сцена по умолчанию у обычной сборки).
@@ -298,57 +297,94 @@ pub async fn modpack_install(
 	Ok(PackStarted { instance, download })
 }
 
-/// Повтор задачи `modpack`/`import`/`export` (`download_retry`). `repair` — у прошлой были
-/// предупреждения: докачать (докопировать) только недостающее.
+/// Продолжает прерванную работу над сборкой. `None` — продолжать нечего.
+pub async fn resume(
+	app: AppHandle,
+	l: Arc<Launcher>,
+	id: &str,
+	mode: InstallMode,
+) -> Result<Option<String>, AppError> {
+	let Some((started, work)) = install::begin_resume(&l, id, mode).await? else {
+		return Ok(None);
+	};
+	let task_id = started.task_id.clone();
+	spawn(app, l, started, work);
+	Ok(Some(task_id))
+}
+
+/// Повтор задачи `modpack`/`import`/`export` (`download_retry`). `failed` — что не получилось у
+/// прошлой, законченной с предупреждениями: повторяются только эти файлы.
 pub async fn retry(
 	app: AppHandle,
 	l: Arc<Launcher>,
 	instance_id: String,
 	request: PackRequest,
-	repair: bool,
+	failed: Option<BTreeSet<String>>,
 ) -> Result<Download, AppError> {
 	let instance = l.instances.get(&instance_id).await?;
-	let fresh = instance.installed.is_none();
+	let (request, only) = request.for_retry(failed);
+	if !matches!(request, PackRequest::Export { .. })
+		&& let Some((started, work)) =
+			install::resume_for_retry(&l, &instance, &request, only.is_some()).await?
+	{
+		let download = task(&l, &started.task_id)?;
+		spawn(app, l, started, work);
+		return Ok(download);
+	}
 	match request {
+		// Сюда доходит только докачка после предупреждений.
 		PackRequest::Install { token, optional } => {
-			let mut prepared = install::by_token(&l, &token).await?;
+			let link = instance
+				.modpack
+				.as_ref()
+				.ok_or_else(|| AppError::coded(ErrorCode::ModpackNotLinked, instance_id.clone()))?;
+			let cancel = CancellationToken::new();
+			let mut prepared =
+				install::locate(&l, &token, link, Progress::silent(), &cancel).await?;
 			install::check_requirements(&l, &mut prepared.requirements, true).await?;
-			let info = task_info(PackAction::Install, &prepared.link);
+			install::check_repair(&instance, &prepared)?;
+			let info = install::task_info(PackAction::Install, &prepared.link);
 			let request = PackRequest::Install {
 				token,
 				optional: optional.clone(),
-			};
-			let started = install::begin(&l, &instance_id, request, info, fresh).await?;
+			}
+			.limited(only.as_ref());
+			let started =
+				install::begin(&l, &instance_id, request, info, false, Start::Plain).await?;
 			let download = task(&l, &started.task_id)?;
 			let work = Work::Install {
 				prepared,
 				optional,
-				repair,
+				how: Apply::Repair(only.unwrap_or_default()),
 			};
 			spawn(app, l, started, work);
 			Ok(download)
 		}
 		PackRequest::Update { token, optional } => {
-			start_update(app, l, &instance_id, &token, Some(optional), None, repair).await
+			start_update(app, l, &instance_id, &token, Some(optional), None, only).await
 		}
 		PackRequest::Import { item, include } => {
-			let candidate = resolve_item(item.clone()).await?;
-			let info = import_info(&candidate);
+			let candidate = install::resolve_item(item.clone()).await?;
+			install::check_import_repair(&instance, &candidate)?;
+			let info = install::import_info(&candidate);
 			let request = PackRequest::Import {
 				item,
 				include: include.clone(),
-			};
-			let started = install::begin(&l, &instance_id, request, info, fresh).await?;
+			}
+			.limited(only.as_ref());
+			let started =
+				install::begin(&l, &instance_id, request, info, false, Start::Plain).await?;
 			let download = task(&l, &started.task_id)?;
-			spawn(app, l, started, Work::Import { candidate, include });
+			let work = Work::Import {
+				candidate,
+				include,
+				only,
+			};
+			spawn(app, l, started, work);
 			Ok(download)
 		}
-		PackRequest::Export {
-			name,
-			version,
-			include,
-			path,
-		} => start_export(l, instance, name, version, include, path).await,
+		PackRequest::Repair { .. } => Err(AppError::unknown("повтор не разобран")),
+		PackRequest::Export { options, path } => start_export(l, instance_id, options, path).await,
 	}
 }
 
@@ -460,7 +496,7 @@ pub async fn modpack_update(
 	lang: Option<Lang>,
 ) -> Result<Download, AppError> {
 	let backup = backup.unwrap_or(false).then(|| lang.unwrap_or_default());
-	start_update(app, l.inner().clone(), &id, &token, optional, backup, false).await
+	start_update(app, l.inner().clone(), &id, &token, optional, backup, None).await
 }
 
 async fn start_update(
@@ -470,14 +506,18 @@ async fn start_update(
 	token: &str,
 	optional: Option<Vec<String>>,
 	backup: Option<Lang>,
-	repair: bool,
+	only: Option<BTreeSet<String>>,
 ) -> Result<Download, AppError> {
 	let instance = l.instances.get(id).await?;
 	if instance.modpack.is_none() {
 		return Err(AppError::coded(ErrorCode::ModpackNotLinked, id.to_owned()));
 	}
+	let start = install::update_start(&l, &instance)?;
 	let mut prepared = install::by_token(&l, token).await?;
 	install::check_requirements(&l, &mut prepared.requirements, true).await?;
+	if only.is_some() {
+		install::check_repair(&instance, &prepared)?;
+	}
 	let optional = match optional {
 		Some(o) => o,
 		None => {
@@ -507,12 +547,13 @@ async fn start_update(
 		}
 		None => None,
 	};
-	let info = task_info(PackAction::Update, &prepared.link);
+	let info = install::task_info(PackAction::Update, &prepared.link);
 	let request = PackRequest::Update {
 		token: token.to_owned(),
 		optional: optional.clone(),
-	};
-	let started = install::begin(&l, id, request, info, false).await?;
+	}
+	.limited(only.as_ref());
+	let started = install::begin(&l, id, request, info, false, start).await?;
 	let download = task(&l, &started.task_id)?;
 	if let Ok(mut m) = l.pack_updates.lock() {
 		m.remove(id);
@@ -521,7 +562,7 @@ async fn start_update(
 		prepared,
 		optional,
 		backup,
-		repair,
+		only,
 	};
 	spawn(app, l, started, work);
 	Ok(download)
@@ -537,10 +578,12 @@ pub async fn modpack_unlink(app: AppHandle, l: L<'_>, id: String) -> Result<Inst
 			if l.instances.is_installing(&inst.id) {
 				return Err(AppError::coded(ErrorCode::InstanceBusy, inst.id.clone()));
 			}
+			pending::clear(&l.layout.instance_dir(&inst.id))?;
 			inst.modpack = None;
 			Ok(())
 		})
 		.await?;
+	l.downloads.forget_packs(&id);
 	let state = super::state_path(&l.layout.instance_dir(&id));
 	if let Err(err) = std::fs::remove_file(&state)
 		&& err.kind() != std::io::ErrorKind::NotFound
@@ -781,25 +824,6 @@ pub async fn import_pick_folder(
 	picked(rx.await.ok().flatten())
 }
 
-fn import_info(candidate: &launchers::Candidate) -> PackTask {
-	PackTask {
-		action: PackAction::Import,
-		title: candidate.name.clone(),
-		icon_url: candidate.icon.clone(),
-		launcher: Some(candidate.launcher),
-	}
-}
-
-async fn resolve_item(item: ImportItem) -> Result<launchers::Candidate, AppError> {
-	tokio::task::spawn_blocking(move || {
-		let mut c = launchers::resolve(&item)?;
-		c.measure();
-		Ok(c)
-	})
-	.await
-	.map_err(join_error)?
-}
-
 /// Перенос: новая сборка и задача `import` на каждую. Всё проверяется до начала.
 #[tauri::command]
 pub async fn import_run(
@@ -813,7 +837,7 @@ pub async fn import_run(
 	let mut planned = Vec::new();
 	let mut need = 0u64;
 	for item in items {
-		let mut candidate = resolve_item(item.clone()).await?;
+		let mut candidate = install::resolve_item(item.clone()).await?;
 		if let Some(problem) = &candidate.unsupported {
 			return Err(AppError::coded(
 				ErrorCode::InvalidValue,
@@ -874,23 +898,20 @@ pub async fn import_run(
 			&install::instance_name(&candidate.name),
 			&l.instances.list().await,
 		);
+		let mark = PendingWork::Import {
+			item: item.clone(),
+			include: include.clone(),
+		};
+		let version = &req.game_version;
+		let group = group.as_deref();
 		let instance = l
 			.instances
-			.create(&name, &req.game_version, req.loader, None, group.as_deref())
-			.await?;
-		let from = candidate.imported_from();
-		let (memory, jvm_args, modpack) = (
-			candidate.memory,
-			candidate.jvm_args.clone(),
-			candidate.modpack.clone(),
-		);
-		l.instances
-			.modify(&instance.id, |inst| {
-				inst.imported_from = Some(from);
-				inst.memory = memory;
-				inst.jvm_args = jvm_args;
-				inst.modpack = modpack;
-				Ok(())
+			.create_with(&name, version, req.loader, None, group, |inst, dir| {
+				inst.imported_from = Some(candidate.imported_from());
+				inst.memory = candidate.memory;
+				inst.jvm_args = candidate.jvm_args.clone();
+				inst.modpack = candidate.modpack.clone();
+				pending::save(dir, &mark)
 			})
 			.await?;
 		if let Some(icon) = &candidate.icon {
@@ -912,16 +933,17 @@ pub async fn import_run(
 			candidate.name,
 			instance.id
 		);
-		let info = import_info(&candidate);
+		let info = install::import_info(&candidate);
 		let request = PackRequest::Import {
 			item,
 			include: include.clone(),
 		};
-		let started = install::begin(&l, &instance.id, request, info, true).await?;
+		let started = install::begin(&l, &instance.id, request, info, true, Start::Resume).await?;
 		downloads.push(task(&l, &started.task_id)?);
 		let work = Work::Import {
 			candidate,
 			include: include.clone(),
+			only: None,
 		};
 		spawn(app.clone(), l.inner().clone(), started, work);
 	}
@@ -929,27 +951,20 @@ pub async fn import_run(
 	Ok(downloads)
 }
 
-/// Что войдёт в `.mrpack`: категории, моды ссылками и файлами.
+/// Что войдёт в `.mrpack`: категории, ссылки на Modrinth и файлы.
 #[tauri::command]
 pub async fn instance_export_preview(l: L<'_>, id: String) -> Result<ExportPreview, AppError> {
 	let instance = l.instances.get(&id).await?;
 	export::preview(&l, &instance).await
 }
 
-/// Системное окно «Сохранить как» для `.mrpack` (папка «Загрузки»). `null` — закрыли.
-#[tauri::command]
-pub async fn instance_export_pick_path(
-	app: AppHandle,
-	l: L<'_>,
-	id: String,
-	lang: Option<Lang>,
-	file_name: Option<String>,
-) -> Result<Option<String>, AppError> {
-	use tauri_plugin_dialog::DialogExt;
-	let instance = l.instances.get(&id).await?;
-	let lang = lang.unwrap_or_default();
-	let name: String = file_name
-		.unwrap_or_else(|| format!("{}.mrpack", instance.name))
+/// Имя файла по умолчанию: `<название>-<версия>.mrpack` без недопустимых знаков.
+fn export_file_name(name: &str, version: Option<&str>) -> String {
+	let stem = match version.map(str::trim).filter(|v| !v.is_empty()) {
+		Some(version) => format!("{}-{version}", name.trim()),
+		None => name.trim().to_owned(),
+	};
+	let stem: String = stem
 		.chars()
 		.map(|c| {
 			if r#"/\:*?"<>|"#.contains(c) || c.is_control() {
@@ -958,14 +973,44 @@ pub async fn instance_export_pick_path(
 				c
 			}
 		})
+		.take(120)
 		.collect();
+	let stem = stem.trim_end_matches(['.', ' ']);
+	if stem.is_empty() {
+		"modpack.mrpack".to_owned()
+	} else {
+		format!("{stem}.mrpack")
+	}
+}
+
+/// Системное окно «Сохранить как» для `.mrpack` (папка «Загрузки», иначе «Документы»). `null` — закрыли.
+#[tauri::command]
+pub async fn instance_export_pick_path(
+	app: AppHandle,
+	l: L<'_>,
+	id: String,
+	lang: Option<Lang>,
+	name: Option<String>,
+	version: Option<String>,
+	file_name: Option<String>,
+) -> Result<Option<String>, AppError> {
+	use tauri_plugin_dialog::DialogExt;
+	let instance = l.instances.get(&id).await?;
+	let lang = lang.unwrap_or_default();
+	let file_name = match file_name {
+		Some(file) => export_file_name(file.trim_end_matches(".mrpack"), None),
+		None => export_file_name(
+			name.as_deref().unwrap_or(&instance.name),
+			version.as_deref(),
+		),
+	};
 	let mut dialog = app
 		.dialog()
 		.file()
 		.set_title(dialog_title(lang, "Сохранить модпак", "Save modpack"))
 		.add_filter("Modrinth (*.mrpack)", &["mrpack"])
-		.set_file_name(name);
-	if let Some(dir) = dirs::download_dir() {
+		.set_file_name(file_name);
+	if let Some(dir) = dirs::download_dir().or_else(dirs::document_dir) {
 		dialog = dialog.set_directory(dir);
 	}
 	let (tx, rx) = tokio::sync::oneshot::channel();
@@ -975,135 +1020,180 @@ pub async fn instance_export_pick_path(
 	let Some(path) = picked(rx.await.ok().flatten())? else {
 		return Ok(None);
 	};
-	let mut path = PathBuf::from(path);
-	// Если расширение дописали мы, это уже другой файл: замену его никто не подтверждал.
+	Ok(Some(remember_export_path(&l, PathBuf::from(path))))
+}
+
+/// Запоминает путь из окна. Расширение дописали мы — это уже другой файл, замену которого
+/// никто не подтверждал.
+fn remember_export_path(l: &Launcher, mut path: PathBuf) -> String {
 	let mut confirmed = true;
 	if path
 		.extension()
 		.is_none_or(|e| !e.eq_ignore_ascii_case("mrpack"))
 	{
-		path.set_extension("mrpack");
+		let mut name = path.as_os_str().to_owned();
+		name.push(".mrpack");
+		path = PathBuf::from(name);
 		confirmed = !path.exists();
 	}
 	if let Ok(mut paths) = l.export_paths.lock() {
 		paths.insert(path.clone(), confirmed);
 	}
-	Ok(Some(path.to_string_lossy().into_owned()))
+	path.to_string_lossy().into_owned()
 }
 
 /// Экспорт сборки в `.mrpack` по пути из `instance_export_pick_path`: задача `export`
-/// (`packing`, по готовности — `outputPath`). Во время игры можно.
+/// (`metadata` → `packing`, по готовности — `outputPath`). Во время игры можно.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn instance_export(
 	l: L<'_>,
 	id: String,
 	name: String,
 	version: String,
-	include: Vec<Category>,
+	summary: Option<String>,
+	include: Vec<export::ExportCategory>,
+	include_disabled: Option<bool>,
 	path: String,
 ) -> Result<Download, AppError> {
-	let instance = l.instances.get(&id).await?;
-	start_export(
-		l.inner().clone(),
-		instance,
+	l.instances.get(&id).await?;
+	let options = export::ExportOptions {
 		name,
 		version,
+		summary,
 		include,
-		PathBuf::from(path),
-	)
-	.await
+		include_disabled: include_disabled.unwrap_or(false),
+	};
+	start_export(l.inner().clone(), id, options, PathBuf::from(path)).await
 }
 
-async fn start_export(
-	l: Arc<Launcher>,
-	instance: Instance,
-	name: String,
-	version: String,
-	include: Vec<Category>,
-	path: PathBuf,
-) -> Result<Download, AppError> {
-	let name = name.trim().to_owned();
-	let version = version.trim().to_owned();
-	if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-		return Err(AppError::new(ErrorCode::InvalidName));
-	}
-	if version.is_empty() || version.chars().count() > 32 || version.chars().any(char::is_control) {
-		return Err(AppError::coded(ErrorCode::InvalidValue, "version"));
-	}
-	let bad_path = || AppError::coded(ErrorCode::InvalidValue, format!("path: {}", path.display()));
-	if !path.is_absolute() || path.parent().is_none_or(|p| !p.is_dir()) {
-		return Err(bad_path());
-	}
-	if path
-		.extension()
-		.is_none_or(|e| !e.eq_ignore_ascii_case("mrpack"))
+/// Проверяет путь: только из окна этого запуска, замена существующего — только подтверждённая.
+fn check_export_path(l: &Launcher, path: &std::path::Path) -> Result<(), AppError> {
+	let bad = || AppError::coded(ErrorCode::InvalidValue, format!("path: {}", path.display()));
+	if !path.is_absolute()
+		|| path.parent().is_none_or(|p| !p.is_dir())
+		|| path
+			.extension()
+			.is_none_or(|e| !e.eq_ignore_ascii_case("mrpack"))
 	{
-		return Err(bad_path());
+		return Err(bad());
 	}
-	// Только путь из `instance_export_pick_path`.
 	let may_replace = l
 		.export_paths
 		.lock()
 		.ok()
-		.and_then(|paths| paths.get(&path).copied());
+		.and_then(|paths| paths.get(path).copied());
 	match may_replace {
-		None => return Err(bad_path()),
-		Some(false) if path.exists() => return Err(bad_path()),
-		_ => {}
+		None => Err(bad()),
+		Some(false) if path.exists() => Err(bad()),
+		_ => Ok(()),
 	}
-	if instance.install_state != crate::instances::InstallState::Installed {
-		return Err(AppError::coded(ErrorCode::NotInstalled, instance.id));
-	}
-	let id = instance.id.clone();
+}
+
+async fn start_export(
+	l: Arc<Launcher>,
+	id: String,
+	options: export::ExportOptions,
+	path: PathBuf,
+) -> Result<Download, AppError> {
+	let options = options.normalized()?;
+	check_export_path(&l, &path)?;
 	let cancel = CancellationToken::new();
 	let info = PackTask {
 		action: PackAction::Export,
-		title: format!("{name} {version}"),
+		title: format!("{} {}", options.name, options.version),
 		icon_url: None,
 		launcher: None,
 	};
 	let request = PackRequest::Export {
-		name: name.clone(),
-		version: version.clone(),
-		include: include.clone(),
+		options: options.clone(),
 		path: path.clone(),
 	};
-	let task_id = {
-		// Удаление сборки ждёт тот же замок и видит задачу экспорта.
+	let (task_id, instance) = {
+		// Под этим замком начинаются установка, удаление, модпак и контент: состояние сборки не
+		// изменится до регистрации задачи, а дальше они сами её увидят.
 		let _content = l.content_locks.lock(&id).await;
-		l.instances.get(&id).await?;
-		l.downloads.begin(
+		let instance = l.instances.get(&id).await?;
+		if instance.install_state == InstallState::Installing
+			|| l.downloads.has_active_content(&id)
+			|| l.downloads.has_active_pack(&id)
+		{
+			return Err(AppError::coded(ErrorCode::InstanceBusy, id));
+		}
+		if instance.install_state != InstallState::Installed {
+			return Err(AppError::coded(ErrorCode::NotInstalled, id));
+		}
+		// Две сборки в один файл: проверка и регистрация — вместе.
+		let _paths = l.export_paths.lock();
+		if l.downloads.has_active_export_to(&path) {
+			return Err(AppError::coded(
+				ErrorCode::InstanceBusy,
+				format!("path: {}", path.display()),
+			));
+		}
+		let task_id = l.downloads.begin(
 			Target::Pack {
 				instance_id: id.clone(),
 				request,
 				info,
 			},
 			cancel.clone(),
-		)
+		);
+		(task_id, instance)
 	};
 	let download = task(&l, &task_id)?;
 	tauri::async_runtime::spawn(async move {
 		let downloads = l.downloads.clone();
 		let tracked = task_id.clone();
+		downloads.progress(
+			&tracked,
+			Some(InstallStage::Metadata),
+			None,
+			Default::default(),
+		);
 		let progress = Progress::new(move |snap| {
-			let percent = (snap.files_total > 0)
-				.then(|| snap.files_done as f64 * 100.0 / snap.files_total as f64);
+			let percent = if snap.bytes_total > 0 {
+				Some(snap.bytes_done as f64 * 100.0 / snap.bytes_total as f64)
+			} else {
+				(snap.files_total > 0)
+					.then_some(snap.files_done as f64 * 100.0 / snap.files_total as f64)
+			};
 			downloads.progress(&tracked, Some(InstallStage::Packing), percent, snap);
 		});
-		progress.flush();
-		let result = export::export(
-			&l, &instance, &name, &version, &include, &path, progress, &cancel,
-		)
-		.await;
-		match &result {
-			Ok(()) => {
-				log::info!("сборка {id} экспортирована");
+		let result = export::export(&l, &instance, &options, &path, progress, &cancel).await;
+		let result = match result {
+			Ok(export::Exported { failed, unlinked }) => {
+				log::info!(
+					"сборка {id} экспортирована, не вошло файлов: {}{}",
+					failed.len(),
+					if unlinked {
+						", без ссылок"
+					} else {
+						""
+					}
+				);
+				// Файл записали мы: повтор может его заменить.
+				if let Ok(mut paths) = l.export_paths.lock() {
+					paths.insert(path.clone(), true);
+				}
 				let out = path.to_string_lossy().into_owned();
-				l.downloads
-					.annotate(&task_id, |t| t.output_path = Some(out));
+				l.downloads.annotate(&task_id, |t| {
+					t.output_path = Some(out);
+					if !failed.is_empty() || unlinked {
+						t.warnings = Some(crate::downloads::Warnings {
+							failed,
+							manual: Vec::new(),
+							unlinked,
+						});
+					}
+				});
+				Ok(())
 			}
-			Err(err) => log::warn!("экспорт {id}: {:?} {:?}", err.code, err.details),
-		}
+			Err(err) => {
+				log::warn!("экспорт {id}: {:?} {:?}", err.code, err.details);
+				Err(err)
+			}
+		};
 		l.downloads.finish(&task_id, result);
 	});
 	Ok(download)
@@ -1113,6 +1203,135 @@ async fn start_export(
 mod tests {
 	use super::*;
 	use crate::paths::Layout;
+
+	#[test]
+	fn export_file_names() {
+		assert_eq!(
+			export_file_name("My Pack", Some("1.0")),
+			"My Pack-1.0.mrpack"
+		);
+		assert_eq!(export_file_name("a/b:c", None), "a_b_c.mrpack");
+		assert_eq!(export_file_name(" . ", Some("")), "modpack.mrpack");
+	}
+
+	#[tokio::test]
+	async fn export_only_to_picked_path() {
+		let dir = tempfile::tempdir().unwrap();
+		let l = Launcher::new(Layout::new(dir.path().join("data"))).unwrap();
+		let loader = crate::instances::Loader {
+			kind: crate::meta::LoaderKind::Vanilla,
+			version: None,
+		};
+		let instance = l
+			.instances
+			.create("X", "1.20.1", loader, None, None)
+			.await
+			.unwrap();
+		let options = export::ExportOptions {
+			name: "X".into(),
+			version: "1.0".into(),
+			summary: None,
+			include: vec![export::ExportCategory::Config],
+			include_disabled: false,
+		};
+		let path = dir.path().join("x.mrpack");
+		// Не из окна — отказ, файл не создаётся.
+		let err = start_export(
+			l.clone(),
+			instance.id.clone(),
+			options.clone(),
+			path.clone(),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(err.code, ErrorCode::InvalidValue);
+		assert!(!path.exists());
+
+		// Из окна: путь принят, дальше — проверка установки.
+		let picked = remember_export_path(&l, path.clone());
+		assert_eq!(PathBuf::from(&picked), path);
+		check_export_path(&l, &path).unwrap();
+		let err = start_export(
+			l.clone(),
+			instance.id.clone(),
+			options.clone(),
+			path.clone(),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(err.code, ErrorCode::NotInstalled);
+
+		// Идёт первая установка — «занята», а не «не установлена».
+		l.instances.begin_task(&instance.id).unwrap();
+		let err = start_export(
+			l.clone(),
+			instance.id.clone(),
+			options.clone(),
+			path.clone(),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(err.code, ErrorCode::InstanceBusy);
+		l.instances.end_task(&instance.id);
+
+		// Расширение дописали мы, а такой файл уже есть — заменять нельзя.
+		let other = dir.path().join("y.mrpack");
+		std::fs::write(&other, "old").unwrap();
+		let picked = remember_export_path(&l, dir.path().join("y"));
+		assert_eq!(PathBuf::from(&picked), other);
+		assert_eq!(
+			check_export_path(&l, &other).unwrap_err().code,
+			ErrorCode::InvalidValue
+		);
+		// Не `.mrpack` и относительный путь — отказ.
+		assert!(check_export_path(&l, &dir.path().join("x.zip")).is_err());
+		assert!(check_export_path(&l, std::path::Path::new("x.mrpack")).is_err());
+	}
+
+	#[tokio::test]
+	async fn install_started_before_export_wins() {
+		let dir = tempfile::tempdir().unwrap();
+		let l = Launcher::new(Layout::new(dir.path().join("data"))).unwrap();
+		let loader = crate::instances::Loader {
+			kind: crate::meta::LoaderKind::Vanilla,
+			version: None,
+		};
+		let instance = l
+			.instances
+			.create("X", "1.20.1", loader, None, None)
+			.await
+			.unwrap();
+		l.instances
+			.modify(&instance.id, |i| {
+				i.install_state = InstallState::Installed;
+				Ok(())
+			})
+			.await
+			.unwrap();
+		let options = export::ExportOptions {
+			name: "X".into(),
+			version: "1.0".into(),
+			summary: None,
+			include: vec![export::ExportCategory::Config],
+			include_disabled: false,
+		};
+		let path = dir.path().join("x.mrpack");
+		remember_export_path(&l, path.clone());
+
+		// Установка держит замок и занимает сборку, пока экспорт ждёт.
+		let guard = l.content_locks.lock(&instance.id).await;
+		let export = start_export(l.clone(), instance.id.clone(), options, path);
+		tokio::pin!(export);
+		assert!(
+			tokio::time::timeout(std::time::Duration::from_millis(50), &mut export)
+				.await
+				.is_err()
+		);
+		l.instances.begin_task(&instance.id).unwrap();
+		drop(guard);
+		assert_eq!(export.await.unwrap_err().code, ErrorCode::InstanceBusy);
+		assert!(l.downloads.list().is_empty());
+	}
 
 	#[tokio::test]
 	async fn inspect_with_same_request_cancels_previous() {

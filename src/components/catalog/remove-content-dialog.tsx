@@ -1,19 +1,14 @@
-import { LoaderCircle } from "lucide-react";
-import { useState, type RefObject } from "react";
+import type { RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { TrashDialog } from "@/components/trash-dialog";
 import type { ContentItem } from "@/lib/api";
 import { removeContent } from "@/lib/content";
+import { formatList } from "@/lib/format";
+import { toast } from "@/lib/toast";
+import { useInstanceWorlds } from "@/lib/worlds";
+
+/** Сколько миров называем поимённо. */
+const NAMED = 3;
 
 export function RemoveContentDialog({
 	open,
@@ -33,51 +28,38 @@ export function RemoveContentDialog({
 	returnFocus?: RefObject<HTMLElement | null>;
 }) {
 	const { t } = useTranslation();
-	const [busy, setBusy] = useState(false);
-
-	const confirm = async () => {
-		setBusy(true);
-		const ok = await removeContent(instanceId, items);
-		setBusy(false);
-		if (!ok) return;
-		onOpenChange(false);
-		toast(t("catalog.install.removed", { title, name: instanceName }));
-	};
-
+	const inWorlds = items.some((item) => item.world);
+	const worlds = useInstanceWorlds(inWorlds ? instanceId : null);
+	const places = items.map((item) =>
+		item.world
+			? t("catalog.removeDialog.world", {
+					name: worlds?.items.find((w) => w.folder === item.world)?.name || item.world,
+				})
+			: t("catalog.removeDialog.shared"),
+	);
+	const named = places.slice(0, NAMED);
+	const rest = places.length - named.length;
+	const where = rest
+		? t("catalog.removeDialog.more", { worlds: named.join(", "), n: rest })
+		: formatList(named);
 	return (
-		<AlertDialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-			<AlertDialogContent
-				className="max-w-[448px] gap-6 sm:max-w-[448px] data-[size=default]:sm:max-w-[448px]"
-				onEscapeKeyDown={(e) => busy && e.preventDefault()}
-				onCloseAutoFocus={(event) => {
-					const target = returnFocus?.current;
-					if (!target?.isConnected) return;
-					event.preventDefault();
-					target.focus();
-				}}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle className="break-words">
-						{t("catalog.removeDialog.title", { title, name: instanceName })}
-					</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{t("catalog.removeDialog.description")}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus disabled={busy}>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button
-						variant="destructive"
-						aria-disabled={busy || undefined}
-						onClick={() => !busy && void confirm()}
-					>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{t("common.remove")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+		<TrashDialog
+			open={open}
+			onClose={() => onOpenChange(false)}
+			title={t("catalog.removeDialog.title", { title, name: instanceName })}
+			description={
+				inWorlds
+					? t("catalog.removeDialog.worlds", { count: places.length, worlds: where })
+					: items.map((item) => item.file).join(", ")
+			}
+			remove={(allowPermanent) => removeContent(instanceId, items, allowPermanent)}
+			onRemoved={() => toast(t("catalog.install.removed", { title, name: instanceName }))}
+			onCloseAutoFocus={(event) => {
+				const target = returnFocus?.current;
+				if (!target?.isConnected) return;
+				event.preventDefault();
+				target.focus();
+			}}
+		/>
 	);
 }

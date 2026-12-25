@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::installed::{self, Entry, Index, SourceRef, UpdateInfo};
+use super::swap::{Discard, Swap};
 use super::{
 	ContentFile, ContentSource, ContentVersion, DependencyKind, FileKey, ProjectHit, ProjectType,
 	SourceKind, VersionChannel, VersionFilter,
@@ -143,7 +144,7 @@ pub struct InstalledElsewhere {
 
 /// Что уже стоит в сборке: по каталогу установки, по индексу и по id модов в jar.
 struct Local<'a> {
-	installed: &'a HashMap<(SourceKind, String), String>,
+	installed: &'a Installed,
 	index: &'a Index,
 	mod_ids: &'a HashMap<String, Vec<String>>,
 }
@@ -236,16 +237,39 @@ impl InstallPlan {
 	}
 }
 
-/// Установленные проекты: (каталог, id проекта) → ключ файла.
-fn installed_projects(index: &Index) -> HashMap<(SourceKind, String), String> {
-	index
-		.files
-		.iter()
-		.filter_map(|(key, e)| {
-			let s = e.source.as_ref()?;
-			Some(((s.kind, s.project_id.clone()), key.clone()))
-		})
-		.collect()
+/// Установленные проекты: (каталог, id проекта) → ключи файлов. Датапак бывает в нескольких мирах,
+/// поэтому ищут всегда в папке назначения.
+struct Installed(HashMap<(SourceKind, String), Vec<String>>);
+
+impl Installed {
+	fn new(index: &Index) -> Self {
+		let mut map: HashMap<_, Vec<String>> = HashMap::new();
+		for (key, e) in &index.files {
+			if let Some(s) = &e.source {
+				map.entry((s.kind, s.project_id.clone()))
+					.or_default()
+					.push(key.clone());
+			}
+		}
+		Self(map)
+	}
+
+	fn keys(&self, source: SourceKind, project: &str) -> &[String] {
+		self.0
+			.get(&(source, project.to_owned()))
+			.map_or(&[], Vec::as_slice)
+	}
+
+	fn keys_in<'a>(
+		&'a self,
+		source: SourceKind,
+		project: &str,
+		folder: &'a str,
+	) -> impl Iterator<Item = &'a String> {
+		self.keys(source, project)
+			.iter()
+			.filter(move |k| k.rsplit_once('/').is_some_and(|(f, _)| f == folder))
+	}
 }
 
 fn planned(
@@ -403,22 +427,21 @@ pub async fn resolve(
 		}
 	};
 
-	let installed = installed_projects(index);
+	let installed = Installed::new(index);
 	let mut target = planned(&hit, kind, &version, &folder, false)?;
 	let mut already_installed = false;
 	// Миры не заменяются: «установить ещё раз» — вторая копия.
-	if kind != ProjectType::World
-		&& let Some(key) = installed.get(&(req.source, hit.id.clone()))
-	{
-		let same = index
-			.files
-			.get(key)
-			.and_then(|e| e.source.as_ref())
-			.is_some_and(|s| s.version_id == version.id);
-		if same && *key == target.key() {
-			already_installed = true;
-		} else {
-			target.replaces = Some(key.clone());
+	if kind != ProjectType::World {
+		let same = |key: &String| {
+			let source = index.files.get(key).and_then(|e| e.source.as_ref());
+			*key == target.key() && source.is_some_and(|s| s.version_id == version.id)
+		};
+		already_installed = installed.keys_in(req.source, &hit.id, &folder).any(same);
+		if !already_installed {
+			target.replaces = installed
+				.keys_in(req.source, &hit.id, &folder)
+				.last()
+				.cloned();
 		}
 	}
 
@@ -434,7 +457,7 @@ pub async fn resolve(
 	};
 	// Загрузчик шейдеров — как обязательная зависимость; подходит уже стоящий из любого каталога.
 	let mut root = version;
-	let has = |source: SourceKind, id: &str| installed.contains_key(&(source, id.to_owned()));
+	let has = |source: SourceKind, id: &str| !installed.keys(source, id).is_empty();
 	if kind == ProjectType::Shader
 		&& let Some(loader) = super::shader_loader_project(req.source, instance.loader.kind)
 		&& !super::shader_loader_installed(instance.loader.kind, &has)
@@ -534,7 +557,22 @@ async fn resolve_dependencies(
 		for (kind, project, version) in wanted {
 			// Каталог мог ответить по slug: дальше — настоящий id.
 			let project = hits.get(&project).map_or(project, |h| h.id.clone());
-			let installed_key = local.installed.get(&(req.source, project.clone()));
+			let installed_key = match hits.get(&project) {
+				Some(hit) => {
+					// Датапак-зависимость каталог может назвать модом: ищем и рядом с самим проектом.
+					let own = folder_for(dependency_type(hit), req.world.as_deref()).ok();
+					own.as_deref()
+						.into_iter()
+						.chain([plan.target.folder.as_str()])
+						.find_map(|folder| {
+							let key = local.installed.keys_in(req.source, &project, folder).next();
+							key.cloned()
+						})
+				}
+				// Каталог проект не отдал: где он должен лежать, неизвестно.
+				None => local.installed.keys(req.source, &project).first().cloned(),
+			};
+			let installed_key = installed_key.as_ref();
 			// Тот же проект из другого каталога считается установленным.
 			let elsewhere = match (installed_key, hits.get(&project)) {
 				(None, Some(hit)) => {
@@ -1081,7 +1119,7 @@ fn installed_mod_ids(game_dir: &Path, items: &[PlannedItem]) -> HashSet<String> 
 	ids
 }
 
-/// Переносит скачанное на место: старые версии — в корзину, конфликты выключаются.
+/// Переносит скачанное на место, затем убирает старые версии в корзину; конфликты выключаются.
 /// Под замком контента сборки.
 pub fn apply(
 	game_dir: &Path,
@@ -1090,6 +1128,29 @@ pub fn apply(
 	items: &[PlannedItem],
 	conflicts: &[String],
 ) -> Result<Applied, AppError> {
+	apply_with(
+		game_dir,
+		staging,
+		index,
+		items,
+		conflicts,
+		&crate::trash::delete,
+	)
+}
+
+fn apply_with(
+	game_dir: &Path,
+	staging: &Path,
+	index: &mut Index,
+	items: &[PlannedItem],
+	conflicts: &[String],
+	discard: Discard,
+) -> Result<Applied, AppError> {
+	let swap = Swap {
+		game_dir,
+		instance_dir: staging.parent().unwrap_or(staging),
+		discard,
+	};
 	let mut applied = Applied::default();
 	// id модов, которые уже стоят (из любого каталога): зависимость с таким же id не ставим.
 	let has_mod_deps = items
@@ -1134,25 +1195,20 @@ pub fn apply(
 			olds.push(old.clone());
 		}
 		olds.dedup();
+		let mut old_paths = Vec::new();
 		for old in &olds {
 			let on = installed::disk_path(game_dir, old, true)?;
 			let off = installed::disk_path(game_dir, old, false)?;
 			if Some(old) == item.replaces.as_ref() {
 				disabled = off.exists() && !on.exists();
 			}
-			for path in [on, off] {
-				if path.exists() {
-					crate::trash::delete(&path).map_err(|e| installed::io_error(&path, &e))?;
-				}
-			}
-			index.files.remove(old);
+			old_paths.extend([on, off]);
 		}
 		let path = installed::disk_path(game_dir, &key, !disabled)?;
-		if let Some(dir) = path.parent() {
-			std::fs::create_dir_all(dir)
-				.map_err(|e| AppError::storage(format!("{}: {e}", dir.display())))?;
+		swap.replace(&from, &path, &old_paths)?;
+		for old in &olds {
+			index.files.remove(old);
 		}
-		std::fs::rename(&from, &path).map_err(|e| installed::io_error(&path, &e))?;
 		let size = std::fs::metadata(&path)
 			.map(|m| m.len())
 			.map_err(|e| AppError::storage(format!("{}: {e}", path.display())))?;
@@ -1642,6 +1698,152 @@ mod tests {
 			.unwrap();
 		write!(zip, r#"{{"id":"{mod_id}"}}"#).unwrap();
 		zip.finish().unwrap();
+	}
+
+	#[tokio::test]
+	async fn datapack_is_looked_up_in_its_world() {
+		let dir = tempfile::tempdir().unwrap();
+		let game = dir.path();
+		let mut fake = Fake::default();
+		for (project, id) in [("pack", "2"), ("pack", "1"), ("lib", "1")] {
+			// Номер версии — свой у каждого проекта, как в каталоге.
+			let mut v = version(project, &format!("{project}-v{id}"), &[]);
+			v.loaders = vec!["datapack".into()];
+			v.files = vec![file(&format!("{project}-{id}.zip"))];
+			if project == "pack" {
+				v.dependencies = vec![Dependency {
+					project_id: Some("lib".into()),
+					version_id: None,
+					kind: DependencyKind::Required,
+				}];
+			}
+			fake.add(v);
+			fake.types.insert(project.into(), ProjectType::Datapack);
+		}
+		let mut index = Index::default();
+		for world in ["A", "B"] {
+			let folder = game.join("saves").join(world).join("datapacks");
+			std::fs::create_dir_all(&folder).unwrap();
+			std::fs::write(folder.join("pack-1.zip"), b"old").unwrap();
+			index.files.insert(
+				format!("saves/{world}/datapacks/pack-1.zip"),
+				installed_entry("pack", "pack-v1"),
+			);
+		}
+		index.files.insert(
+			"saves/B/datapacks/lib-1.zip".into(),
+			installed_entry("lib", "lib-v1"),
+		);
+		std::fs::create_dir_all(game.join("saves/C")).unwrap();
+		let fabric = instance(LoaderKind::Fabric, "1.20.1");
+		let ask = |world: &str, id: &str| -> InstallRequest {
+			serde_json::from_value(serde_json::json!({
+				"projectId": "pack", "versionId": format!("pack-v{id}"), "type": "datapack", "world": world,
+			}))
+			.unwrap()
+		};
+		let none = HashMap::new();
+
+		// В A старая версия и зависимость — свои, B не участвует.
+		let plan = resolve(&fake, &fabric, game, &index, &none, &ask("A", "2"))
+			.await
+			.unwrap();
+		assert_eq!(
+			plan.target.replaces.as_deref(),
+			Some("saves/A/datapacks/pack-1.zip")
+		);
+		assert_eq!(plan.required[0].key(), "saves/A/datapacks/lib-1.zip");
+		let items = plan.items();
+		let staging = game.join(".content-tmp-1");
+		std::fs::create_dir_all(&staging).unwrap();
+		for i in 0..items.len() {
+			std::fs::write(staging.join(i.to_string()), b"new").unwrap();
+		}
+		let mut after = index.clone();
+		apply_with(game, &staging, &mut after, &items, &[], &|p| {
+			std::fs::remove_file(p)
+		})
+		.unwrap();
+		let keys: Vec<&str> = after.files.keys().map(String::as_str).collect();
+		assert_eq!(
+			keys,
+			[
+				"saves/A/datapacks/lib-1.zip",
+				"saves/A/datapacks/pack-2.zip",
+				"saves/B/datapacks/lib-1.zip",
+				"saves/B/datapacks/pack-1.zip",
+			]
+		);
+		assert!(!game.join("saves/A/datapacks/pack-1.zip").exists());
+		assert!(game.join("saves/B/datapacks/pack-1.zip").exists());
+
+		// В B та же версия уже стоит вместе с зависимостью, в C её нет.
+		let b = resolve(&fake, &fabric, game, &index, &none, &ask("B", "1"))
+			.await
+			.unwrap();
+		assert!(b.already_installed && b.items().is_empty());
+		let c = resolve(&fake, &fabric, game, &index, &none, &ask("C", "1"))
+			.await
+			.unwrap();
+		assert!(!c.already_installed && c.target.replaces.is_none());
+		assert_eq!(c.items().len(), 2);
+	}
+
+	#[tokio::test]
+	async fn version_for_other_loader_is_refused() {
+		let mut fake = Fake::default();
+		for loader in ["fabric", "forge", "neoforge"] {
+			let mut v = version("m", loader, &[]);
+			v.loaders = vec![loader.into()];
+			fake.add(v);
+		}
+		let dir = tempfile::tempdir().unwrap();
+		let (index, none) = (Index::default(), HashMap::new());
+		for (game, fits) in [("1.20.1", true), ("1.21.1", false)] {
+			let neo = instance(LoaderKind::Neoforge, game);
+			for (id, ok) in [("neoforge", true), ("forge", fits), ("fabric", false)] {
+				let mut req = request("m");
+				req.version_id = Some(id.into());
+				let plan = resolve(&fake, &neo, dir.path(), &index, &none, &req).await;
+				assert_eq!(plan.is_ok(), ok, "{game} {id}");
+				if let Err(err) = plan {
+					assert_eq!(err.code, ErrorCode::ContentIncompatible);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn failed_update_keeps_old_version() {
+		let dir = tempfile::tempdir().unwrap();
+		let game = dir.path();
+		let staging = game.join(".content-tmp-1");
+		std::fs::create_dir_all(game.join("mods")).unwrap();
+		std::fs::create_dir_all(&staging).unwrap();
+		std::fs::write(game.join("mods/a-1.jar"), b"old").unwrap();
+		let mut item = planned(
+			&hit("a", ProjectType::Mod),
+			ProjectType::Mod,
+			&version("a", "2", &[]),
+			"mods",
+			false,
+		)
+		.unwrap();
+		item.replaces = Some("mods/a-1.jar".into());
+		let mut index = Index::default();
+		index
+			.files
+			.insert("mods/a-1.jar".into(), installed_entry("a", "1"));
+		let items = [item];
+		// Скачанного файла нет, потом старый не убирается: оба раза всё по-прежнему.
+		let refuse: Discard = &|_| Err(std::io::Error::other("нет"));
+		for _ in 0..2 {
+			assert!(apply_with(game, &staging, &mut index, &items, &[], refuse).is_err());
+			assert!(game.join("mods/a-1.jar").exists());
+			assert!(!game.join("mods/a-2.jar").exists());
+			assert_eq!(index.files.keys().collect::<Vec<_>>(), ["mods/a-1.jar"]);
+			std::fs::write(staging.join("0"), b"new").unwrap();
+		}
 	}
 
 	#[tokio::test]

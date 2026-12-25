@@ -1,38 +1,40 @@
-import { Download, LoaderCircle, Play, RotateCcw, Square, X } from "lucide-react";
+import { Download, FolderOpen, LoaderCircle, Play, RotateCcw, Square, StepForward, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useLayoutEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useShownGameAccounts } from "@/components/instances/instance-text";
-import { ProgressBar } from "@/components/instances/progress-bar";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccounts } from "@/lib/accounts";
 import type { Instance } from "@/lib/api";
+import { isPendingLost, isVersionMismatch } from "@/lib/errors";
 import {
 	canPlayAgain,
+	chooseArchive,
 	cancelInstall,
 	copiesOf,
 	copyStarting,
 	installInstance,
 	launchInstance,
 	openInstanceDialog,
-	progressValue,
 	statusOf,
+	unfinishedWork,
 	useInstances,
 } from "@/lib/instances";
 import { cn } from "@/lib/utils";
 
-export type PlayButtonSize = "row" | "cover" | "banner" | "page";
+/**
+ * `card` и `card-sm` — Главная, 44 и 36 px, во всю ширину своего места.
+ * `side` и `side-sm` — страница сборки: остановка там отдельно, поэтому рядом с «Играть ещё» её нет.
+ * `row` и `row-sm` — строка списка, 36 и 32 px. В списках кнопки нейтральные.
+ */
+export type PlayButtonSize = "row" | "row-sm" | "card" | "card-sm" | "side" | "side-sm";
 
-const soft =
-	"bg-primary-soft text-primary-text transition-[color,background-color] duration-(--duration-base) hover:bg-primary hover:text-primary-foreground";
-const stopHover = "hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive";
+const stopHover = "hover:bg-destructive-soft active:bg-destructive-soft hover:text-destructive";
 
-/** Своя таблетка, не вариант `Button`: тёмная подложка с размытием читается и на снегу, и на песке. */
+/** Своя кнопка, не вариант `Button`: тёмная подложка с размытием читается и на снегу, и на песке. */
 export const onCoverButton =
-	"relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full bg-cover-scrim/40 text-sm font-medium whitespace-nowrap text-on-cover backdrop-blur-md transition-[color,background-color,scale] duration-(--duration-fast) ease-out hover:bg-cover-scrim/55 active:scale-[0.98] [&_svg]:pointer-events-none [&_svg]:shrink-0";
-const onCoverPlay = "bg-on-cover text-cover-scrim backdrop-blur-none hover:bg-on-cover/90";
-const onCoverStop = "hover:bg-destructive/80 hover:text-on-cover";
+	"relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-cover-scrim/60 text-sm font-medium whitespace-nowrap text-on-cover backdrop-blur-md transition-[color,background-color,scale] duration-(--duration-fast) ease-out hover:bg-cover-scrim/75 active:scale-[0.98] [&_svg]:pointer-events-none [&_svg]:shrink-0";
 
 export function PlayButton({
 	instance,
@@ -49,7 +51,7 @@ export function PlayButton({
 	const status = statusOf(instance, store);
 	const noAccount =
 		accounts.status !== "idle" && accounts.status !== "loading" && !accounts.accounts.length;
-	// Сборка идёт, а свободный аккаунт есть: главная кнопка — «Играть ещё», остановка — круглая рядом.
+	// Сборка идёт, а свободный аккаунт есть: главная кнопка — «Играть ещё», остановка — значком рядом.
 	const again = status === "running" && canPlayAgain(instance.id, accounts, store);
 	const waiting = again && copyStarting(instance.id, store);
 	const stateKey = status === "queued" ? "installing" : again ? "again" : status;
@@ -76,6 +78,19 @@ export function PlayButton({
 
 	const launch = (e: MouseEvent<HTMLButtonElement>) => void launchInstance(instance.id, e.currentTarget);
 	const install = () => void installInstance(instance.id);
+	const unfinished = unfinishedWork(instance) !== null;
+	const error = store.installErrors[instance.id];
+	/** «Продолжить» ответило бы той же ошибкой: выход — в блоке ниже. */
+	const stuck = Boolean(unfinished && error && (isPendingLost(error) || isVersionMismatch(error)));
+	const retryLabel = unfinished
+		? t("instances.card.aria.continue", { name })
+		: t("instances.card.aria.retry", { name });
+	const retryContent = (
+		<>
+			{unfinished ? <StepForward /> : <RotateCcw />}
+			{unfinished ? t("instance.continue") : t("common.retry")}
+		</>
+	);
 	const cancel = () => {
 		if (!cancelling) void cancelInstall(instance.id);
 	};
@@ -111,232 +126,35 @@ export function PlayButton({
 			button
 		);
 
-	const content = size === "cover" ? coverContent() : size === "banner" ? bannerContent() : plainContent();
+	const content = plainContent();
 	if (content === null) return null;
 
-	function coverContent(): ReactNode {
-		const base = cn(onCoverButton, "h-9 px-4");
-		switch (status) {
-			case "installed":
-				return withAccountHint(
-					<button
-						type="button"
-						aria-label={t("instances.card.aria.play", { name })}
-						className={cn(base, onCoverPlay)}
-						onClick={launch}
-					>
-						<Play fill="currentColor" />
-						{t("instance.play")}
-					</button>,
-				);
-			case "not_installed":
-				return (
-					<button
-						type="button"
-						aria-label={t("instances.card.aria.install", { name })}
-						className={base}
-						onClick={install}
-					>
-						<Download />
-						{t("instance.install")}
-					</button>
-				);
-			case "install_failed":
-				return (
-					<button
-						type="button"
-						aria-label={t("instances.card.aria.retry", { name })}
-						className={base}
-						onClick={install}
-					>
-						<RotateCcw />
-						{t("common.retry")}
-					</button>
-				);
-			case "queued":
-			case "installing":
-				return (
-					<button
-						type="button"
-						aria-label={t("instances.card.aria.cancel", { name })}
-						aria-disabled={cancelling || undefined}
-						className={cn(base, "aria-disabled:pointer-events-none aria-disabled:opacity-60")}
-						onClick={cancel}
-					>
-						{cancelling ? <LoaderCircle className="animate-spin" /> : <X />}
-						{t("instance.cancel")}
-					</button>
-				);
-			case "launching":
-				return (
-					<button type="button" aria-disabled className={cn(base, "pointer-events-none")}>
-						<LoaderCircle className="animate-spin" />
-						{t("instance.launching")}
-					</button>
-				);
-			case "running":
-				if (again)
-					return (
-						<span className="flex items-center gap-1.5">
-							{withWaitHint(
-								<button
-									type="button"
-									aria-label={againLabel}
-									aria-disabled={waiting || undefined}
-									className={cn(
-										base,
-										onCoverPlay,
-										"aria-disabled:cursor-default aria-disabled:opacity-60",
-									)}
-									onClick={playAgain}
-								>
-									<Play fill="currentColor" />
-									{t("instance.playAgain")}
-								</button>,
-							)}
-							{stopIcon(
-								<button
-									type="button"
-									aria-label={stopLabel}
-									className={cn(onCoverButton, onCoverStop, "size-9")}
-									onClick={stop}
-								>
-									<Square />
-								</button>,
-							)}
-						</span>
-					);
-				return (
-					<button
-						type="button"
-						aria-label={stopLabel}
-						className={cn(base, onCoverStop)}
-						onClick={stop}
-					>
-						<Square />
-						{t("instance.stopShort")}
-					</button>
-				);
-		}
-	}
-
-	function bannerContent(): ReactNode {
-		const big = "relative z-10";
-		switch (status) {
-			case "installed":
-				return withAccountHint(
-					<Button size="xl" className={big} onClick={launch}>
-						<Play fill="currentColor" />
-						{t("instance.play")}
-					</Button>,
-				);
-			case "not_installed":
-				return (
-					<Button size="xl" className={big} onClick={install}>
-						<Download />
-						{t("instance.install")}
-					</Button>
-				);
-			case "install_failed":
-				return (
-					<Button size="xl" className={big} onClick={install}>
-						<RotateCcw />
-						{t("common.retry")}
-					</Button>
-				);
-			case "queued":
-			case "installing":
-				return (
-					<div className="relative z-10 flex items-center gap-1 rounded-full bg-cover-scrim/40 p-1 backdrop-blur-md">
-						<ProgressBar
-							variant="compact"
-							tone="cover"
-							value={progressValue(instance, store)}
-							label={status === "queued" ? t("install.stage.queued") : undefined}
-							ariaLabel={t("install.progressLabel", { name })}
-							className="h-9 w-48"
-						/>
-						<Tooltip>
-							<TooltipTrigger asChild>
-								<button
-									type="button"
-									aria-label={t("instance.cancelInstall")}
-									aria-disabled={cancelling || undefined}
-									className={cn(
-										onCoverButton,
-										"size-9 bg-transparent hover:bg-on-cover/16 aria-disabled:pointer-events-none aria-disabled:opacity-60",
-									)}
-									onClick={cancel}
-								>
-									{cancelling ? <LoaderCircle className="animate-spin" /> : <X />}
-								</button>
-							</TooltipTrigger>
-							<TooltipContent>{t("instance.cancelInstall")}</TooltipContent>
-						</Tooltip>
-					</div>
-				);
-			case "launching":
-				return (
-					<button
-						type="button"
-						aria-disabled
-						className={cn(onCoverButton, "pointer-events-none z-10 h-11 px-6 text-[15px]")}
-					>
-						<LoaderCircle className="animate-spin" />
-						{t("instance.launching")}
-					</button>
-				);
-			case "running":
-				if (again)
-					return (
-						<span className={cn(big, "flex items-center gap-2")}>
-							{withWaitHint(
-								<Button
-									size="xl"
-									aria-disabled={waiting || undefined}
-									className="aria-disabled:cursor-default aria-disabled:opacity-60 aria-disabled:hover:bg-primary aria-disabled:active:scale-100"
-									onClick={playAgain}
-								>
-									<Play fill="currentColor" />
-									{t("instance.playAgain")}
-								</Button>,
-							)}
-							{stopIcon(
-								<button
-									type="button"
-									aria-label={stopLabel}
-									className={cn(onCoverButton, onCoverStop, "size-11")}
-									onClick={stop}
-								>
-									<Square />
-								</button>,
-							)}
-						</span>
-					);
-				return (
-					<button
-						type="button"
-						aria-label={gameAccounts.length || copies > 1 ? stopLabel : undefined}
-						className={cn(onCoverButton, onCoverStop, "z-10 h-11 px-6 text-[15px]")}
-						onClick={stop}
-					>
-						<Square />
-						{t("instance.stop")}
-					</button>
-				);
-		}
-	}
-
 	function plainContent(): ReactNode {
-		const row = size === "row";
-		const base = row ? "h-8 gap-1.5 px-3" : "h-10 px-5";
-		const main = row ? cn(base, soft) : base;
-		const variant = row ? "secondary" : "default";
+		const row = size === "row" || size === "row-sm";
+		const base = {
+			row: "h-9 gap-1.5 px-2.5",
+			"row-sm": "h-8 gap-1.5 px-2.5",
+			"card-sm": "h-9 w-full px-2.5",
+			card: "h-11 w-full px-4 text-[15px]",
+			side: "h-11 w-full px-3 text-[15px]",
+			"side-sm": "h-9 w-full px-2",
+		}[size];
+		const square = {
+			row: "h-9 w-8",
+			"row-sm": "size-8",
+			"card-sm": "size-9",
+			card: "size-11",
+			side: "",
+			"side-sm": "",
+		}[size];
+		const side = size === "side" || size === "side-sm";
+		// Без аккаунта главная кнопка экрана — «Добавить аккаунт».
+		const variant = row || noAccount ? "secondary" : "default";
 		switch (status) {
 			case "installed":
 				return withAccountHint(
 					<Button
-						className={main}
+						className={base}
 						variant={variant}
 						aria-label={row ? t("instances.card.aria.play", { name }) : undefined}
 						onClick={launch}
@@ -348,7 +166,7 @@ export function PlayButton({
 			case "not_installed":
 				return (
 					<Button
-						className={main}
+						className={base}
 						variant={variant}
 						aria-label={row ? t("instances.card.aria.install", { name }) : undefined}
 						onClick={install}
@@ -358,53 +176,47 @@ export function PlayButton({
 					</Button>
 				);
 			case "install_failed":
+				if (store.archives[instance.id])
+					return (
+						<Button
+							className={base}
+							variant={variant}
+							onClick={() => void chooseArchive(instance.id)}
+						>
+							{size !== "side-sm" && <FolderOpen />}
+							<span className="truncate">{t("install.archive.choose")}</span>
+						</Button>
+					);
 				return (
 					<Button
-						className={main}
+						className={base}
 						variant={variant}
-						aria-label={row ? t("instances.card.aria.retry", { name }) : undefined}
-						onClick={install}
+						aria-label={row ? retryLabel : undefined}
+						aria-disabled={(side && stuck) || undefined}
+						onClick={() => {
+							if (!side || !stuck) install();
+						}}
 					>
-						<RotateCcw />
-						{t("common.retry")}
+						{retryContent}
 					</Button>
 				);
 			case "queued":
 			case "installing":
-				if (!row) return null;
 				return (
-					<div className="flex items-center gap-1">
-						<ProgressBar
-							variant="compact"
-							value={progressValue(instance, store)}
-							label={status === "queued" ? t("install.stage.queued") : undefined}
-							ariaLabel={t("install.progressLabel", { name })}
-							className="w-[120px]"
-						/>
-						<Tooltip>
-							<TooltipTrigger asChild>
-								<Button
-									variant="ghost"
-									size="icon-sm"
-									aria-label={t("instances.card.aria.cancel", { name })}
-									aria-disabled={cancelling || undefined}
-									className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
-									onClick={cancel}
-								>
-									{cancelling ? <LoaderCircle className="animate-spin" /> : <X />}
-								</Button>
-							</TooltipTrigger>
-							<TooltipContent>{t("instance.cancelInstall")}</TooltipContent>
-						</Tooltip>
-					</div>
+					<Button
+						variant="secondary"
+						aria-label={t("instances.card.aria.cancel", { name })}
+						aria-disabled={cancelling || undefined}
+						className={cn(base, "aria-disabled:pointer-events-none aria-disabled:opacity-45")}
+						onClick={cancel}
+					>
+						{cancelling ? <LoaderCircle className="animate-spin" /> : <X />}
+						{t("instance.cancel")}
+					</Button>
 				);
 			case "launching":
 				return (
-					<Button
-						className={cn(base, "pointer-events-none opacity-50")}
-						variant="outline"
-						aria-disabled
-					>
+					<Button className={cn(base, "pointer-events-none")} variant="secondary" aria-disabled>
 						<LoaderCircle className="animate-spin" />
 						{t("instance.launching")}
 					</Button>
@@ -412,13 +224,15 @@ export function PlayButton({
 			case "running":
 				if (again)
 					return (
-						<span className="flex items-center gap-1.5">
+						<span className={"flex items-center gap-1"}>
 							{withWaitHint(
 								<Button
 									className={cn(
-										main,
-										"aria-disabled:cursor-default aria-disabled:opacity-60 aria-disabled:active:scale-100",
-										!row && "aria-disabled:hover:bg-primary",
+										base,
+										!row && "min-w-0 flex-1",
+										"aria-disabled:cursor-default aria-disabled:opacity-45 aria-disabled:active:scale-100",
+										!row &&
+											"aria-disabled:hover:bg-primary aria-disabled:active:bg-primary",
 									)}
 									variant={variant}
 									aria-label={row ? againLabel : undefined}
@@ -429,23 +243,24 @@ export function PlayButton({
 									{t("instance.playAgain")}
 								</Button>,
 							)}
-							{stopIcon(
-								<Button
-									variant="outline"
-									size={row ? "icon-sm" : "icon"}
-									className={cn(stopHover, !row && "size-10")}
-									aria-label={stopLabel}
-									onClick={stop}
-								>
-									<Square />
-								</Button>,
-							)}
+							{!side &&
+								stopIcon(
+									<Button
+										variant="secondary"
+										size="icon"
+										className={cn("shrink-0", square, stopHover)}
+										aria-label={stopLabel}
+										onClick={stop}
+									>
+										<Square />
+									</Button>,
+								)}
 						</span>
 					);
 				return (
 					<Button
 						className={cn(base, stopHover)}
-						variant="outline"
+						variant="secondary"
 						aria-label={row || gameAccounts.length || copies > 1 ? stopLabel : t("instance.stop")}
 						onClick={stop}
 					>
@@ -457,7 +272,14 @@ export function PlayButton({
 	}
 
 	return (
-		<div ref={containerRef} className={cn("relative z-10 shrink-0", className)}>
+		<div
+			ref={containerRef}
+			className={cn(
+				"relative z-10",
+				size === "row" || size === "row-sm" ? "shrink-0" : "min-w-0 flex-1",
+				className,
+			)}
+		>
 			<AnimatePresence mode="popLayout" initial={false}>
 				<motion.div
 					key={stateKey}

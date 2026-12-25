@@ -1,7 +1,7 @@
 //! Формат модпака Modrinth (`.mrpack`): `modrinth.index.json` + `overrides/` + `client-overrides/`.
 //! Описание формата — <https://support.modrinth.com/en/articles/8802351-modrinth-modpack-format-mrpack>.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +19,7 @@ pub const INDEX_NAME: &str = "modrinth.index.json";
 /// Индекс больше этого не читаем (защита от мусора).
 const INDEX_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Файлов в индексе не больше этого.
-const INDEX_MAX_FILES: usize = 20_000;
+pub(crate) const INDEX_MAX_FILES: usize = 20_000;
 
 /// Лимиты против zip-бомб; байты считаем по факту, заголовок архива может врать.
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +117,7 @@ pub struct Index {
 }
 
 /// Адрес `https://` с хостом из [`ALLOWED_HOSTS`].
+#[cfg(test)]
 pub fn is_allowed_url(url: &str) -> bool {
 	is_url_in(url, &ALLOWED_HOSTS)
 }
@@ -260,6 +261,11 @@ pub struct OverridePolicy {
 	pub previous: Option<BTreeMap<String, String>>,
 	/// Обновление: изменённые пользователем файлы копируются сюда перед перезаписью.
 	pub backup_dir: Option<PathBuf>,
+	/// В сборку играли: файлы игрока остаются и без `previous`.
+	pub keep_player: bool,
+	/// Дополнить недостающее: существующие файлы (и выключенные `.disabled`) не трогаются, а
+	/// перечисленные здесь пути не пишутся.
+	pub fill: Option<BTreeSet<String>>,
 }
 
 /// Недописанный файл `overrides` рядом с целевым (старые дочищает [`super::cleanup`]).
@@ -343,6 +349,19 @@ pub fn extract_overrides(
 		}
 		let target = fs_util::safe_join(game_dir, &rel)
 			.ok_or_else(|| invalid(format!("небезопасный путь: {rel}")))?;
+		if let Some(skip) = &policy.fill {
+			if skip.contains(&rel) {
+				continue;
+			}
+			let mut disabled = target.clone().into_os_string();
+			disabled.push(crate::content::installed::DISABLED_SUFFIX);
+			if target.exists() || Path::new(&disabled).exists() {
+				// Хеш из архива: по нему обновление узнает, менял ли файл игрок.
+				let sha1 = sha1_of_entry(&mut zip, i, &mut budget)?;
+				result.written.insert(rel, sha1);
+				continue;
+			}
+		}
 		let existing = if target.is_file() {
 			Some(
 				crate::content::installed::sha1_file(&target)
@@ -351,29 +370,22 @@ pub fn extract_overrides(
 		} else {
 			None
 		};
-		if let (Some(previous), Some(existing)) = (&policy.previous, &existing) {
-			if is_user_data(&rel) {
+		if let Some(existing) = &existing {
+			if is_user_data(&rel) && (policy.previous.is_some() || policy.keep_player) {
 				result.kept.push(rel);
 				continue;
 			}
-			// Изменён пользователем (или создан им) — копия перед перезаписью.
-			if previous.get(&rel) != Some(existing)
-				&& let Some(backup_dir) = &policy.backup_dir
-			{
-				let entry_sha1 = sha1_of_entry(&mut zip, i, &mut budget)?;
-				if &entry_sha1 == existing {
-					result.written.insert(rel, entry_sha1);
+			// Не такой, каким модпак его записал, — копия перед перезаписью.
+			let previous = policy.previous.as_ref().and_then(|p| p.get(&rel));
+			if previous != Some(existing) {
+				if &sha1_of_entry(&mut zip, i, &mut budget.clone())? == existing {
+					result.written.insert(rel, existing.clone());
 					continue;
 				}
-				let copy = fs_util::safe_join(backup_dir, &rel)
-					.ok_or_else(|| invalid(format!("небезопасный путь: {rel}")))?;
-				if let Some(dir) = copy.parent() {
-					std::fs::create_dir_all(dir)
-						.map_err(|e| AppError::storage(format!("{}: {e}", dir.display())))?;
+				if let Some(backup_dir) = &policy.backup_dir {
+					backup(&target, backup_dir, &rel)?;
+					result.backed_up.push(rel.clone());
 				}
-				std::fs::copy(&target, &copy)
-					.map_err(|e| AppError::storage(format!("{}: {e}", copy.display())))?;
-				result.backed_up.push(rel.clone());
 			}
 		}
 		let mut entry = zip.by_index(i).map_err(|e| invalid(e.to_string()))?;
@@ -382,6 +394,19 @@ pub fn extract_overrides(
 		result.written.insert(rel, sha1);
 	}
 	Ok(result)
+}
+
+/// Копия файла, который сейчас заменят.
+pub fn backup(target: &Path, backup_dir: &Path, rel: &str) -> Result<(), AppError> {
+	let copy = fs_util::safe_join(backup_dir, rel)
+		.ok_or_else(|| invalid(format!("небезопасный путь: {rel}")))?;
+	if let Some(dir) = copy.parent() {
+		std::fs::create_dir_all(dir)
+			.map_err(|e| AppError::storage(format!("{}: {e}", dir.display())))?;
+	}
+	std::fs::copy(target, &copy)
+		.map(|_| ())
+		.map_err(|e| crate::content::installed::io_error(&copy, &e))
 }
 
 /// Читает запись кусками, не больше заявленного размера и остатка `budget`.
@@ -703,6 +728,8 @@ mod tests {
 		let policy = OverridePolicy {
 			previous: Some(result.written.clone()),
 			backup_dir: Some(backup.clone()),
+			fill: None,
+			keep_player: false,
 		};
 		let again =
 			extract_overrides(&pack, &prefixes, &game, &policy, Limits::DEFAULT, &cancel).unwrap();

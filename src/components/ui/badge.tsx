@@ -4,16 +4,17 @@ import { cn } from "cn";
 import { Slot } from "radix-ui";
 
 const badgeVariants = cva(
-	"inline-flex h-[22px] w-fit shrink-0 items-center justify-center gap-1 overflow-clip rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors [&>svg]:pointer-events-none [&>svg]:size-3",
+	"inline-flex h-[22px] w-fit shrink-0 items-center justify-center gap-1 overflow-clip rounded-[7px] px-2 text-xs font-medium whitespace-nowrap transition-colors [&>svg]:pointer-events-none [&>svg]:size-3",
 	{
 		variants: {
 			variant: {
 				default: "bg-primary-soft text-primary-text",
-				secondary: "bg-secondary text-secondary-foreground dark:bg-accent",
-				warning: "bg-warning/14 text-warning",
-				success: "bg-success/12 text-success",
-				destructive: "bg-destructive/12 text-destructive",
-				outline: "border border-border text-foreground",
+				secondary: "bg-control text-foreground",
+				warning: "bg-warning-soft text-warning",
+				success: "bg-success-soft text-success",
+				info: "bg-info-soft text-info",
+				destructive: "bg-destructive-soft text-destructive",
+				outline: "bg-control text-foreground",
 				ghost: "[a&]:hover:bg-accent [a&]:hover:text-accent-foreground",
 				link: "text-primary-text underline-offset-4 [a&]:hover:underline",
 			},

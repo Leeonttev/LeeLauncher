@@ -1,7 +1,7 @@
 import { FolderOpen, LoaderCircle } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
 	Select,
 	SelectContent,
@@ -36,6 +36,8 @@ type JavaSelectProps = {
 	incompatibleNote?: string;
 	foundLabel?: string;
 	ariaLabel?: string;
+	/** `id` пояснения к полю. */
+	describedBy?: string;
 	className?: string;
 	disabled?: boolean;
 };
@@ -55,6 +57,7 @@ export function JavaSelect({
 	incompatibleNote,
 	foundLabel,
 	ariaLabel,
+	describedBy,
 	className,
 	disabled,
 }: JavaSelectProps) {
@@ -103,7 +106,12 @@ export function JavaSelect({
 				else onChange(next === AUTO ? null : next);
 			}}
 		>
-			<SelectTrigger id={id} aria-label={ariaLabel} className={cn("h-9", className)}>
+			<SelectTrigger
+				id={id}
+				aria-label={ariaLabel}
+				aria-describedby={describedBy}
+				className={cn("h-9", className)}
+			>
 				<SelectValue>
 					<span className="truncate">{selectedLabel}</span>
 				</SelectValue>

@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-export type VersionBadge = { label: string; accent?: boolean };
+export type VersionBadge = { label: string };
 export type VersionOption = { id: string; badges: VersionBadge[] };
 
 type VersionComboboxProps = {
@@ -34,13 +34,7 @@ function Badges({ badges }: { badges: VersionBadge[] }) {
 	return (
 		<>
 			{badges.map((badge) => (
-				<span
-					key={badge.label}
-					className={cn(
-						"shrink-0 text-xs/4 font-medium",
-						badge.accent ? "text-primary-text" : "text-muted-foreground",
-					)}
-				>
+				<span key={badge.label} className="shrink-0 text-[13px]/[18px] text-muted-foreground">
 					{badge.label}
 				</span>
 			))}
@@ -87,38 +81,26 @@ export function VersionCombobox({
 							aria-disabled={inactive || undefined}
 							disabled={disabled || loading}
 							className={cn(
-								"relative mt-2 flex h-10 w-full items-center justify-between gap-3 rounded-lg border border-input bg-field px-3 text-sm transition-[color,border-color] duration-(--duration-fast) focus-visible:border-ring focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary-soft disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50 aria-expanded:border-ring",
+								"relative mt-2 flex h-10 w-full items-center justify-between gap-3 rounded-lg border border-transparent bg-control px-3 text-sm transition-[color,background-color,border-color] duration-(--duration-fast) hover:bg-field-hover focus-visible:border-ring focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-45 aria-disabled:opacity-45 aria-expanded:bg-field-hover",
 								className,
 							)}
 						>
 							{loading ? (
 								<Skeleton className="h-4 w-24" />
 							) : (
-								// В поле только первый бейдж, сразу за номером.
-								<span className="flex min-w-0 items-center gap-1.5">
-									<span className="truncate font-medium">
+								<>
+									<span className="min-w-0 truncate font-medium">
 										{selected?.id ?? value ?? ""}
 									</span>
+									{/* В поле только первая пометка. */}
 									{selected?.badges[0] && (
-										<>
-											<span aria-hidden className="shrink-0 text-muted-foreground">
-												·
-											</span>
-											<span
-												className={cn(
-													"shrink-0 text-[13px]/[18px]",
-													selected.badges[0].accent
-														? "text-primary-text"
-														: "text-muted-foreground",
-												)}
-											>
-												{selected.badges[0].label}
-											</span>
-										</>
+										<span className="ml-auto shrink-0 text-[13px]/[18px] text-muted-foreground">
+											{selected.badges[0].label}
+										</span>
 									)}
-								</span>
+								</>
 							)}
-							<ChevronsUpDown className="ml-auto shrink-0 text-muted-foreground" />
+							<ChevronsUpDown className="shrink-0 text-muted-foreground" />
 						</button>
 					</PopoverTrigger>
 				</TooltipTrigger>
@@ -132,7 +114,7 @@ export function VersionCombobox({
 			>
 				<Command filter={substring} defaultValue={value ?? undefined} className="bg-transparent">
 					<CommandInput placeholder={t("createInstance.searchVersion")} />
-					<CommandList ref={listRef} className="max-h-[264px] p-1.5">
+					<CommandList ref={listRef} className="max-h-[264px] p-1">
 						<CommandEmpty className="py-6 text-center text-sm text-muted-foreground">
 							{t("createInstance.versionNotFound")}
 						</CommandEmpty>

@@ -16,8 +16,8 @@ export function useImageDeadline(
 		const node = ref.current;
 		if (!pending || !node) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const observer = new IntersectionObserver(([entry]) => {
-			if (!entry.isIntersecting || timer !== undefined) return;
+		const observer = new IntersectionObserver((entries) => {
+			if (!entries.at(-1)?.isIntersecting || timer !== undefined) return;
 			timer = setTimeout(onTimeout, ms);
 			observer.disconnect();
 		});

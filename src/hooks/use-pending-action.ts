@@ -12,6 +12,10 @@ export function usePendingAction() {
 			if (!action) return;
 			pending.current = null;
 			event.preventDefault();
+			// Кнопка меню при щелчке фокуса не получает: отдаём его сами, чтобы окну было куда его вернуть.
+			const menu = event.currentTarget;
+			const trigger = menu instanceof Element ? menu.getAttribute("aria-labelledby") : null;
+			if (trigger) document.getElementById(trigger)?.focus({ preventScroll: true });
 			action();
 		},
 	};

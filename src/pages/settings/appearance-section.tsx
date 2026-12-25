@@ -1,19 +1,23 @@
+import { useContext } from "react";
 import { useTranslation } from "react-i18next";
 import { Switch } from "@/components/ui/switch";
 import { setReduceMotion, useAppearance } from "@/lib/appearance";
+import { setWinterLook, useWinter } from "@/lib/winter";
 import { LanguagePicker } from "@/pages/settings/language-picker";
-import { SettingsItem, SettingsRows, SettingsSectionView } from "@/pages/settings/setting-row";
+import { Highlight, SettingsItem } from "@/pages/settings/setting-row";
+import { SettingsViewContext } from "@/pages/settings/settings-view";
 import { ThemePicker } from "@/pages/settings/theme-picker";
 
 export function ThemeRow() {
 	const { t } = useTranslation();
+	const { found } = useContext(SettingsViewContext);
 	return (
-		<SettingsItem
-			titleId="setting-theme"
-			title={t("settings.theme.title")}
-			description={t("settings.theme.description")}
-			below={<ThemePicker labelledBy="setting-theme" />}
-		/>
+		<div className="pt-1 pb-2">
+			<h3 id="setting-theme" className={found ? "pt-1 pb-3 text-sm/5 font-medium" : "sr-only"}>
+				<Highlight text={t("settings.theme.title")} />
+			</h3>
+			<ThemePicker labelledBy="setting-theme" />
+		</div>
 	);
 }
 
@@ -25,7 +29,30 @@ export function LanguageRow() {
 			title={t("settings.language.title")}
 			description={t("settings.language.description")}
 		>
-			<LanguagePicker labelledBy="setting-language" />
+			{() => <LanguagePicker labelledBy="setting-language" />}
+		</SettingsItem>
+	);
+}
+
+/** Вне зимы строки нет. */
+export function WinterRow() {
+	const { t } = useTranslation();
+	const { season, enabled } = useWinter();
+	if (!season) return null;
+	return (
+		<SettingsItem
+			htmlFor="winter-look"
+			title={t("settings.winter.title")}
+			description={t("settings.winter.description")}
+		>
+			{(describedBy) => (
+				<Switch
+					id="winter-look"
+					aria-describedby={describedBy}
+					checked={enabled}
+					onCheckedChange={setWinterLook}
+				/>
+			)}
 		</SettingsItem>
 	);
 }
@@ -39,24 +66,14 @@ export function ReduceMotionRow() {
 			title={t("settings.reduceMotion.title")}
 			description={t("settings.reduceMotion.description")}
 		>
-			<Switch id="reduce-motion" checked={reduceMotion} onCheckedChange={setReduceMotion} />
+			{(describedBy) => (
+				<Switch
+					id="reduce-motion"
+					aria-describedby={describedBy}
+					checked={reduceMotion}
+					onCheckedChange={setReduceMotion}
+				/>
+			)}
 		</SettingsItem>
-	);
-}
-
-export function AppearanceSection({ headingId }: { headingId: string }) {
-	const { t } = useTranslation();
-	return (
-		<SettingsSectionView
-			id={headingId}
-			title={t("settings.sections.appearance.title")}
-			description={t("settings.sections.appearance.description")}
-		>
-			<SettingsRows>
-				<ThemeRow />
-				<LanguageRow />
-				<ReduceMotionRow />
-			</SettingsRows>
-		</SettingsSectionView>
 	);
 }

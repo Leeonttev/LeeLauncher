@@ -1,4 +1,4 @@
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 import { appApi } from "@/lib/api";
 import { openAppFolder } from "@/lib/game-settings";

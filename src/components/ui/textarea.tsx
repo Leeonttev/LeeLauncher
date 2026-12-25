@@ -11,10 +11,10 @@ function Textarea({
 		<div
 			data-slot="textarea-frame"
 			className={cn(
-				"relative flex w-full rounded-lg border border-input bg-field transition-[border-color,outline-color] duration-(--duration-fast)",
-				"has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:outline-3 has-[textarea:focus-visible]:outline-offset-0 has-[textarea:focus-visible]:outline-primary-soft",
-				"has-[textarea[aria-invalid=true]]:border-destructive has-[textarea[aria-invalid=true]]:outline-destructive/20",
-				"has-[textarea:disabled]:opacity-50",
+				"relative flex w-full rounded-lg border border-transparent bg-control transition-[background-color,border-color] duration-(--duration-fast) hover:bg-field-hover",
+				"has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:outline-1 has-[textarea:focus-visible]:outline-offset-0 has-[textarea:focus-visible]:outline-ring",
+				"has-[textarea[aria-invalid=true]]:border-destructive has-[textarea[aria-invalid=true]:focus-visible]:border-destructive has-[textarea[aria-invalid=true]:focus-visible]:outline-destructive",
+				"has-[textarea:disabled]:opacity-45",
 				frameClassName,
 			)}
 		>

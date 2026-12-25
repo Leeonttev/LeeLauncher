@@ -3,7 +3,6 @@ import os
 from PIL import Image
 
 import covers
-import empty_sprite
 import skins
 
 W, H = 110, 42
@@ -475,7 +474,6 @@ def build_all():
 		out["sprite-%s" % n] = sprite(n)
 		if n in SPRITE_FRAMES_B:
 			out["sprite-%s-b" % n] = sprite(n, 1)
-	out.update(empty_sprite.build({k: rgb(v) for k, v in SPRITE_PALETTE.items()}, Image))
 	out.update(covers.build(Image))
 	out.update(skins.build(Image))
 	return out

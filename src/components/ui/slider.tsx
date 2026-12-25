@@ -34,13 +34,13 @@ function Slider({
 			<SliderPrimitive.Track
 				data-slot="slider-track"
 				className={cn(
-					"relative grow overflow-clip rounded-full bg-border data-[orientation=horizontal]:h-1 data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:w-1",
+					"relative grow overflow-clip rounded-[4px] bg-foreground/12 data-[orientation=horizontal]:h-2 data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:w-2",
 				)}
 			>
 				<SliderPrimitive.Range
 					data-slot="slider-range"
 					className={cn(
-						"absolute rounded-full bg-primary data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full",
+						"absolute bg-primary data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full",
 					)}
 				/>
 			</SliderPrimitive.Track>
@@ -49,7 +49,7 @@ function Slider({
 					data-slot="slider-thumb"
 					key={index}
 					{...thumbProps}
-					className="relative block size-[18px] shrink-0 cursor-grab rounded-full border border-control-track bg-white transition-colors duration-(--duration-fast) ease-out active:cursor-grabbing disabled:pointer-events-none disabled:opacity-50"
+					className="relative block h-6 w-3 shrink-0 cursor-grab rounded-[4px] bg-primary transition-[scale] duration-(--duration-fast) ease-out hover:scale-y-110 active:scale-x-85 active:cursor-grabbing disabled:pointer-events-none disabled:opacity-45 data-[orientation=vertical]:h-3 data-[orientation=vertical]:w-6"
 				/>
 			))}
 		</SliderPrimitive.Root>

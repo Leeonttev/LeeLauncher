@@ -4,7 +4,6 @@ import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { SkinFlat } from "@/components/skins/skin-flat";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
 	ContextMenu,
@@ -33,6 +32,9 @@ import {
 	skinFirstSeen,
 	tryOnSkin,
 } from "@/lib/skins";
+import type { SkinScale } from "@/lib/skins-layout";
+import { titleIfTruncated } from "@/lib/truncate";
+import { cn } from "@/lib/utils";
 
 type ItemProps = {
 	variant?: "default" | "destructive";
@@ -103,6 +105,17 @@ function MenuItems({
 	);
 }
 
+export type SkinStep = "up" | "down" | "pageUp" | "pageDown" | "first" | "last";
+
+const STEPS: Record<string, SkinStep> = {
+	ArrowUp: "up",
+	ArrowDown: "down",
+	PageUp: "pageUp",
+	PageDown: "pageDown",
+	Home: "first",
+	End: "last",
+};
+
 /** Щелчок и стрелки примеряют; двойной щелчок и Ctrl/⌘+Enter — сразу надевают. */
 export function SkinCard({
 	skin,
@@ -112,8 +125,10 @@ export function SkinCard({
 	takeOffLocked,
 	onWear,
 	menuTabbable,
-	onMoveVertical,
+	onStep,
 	fresh,
+	scale,
+	width,
 }: {
 	skin: SkinEntry;
 	model: SkinModel;
@@ -123,10 +138,12 @@ export function SkinCard({
 	onWear: ((focus: HTMLElement | null) => void) | null;
 	/** «⋯» в порядке Tab только у текущей карточки. */
 	menuTabbable: boolean;
-	/** Стрелка вверх/вниз — на ряд, а не на один скин. */
-	onMoveVertical: (id: string, direction: -1 | 1) => void;
+	/** Всё, кроме ←/→: на ряд, на экран, в начало и конец. */
+	onStep: (id: string, step: SkinStep) => void;
 	/** Добавлен пользователем только что: появляется прозрачностью. */
 	fresh: boolean;
+	scale: SkinScale;
+	width: number;
 }) {
 	const { t } = useTranslation();
 	const radioRef = useRef<HTMLButtonElement>(null);
@@ -155,10 +172,10 @@ export function SkinCard({
 			event.preventDefault();
 			if (isPrimaryMod(event)) wear?.();
 			else tryOnSkin(skin);
-		} else if (event.code === "ArrowUp" || event.code === "ArrowDown") {
+		} else if (STEPS[event.key]) {
 			// Radix ходит по порядку; `preventDefault` отключает его обработчик.
 			event.preventDefault();
-			onMoveVertical(skin.id, event.code === "ArrowUp" ? -1 : 1);
+			onStep(skin.id, STEPS[event.key]);
 		}
 	};
 
@@ -166,7 +183,7 @@ export function SkinCard({
 	const seenAt = skinFirstSeen(skin, accountId);
 	// Дата — в подсказке: в узкой карточке она не помещается рядом с текстом.
 	const subtitle = wornBy
-		? t("skins.card.onAccount")
+		? t("skins.card.worn")
 		: isHistorySkin(skin)
 			? t("skins.card.wasWornPlain")
 			: skin.legacy
@@ -175,14 +192,14 @@ export function SkinCard({
 
 	const shared = { skin, wornBy, takeOffLocked, onWear: wear, focusTarget };
 	const body = (
-		<div className="relative w-38">
+		<div className="group/skin relative">
 			<RadioGroupPrimitive.Item
 				ref={radioRef}
 				value={skin.id}
 				data-skin-card={skin.id}
 				aria-label={wornBy ? `${name} · ${t("skins.card.worn")}` : name}
 				aria-keyshortcuts={`Shift+F10 F2 ${ariaDeleteKey} ${ariaShortcut("Enter")}`}
-				className="relative flex h-54 w-full cursor-pointer flex-col rounded-xl border border-border bg-card px-3 pt-8 pb-2.5 text-left transition-[border-color,box-shadow] duration-(--duration-fast) ease-out not-aria-checked:hover:border-border-hover focus-visible:outline-foreground aria-checked:border-primary aria-checked:ring-1 aria-checked:ring-primary aria-checked:ring-inset"
+				className="block w-full scroll-my-3 rounded-xl px-2 pt-3 pb-2.5 text-center transition-[background-color] duration-(--duration-fast) ease-out hover:bg-(--row-hover) focus-visible:outline-offset-0 aria-checked:bg-control aria-checked:ring-2 aria-checked:ring-primary aria-checked:focus-visible:outline-foreground"
 				onKeyDown={onKeyDown}
 				onDoubleClick={() => wear?.()}
 				onPointerEnter={() => setHover(true)}
@@ -191,25 +208,29 @@ export function SkinCard({
 				<SkinFlat
 					texture={skin.texture}
 					model={model}
-					scale={4}
+					scale={scale}
 					side={hover ? "back" : "front"}
-					className="mx-auto"
+					// Целые координаты: на половине пикселя фигурка размылась бы.
+					style={{ marginLeft: Math.floor((width - 16 * scale) / 2) - 8 }}
 				/>
-				<span title={name} className="mt-2 block truncate text-sm/5 font-medium">
+				<span
+					className="mt-2 block truncate text-sm/[18px] font-medium"
+					onPointerEnter={titleIfTruncated}
+				>
 					{name}
 				</span>
 				<span
 					title={
 						isHistorySkin(skin) ? t("skins.card.wasWorn", { date: formatDate(seenAt) }) : subtitle
 					}
-					className="block truncate text-xs/4 text-muted-foreground"
+					className={cn(
+						"block truncate text-xs/4",
+						wornBy ? "font-medium text-primary-text" : "text-muted-foreground",
+					)}
 				>
 					{subtitle}
 				</span>
 			</RadioGroupPrimitive.Item>
-			{wornBy && (
-				<Badge className="pointer-events-none absolute top-2 left-2">{t("skins.card.worn")}</Badge>
-			)}
 			<DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
 				<DropdownMenuTrigger asChild>
 					<Button
@@ -217,7 +238,7 @@ export function SkinCard({
 						size="icon-xs"
 						tabIndex={menuTabbable ? 0 : -1}
 						aria-label={t("skins.card.menu", { name })}
-						className="absolute top-1.5 right-1.5 size-7 text-muted-foreground"
+						className="absolute top-1.5 right-1.5 opacity-0 group-focus-within/skin:opacity-100 group-hover/skin:opacity-100 group-has-[[aria-checked=true]]/skin:opacity-100 aria-expanded:opacity-100"
 					>
 						<Ellipsis />
 					</Button>
@@ -254,7 +275,6 @@ export function SkinCard({
 					initial={fresh ? { opacity: 0 } : false}
 					animate={{ opacity: 1 }}
 					transition={{ duration: 0.2 }}
-					className="w-38"
 				>
 					{body}
 				</motion.div>

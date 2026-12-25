@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { contentApi, type Screenshot } from "@/lib/api";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
 import { i18n } from "@/lib/i18n";
@@ -129,9 +129,14 @@ export async function copyScreenshot(id: string, file: string): Promise<boolean>
 	}
 }
 
-export async function removeScreenshot(id: string, file: string): Promise<boolean> {
+/** Ошибку отдаёт: её показывает окно удаления. */
+export async function removeScreenshot(
+	id: string,
+	file: string,
+	allowPermanent: boolean,
+): Promise<AppError | null> {
 	try {
-		await contentApi.removeScreenshot(id, file);
+		await contentApi.removeScreenshot(id, file, allowPermanent);
 		const entry = cache[id];
 		if (entry)
 			put(id, {
@@ -139,10 +144,9 @@ export async function removeScreenshot(id: string, file: string): Promise<boolea
 				items: entry.items.filter((s) => s.file !== file),
 				total: Math.max(0, entry.total - 1),
 			});
-		return true;
+		return null;
 	} catch (err) {
-		toast.error(errorText(toAppError(err)));
-		return false;
+		return toAppError(err);
 	}
 }
 

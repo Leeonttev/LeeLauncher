@@ -1,30 +1,26 @@
-import {
-	Check,
-	ChevronRight,
-	Download,
-	LoaderCircle,
-	OctagonX,
-	RotateCcw,
-	TriangleAlert,
-} from "lucide-react";
+import { Check, CircleAlert, Download, LoaderCircle, Pencil, RotateCcw } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { AutoHeight } from "@/components/auto-height";
 import { ProjectIcon } from "@/components/catalog/project-icon";
-import {
-	CoverStudio,
-	STUDIO_DIALOG_CLASS,
-	STUDIO_GRID_CLASS,
-	STUDIO_SCROLL_CLASS,
-} from "@/components/instances/cover-studio";
+import { CancelButton, FieldLabel, MainButton, Note } from "@/components/dialog-parts";
+import { SplitContent, SplitMain, SplitRow, VersionSide } from "@/components/dialog-split";
+import { FadeScroll } from "@/components/fade-scroll";
+import { CoverPickDialog, CoverPickField } from "@/components/instances/cover-field";
 import { GroupCombobox } from "@/components/instances/group-combobox";
-import { ModpackVersionPicker } from "@/components/modpacks/modpack-version-picker";
+import { SquareCover } from "@/components/instances/instance-cover";
+import { ChannelChip } from "@/components/modpacks/modpack-version-picker";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
 	catalogApi,
@@ -34,29 +30,28 @@ import {
 	type ModpackPreview,
 } from "@/lib/api";
 import { SOURCE_NAMES } from "@/lib/catalog";
-import { useCoverStudio } from "@/lib/cover-editor";
+import { useCoverDropTarget, useCoverStudio } from "@/lib/cover-editor";
 import { leastUsedCover } from "@/lib/covers";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatDate, formatNumber } from "@/lib/format";
 import { groupErrorText } from "@/lib/groups";
 import { getInstances, uniqueName, useInstances } from "@/lib/instances";
 import {
-	cancelInspect,
 	closeModpackDialog,
 	defaultVersion,
 	fileSource,
-	inspectRequestId,
 	installModpack,
 	previewTarget,
 	restoreModpackFocus,
 	useModpackDialogs,
+	versionTarget,
 	type InstallSource,
 } from "@/lib/modpacks";
+import { cancelInspect, inspectRequestId } from "@/lib/modpack-file";
 import { cn } from "@/lib/utils";
 
 const CONFIRM_ID = "install-modpack-confirm";
 const NAME_MAX = 64;
-const OPTIONAL_COLLAPSED_FROM = 6;
 
 type Loaded<T> = { status: "loading" } | { status: "ready"; value: T } | { status: "error"; error: AppError };
 
@@ -67,6 +62,17 @@ function baseName(path: string) {
 export function InstallModpackDialog() {
 	const dialog = useModpackDialogs().install;
 	const [busy, setBusy] = useState(false);
+	const content = {
+		zoom: false,
+		onCloseAutoFocus: (e: Event) => restoreModpackFocus("install", e),
+		onOpenAutoFocus: (e: Event) => {
+			e.preventDefault();
+			document.getElementById(CONFIRM_ID)?.focus();
+		},
+	};
+	const form = dialog.source && (
+		<InstallForm key={dialog.session} source={dialog.source} onBusyChange={setBusy} />
+	);
 	return (
 		<Dialog
 			open={dialog.open}
@@ -74,21 +80,11 @@ export function InstallModpackDialog() {
 				if (!next && !busy) closeModpackDialog("install");
 			}}
 		>
-			<DialogContent
-				zoom={false}
-				className={STUDIO_DIALOG_CLASS}
-				onCloseAutoFocus={(e) => restoreModpackFocus("install", e)}
-				onOpenAutoFocus={(e) => {
-					e.preventDefault();
-					document.getElementById(CONFIRM_ID)?.focus();
-				}}
-			>
-				<div className={STUDIO_SCROLL_CLASS}>
-					{dialog.source && (
-						<InstallForm key={dialog.session} source={dialog.source} onBusyChange={setBusy} />
-					)}
-				</div>
-			</DialogContent>
+			{dialog.source?.kind === "file" ? (
+				<DialogContent {...content}>{form}</DialogContent>
+			) : (
+				<SplitContent {...content}>{form}</SplitContent>
+			)}
 		</Dialog>
 	);
 }
@@ -120,6 +116,9 @@ function InstallForm({
 	const [group, setGroup] = useState<string | null>(null);
 	/** По токену модпака: смена версии начинает заново. */
 	const [unchecked, setUnchecked] = useState<{ token: string; paths: string[] } | null>(null);
+	/** `null` — по умолчанию: видны, только если релизов нет. */
+	const [unstable, setUnstable] = useState<boolean | null>(null);
+	const [coverOpen, setCoverOpen] = useState(false);
 	const [nameTouched, setNameTouched] = useState(false);
 	const [submitted, setSubmitted] = useState(false);
 	const [busy, setBusy] = useState(false);
@@ -161,6 +160,12 @@ function InstallForm({
 			? (pickedVersion ??
 				(versionsState?.status === "ready" ? (defaultVersion(versionList)?.id ?? null) : null))
 			: null;
+
+	const showUnstable = unstable ?? !versionList.some((v) => v.channel === "release");
+	// Выбранная бета видна всегда.
+	const shownVersions = versionList.filter(
+		(v) => showUnstable || v.channel === "release" || v.id === versionId,
+	);
 
 	const inspectKey = source.kind === "catalog" ? `${versionId ?? ""}:${inspectAttempt}` : "file";
 	useEffect(() => {
@@ -242,13 +247,12 @@ function InstallForm({
 		setUnchecked({ token: ready.token, paths: [...next] });
 	};
 
-	const canSubmit = Boolean(ready) && !busy;
-
-	const submit = async (event: FormEvent) => {
-		event.preventDefault();
+	const areaRef = useRef<HTMLDivElement>(null);
+	const submit = async (event?: FormEvent) => {
+		event?.preventDefault();
 		setSubmitted(true);
 		if (!ready || busy || nameEmpty) return;
-		// Поля сейчас станут `disabled`, и Chromium сбросит фокус на body.
+		// Поля сейчас станут `inert`, фокус из них ушёл бы на body.
 		document.getElementById(CONFIRM_ID)?.focus();
 		setBusy(true);
 		onBusyChange(true);
@@ -277,7 +281,6 @@ function InstallForm({
 
 	const nameId = `${ids}-name`;
 	const nameErrorId = `${ids}-name-error`;
-	const versionLabelId = `${ids}-version`;
 	const groupLabelId = `${ids}-group`;
 	const groupId = `${ids}-group-field`;
 	const sourceName =
@@ -287,186 +290,305 @@ function InstallForm({
 				: (source.preview.project?.source ?? fileSource(source.path))
 		];
 
-	return (
-		<form onSubmit={(e) => void submit(e)} noValidate>
-			<AutoHeight>
-				<div className={STUDIO_GRID_CLASS}>
-					{/* Кнопки вне `fieldset`, чтобы фокус не терялся. */}
-					<fieldset disabled={busy} className="contents">
-						<CoverStudio
-							studio={studio}
-							disabled={busy}
-							eyebrow={t("modpack.dialog.eyebrow")}
-							title={name}
-							media={<ProjectIcon url={iconUrl} type="modpack" size={40} />}
+	const nameField = (
+		<div className="min-w-0 flex-1">
+			<FieldLabel htmlFor={nameId}>{t("modpack.dialog.name")}</FieldLabel>
+			<Input
+				id={nameId}
+				value={name}
+				maxLength={NAME_MAX}
+				spellCheck={false}
+				autoComplete="off"
+				aria-invalid={showNameError || undefined}
+				aria-describedby={showNameError ? nameErrorId : undefined}
+				onChange={(e) => {
+					setCustomName(e.target.value);
+					if (nameInvalid) setSubmitError(null);
+				}}
+				onBlur={() => setNameTouched(true)}
+			/>
+			{showNameError && (
+				<Note tone="destructive" id={nameErrorId} className="mt-1.5">
+					{nameEmpty
+						? t("createInstance.nameRequired")
+						: errorText(submitError ?? toAppError(null))}
+				</Note>
+			)}
+		</div>
+	);
+	const groupField = (
+		<div className="min-w-0 flex-1">
+			<FieldLabel id={groupLabelId}>{t("modpack.dialog.folder")}</FieldLabel>
+			<GroupCombobox
+				id={groupId}
+				value={group}
+				labelledBy={groupLabelId}
+				className="h-9 w-full"
+				onChange={(next) => {
+					setGroup(next);
+					if (groupInvalid) setSubmitError(null);
+				}}
+			/>
+			{groupInvalid && submitError && (
+				<Note tone="destructive" className="mt-1.5">
+					{groupErrorText(submitError)}
+				</Note>
+			)}
+		</div>
+	);
+	const generalError = submitError && !nameInvalid && !groupInvalid && (
+		<Note tone="destructive" role="alert" className="shrink-0">
+			{errorText(submitError)}
+		</Note>
+	);
+	const footer = (className?: string) => (
+		<DialogFooter className={className}>
+			<CancelButton blocked={busy} onClick={() => closeModpackDialog("install")}>
+				{t("common.cancel")}
+			</CancelButton>
+			<MainButton id={CONFIRM_ID} type="submit" icon={Download} busy={busy} blocked={!ready}>
+				{t("modpack.dialog.confirm")}
+			</MainButton>
+		</DialogFooter>
+	);
+
+	if (source.kind === "file") {
+		const value = source.preview;
+		return (
+			<FileForm
+				value={value}
+				file={baseName(source.path)}
+				onSubmit={submit}
+				busy={busy}
+				footer={footer()}
+				error={generalError}
+				cover={
+					<CoverButton
+						onClick={() => setCoverOpen(true)}
+						picture={<SquareCover art={studio.art} size={64} scale={2} className="rounded-lg" />}
+					/>
+				}
+				dropOff={busy || coverOpen}
+				onDropCover={(path) => studio.drop(path)}
+				fields={
+					<>
+						{nameField}
+						{groupField}
+					</>
+				}
+				optional={
+					value.optional.length > 0 && (
+						<OptionalFiles
+							files={value.optional}
+							off={off}
+							onToggle={toggleOptional}
+							className="max-h-36"
 						/>
-					</fieldset>
+					)
+				}
+				off={off}
+				source={
+					value.project ? (
+						<Note icon={Check}>{t("modpack.dialog.foundOnSource", { source: sourceName })}</Note>
+					) : (
+						<Note>{t("modpack.dialog.notFoundOnSource", { source: sourceName })}</Note>
+					)
+				}
+			>
+				<CoverPickDialog open={coverOpen} onOpenChange={setCoverOpen} studio={studio} />
+			</FileForm>
+		);
+	}
 
-					<div className="flex min-w-0 flex-col p-6">
-						<DialogTitle className="pr-10">{t("modpack.dialog.title")}</DialogTitle>
-						<DialogDescription className="mt-1 truncate text-sm text-muted-foreground">
-							{source.kind === "catalog"
-								? t("modpack.dialog.subtitle", { title })
-								: t("modpack.dialog.subtitleFile", { file: baseName(source.path) })}
-						</DialogDescription>
+	return (
+		<form onSubmit={(e) => void submit(e)} noValidate className="contents">
+			<VersionSide
+				title={t("modpack.dialog.title")}
+				items={versionsState?.status === "ready" ? shownVersions : null}
+				keyOf={(v) => v.id}
+				searchText={(v) => `${v.number} ${v.name} ${versionTarget(v)}`}
+				searchPlaceholder={t("modpack.dialog.findVersion")}
+				notFound={t("modpack.dialog.versionNotFound")}
+				value={versionId}
+				rowHeight={48}
+				disabled={busy}
+				error={
+					versionsState?.status === "error"
+						? {
+								text: t("modpack.dialog.versionsFailed"),
+								onRetry: () => setVersionsAttempt((n) => n + 1),
+							}
+						: null
+				}
+				toggle={{
+					label: t("modpack.dialog.showUnstable"),
+					checked: showUnstable,
+					onChange: setUnstable,
+				}}
+				onChange={setPickedVersion}
+				onEnter={() => void submit()}
+			>
+				{(version, selected) => (
+					<SplitRow
+						title={version.number}
+						badge={version.channel !== "release" && <ChannelChip channel={version.channel} />}
+						sub={versionTarget(version)}
+						end={!selected && formatDate(new Date(version.publishedAt).toISOString())}
+						selected={selected}
+					/>
+				)}
+			</VersionSide>
 
-						<fieldset disabled={busy} className="contents">
-							<div className="mt-5">
-								<Label htmlFor={nameId} className="text-[13px]/[18px] font-medium">
-									{t("modpack.dialog.name")}
-								</Label>
-								<Input
-									id={nameId}
-									value={name}
-									maxLength={NAME_MAX}
-									spellCheck={false}
-									autoComplete="off"
-									aria-invalid={showNameError || undefined}
-									aria-describedby={showNameError ? nameErrorId : undefined}
-									className="mt-2 h-10"
-									onChange={(e) => {
-										setCustomName(e.target.value);
-										if (nameInvalid) setSubmitError(null);
-									}}
-									onBlur={() => setNameTouched(true)}
-								/>
-								{showNameError && (
-									<p
-										id={nameErrorId}
-										className="mt-2 flex items-center gap-1.5 text-[13px]/[18px] text-destructive"
-									>
-										<OctagonX className="shrink-0" />
-										{nameEmpty
-											? t("createInstance.nameRequired")
-											: errorText(submitError ?? toAppError(null))}
-									</p>
-								)}
-							</div>
-
-							<div className="mt-5">
-								<Label id={versionLabelId} className="text-[13px]/[18px] font-medium">
-									{t("modpack.dialog.version")}
-								</Label>
-								{source.kind === "catalog" ? (
-									versionsState?.status === "error" ? (
-										<FailedLine
-											className="mt-2 h-10"
-											text={t("modpack.dialog.versionsFailed")}
-											onRetry={() => setVersionsAttempt((n) => n + 1)}
-										/>
-									) : (
-										<ModpackVersionPicker
-											className="mt-2"
-											versions={versionList}
-											value={versionId}
-											labelledBy={versionLabelId}
-											loading={versionsState?.status === "loading"}
-											onChange={setPickedVersion}
-										/>
-									)
-								) : (
-									<>
-										<p
-											aria-labelledby={versionLabelId}
-											className="mt-2 flex h-9 min-w-0 items-center gap-2 text-sm"
-										>
-											<span className="truncate font-semibold">
-												{source.preview.versionNumber}
-											</span>
-											<span className="min-w-0 truncate text-[13px]/[18px] text-muted-foreground">
-												{previewTarget(source.preview)}
-											</span>
-										</p>
-										<p className="flex items-center gap-1.5 text-[13px]/[18px] text-muted-foreground">
-											{source.preview.project && <Check className="shrink-0" />}
-											{source.preview.project
-												? t("modpack.dialog.foundOnSource", { source: sourceName })
-												: t("modpack.dialog.notFoundOnSource", {
-														source: sourceName,
-													})}
-										</p>
-									</>
-								)}
-							</div>
-
-							<div className="mt-5">
-								<Label id={groupLabelId} className="text-[13px]/[18px] font-medium">
-									{t("modpack.dialog.folder")}
-								</Label>
-								<GroupCombobox
-									id={groupId}
-									value={group}
-									labelledBy={groupLabelId}
-									className="mt-2 w-full"
-									side="top"
-									onChange={(next) => {
-										setGroup(next);
-										if (groupInvalid) setSubmitError(null);
-									}}
-								/>
-								{groupInvalid && submitError && (
-									<p className="mt-2 flex items-center gap-1.5 text-[13px]/[18px] text-destructive">
-										<OctagonX className="shrink-0" />
-										{groupErrorText(submitError)}
-									</p>
-								)}
-							</div>
-
-							{versionsState?.status !== "error" && (
-								<PreviewBlock
-									preview={preview}
-									held={heldPreview}
-									percent={percent}
-									off={off}
-									onToggle={toggleOptional}
-									onRetry={() => setInspectAttempt((n) => n + 1)}
-								/>
-							)}
-						</fieldset>
-
-						{submitError && !nameInvalid && !groupInvalid && (
-							<p className="mt-5 flex items-start gap-1.5 text-[13px]/[18px] text-destructive">
-								<OctagonX className="mt-px shrink-0" />
-								{errorText(submitError)}
-							</p>
-						)}
-
-						<div className="mt-auto flex justify-end gap-2 pt-6">
-							<Button
-								type="button"
-								variant="ghost"
-								aria-disabled={busy || undefined}
-								className="aria-disabled:opacity-50"
-								onClick={() => {
-									if (!busy) closeModpackDialog("install");
-								}}
-							>
-								{t("common.cancel")}
-							</Button>
-							<Button
-								id={CONFIRM_ID}
-								type="submit"
-								aria-disabled={!canSubmit || undefined}
-								className="aria-disabled:opacity-50"
-							>
-								{busy ? <LoaderCircle className="animate-spin" /> : <Download />}
-								{t("modpack.dialog.confirm")}
-							</Button>
+			<SplitMain ref={areaRef} busy={busy}>
+				<DialogDescription className="sr-only">
+					{t("modpack.dialog.subtitle", { title })}
+				</DialogDescription>
+				{/* Кнопки вне `inert`, чтобы фокус не терялся. */}
+				<div
+					inert={busy || undefined}
+					className={cn("flex min-h-0 flex-1 flex-col", busy && "opacity-45")}
+				>
+					<div className="flex shrink-0 gap-4">
+						<SquareCover art={studio.art} size={64} scale={2} className="rounded-lg" />
+						<div className="flex min-w-0 flex-1 gap-3">
+							{nameField}
+							{groupField}
 						</div>
 					</div>
+					<CoverPickField
+						studio={studio}
+						dropArea={areaRef}
+						dropEnabled={!busy}
+						className="mt-5 shrink-0"
+					/>
+					<div className="mt-5 flex min-h-0 flex-1 flex-col">
+						{versionsState?.status !== "error" && (
+							<PreviewArea
+								preview={preview}
+								held={heldPreview}
+								percent={percent}
+								off={off}
+								onToggle={toggleOptional}
+								onRetry={() => setInspectAttempt((n) => n + 1)}
+							/>
+						)}
+					</div>
 				</div>
-			</AutoHeight>
+				{generalError && <div className="pt-2">{generalError}</div>}
+				{footer("pt-3")}
+			</SplitMain>
 		</form>
 	);
 }
 
-function FailedLine({ text, onRetry, className }: { text: string; onRetry: () => void; className?: string }) {
+/** Модпак из файла: версия одна, поэтому простая форма без списка. */
+function FileForm({
+	value,
+	file,
+	onSubmit,
+	busy,
+	cover,
+	fields,
+	optional,
+	off,
+	source,
+	error,
+	footer,
+	dropOff,
+	onDropCover,
+	children,
+}: {
+	value: ModpackPreview;
+	file: string;
+	onSubmit: (event: FormEvent) => Promise<void>;
+	busy: boolean;
+	cover: ReactNode;
+	fields: ReactNode;
+	optional: ReactNode;
+	off: Set<string>;
+	source: ReactNode;
+	error: ReactNode;
+	footer: ReactNode;
+	dropOff: boolean;
+	onDropCover: (path: string) => void;
+	children: ReactNode;
+}) {
+	const { t } = useTranslation();
+	const areaRef = useRef<HTMLFormElement>(null);
+	useCoverDropTarget(areaRef, onDropCover, !dropOff);
+	return (
+		<>
+			<form
+				ref={areaRef}
+				noValidate
+				className="flex min-h-0 flex-col gap-5"
+				onSubmit={(e) => void onSubmit(e)}
+			>
+				<DialogHeader>
+					<DialogTitle>{t("modpack.dialog.title")}</DialogTitle>
+					<DialogDescription className="truncate">
+						{t("modpack.dialog.fromFile", { file })}
+					</DialogDescription>
+				</DialogHeader>
+				<div
+					inert={busy || undefined}
+					className={cn("flex min-h-0 flex-col gap-5", busy && "opacity-45")}
+				>
+					<div className="flex shrink-0 gap-4">
+						{cover}
+						<div className="flex min-w-0 flex-1 gap-3">{fields}</div>
+					</div>
+					{optional}
+					<div className="flex shrink-0 flex-col gap-1.5">
+						<p className="truncate text-sm/5">
+							{[
+								t("modpack.dialog.versionLine", { version: value.versionNumber }),
+								previewTarget(value),
+							]
+								.filter(Boolean)
+								.join(" · ")}
+						</p>
+						<SummaryLine value={value} off={off} />
+						{source}
+						{value.manualCount > 0 && <ManualWarning count={value.manualCount} />}
+					</div>
+				</div>
+				{error}
+				{footer}
+			</form>
+			{children}
+		</>
+	);
+}
+
+function CoverButton({ picture, onClick }: { picture: ReactNode; onClick: () => void }) {
 	const { t } = useTranslation();
 	return (
-		<div className={cn("flex items-center gap-2", className)}>
-			<OctagonX className="shrink-0 text-destructive" />
-			<span className="min-w-0 flex-1 text-[13px]/[18px] text-destructive">{text}</span>
-			<Button type="button" variant="outline" size="sm" onClick={onRetry}>
+		<button
+			type="button"
+			aria-label={t("instance.settings.cover.change")}
+			title={t("instance.settings.cover.change")}
+			className="group relative size-16 shrink-0 overflow-clip rounded-lg"
+			onClick={onClick}
+		>
+			{picture}
+			<span
+				aria-hidden
+				className="absolute right-1 bottom-1 flex size-6 items-center justify-center rounded-md bg-cover-scrim/60 text-on-cover transition-colors duration-(--duration-fast) group-hover:bg-cover-scrim/80"
+			>
+				<Pencil className="size-3.5" />
+			</span>
+		</button>
+	);
+}
+
+function PreviewError({ text, onRetry }: { text: string; onRetry: () => void }) {
+	const { t } = useTranslation();
+	return (
+		<div role="alert" className="flex items-start gap-3">
+			<CircleAlert className="mt-1.5 shrink-0 text-destructive" />
+			<p className="min-w-0 flex-1 py-1.5 text-[13px]/[18px] [overflow-wrap:anywhere]">{text}</p>
+			<Button type="button" variant="secondary" size="sm" onClick={onRetry}>
 				<RotateCcw />
 				{t("common.retry")}
 			</Button>
@@ -474,7 +596,8 @@ function FailedLine({ text, onRetry, className }: { text: string; onRetry: () =>
 	);
 }
 
-function PreviewBlock({
+/** Необязательные файлы или «Что внутри»; ход чтения стоит на месте сводки, ничего не сдвигая. */
+function PreviewArea({
 	preview,
 	held,
 	percent,
@@ -490,63 +613,126 @@ function PreviewBlock({
 	onRetry: () => void;
 }) {
 	const { t } = useTranslation();
-	const reading = (
-		<>
-			<LoaderCircle className="animate-spin text-primary-text" />
-			{percent !== null
-				? t("modpack.dialog.readingPercent", { percent: Math.round(percent) })
-				: t("modpack.dialog.reading")}
-		</>
-	);
-	if (preview.status === "error") {
-		return <FailedLine className="mt-5" text={errorText(preview.error)} onRetry={onRetry} />;
-	}
+	if (preview.status === "error") return <PreviewError text={errorText(preview.error)} onRetry={onRetry} />;
 	const pending = preview.status === "loading";
 	const value = preview.status === "ready" ? preview.value : held;
-	if (!value) {
-		return (
-			<div aria-busy className="mt-5">
-				<p className="flex items-center gap-2 text-[13px]/[18px] text-muted-foreground">{reading}</p>
-				<Skeleton className="mt-3 h-3 w-56" />
+	const optional = value?.optional ?? [];
+	return (
+		<div aria-busy={pending || undefined} className="flex min-h-0 flex-1 flex-col gap-2">
+			<div
+				inert={pending || undefined}
+				className={cn("flex min-h-0 flex-1 flex-col", pending && value && "opacity-50")}
+			>
+				{!value ? (
+					<>
+						<FieldLabel>{t("modpack.dialog.inside")}</FieldLabel>
+						{[0, 1, 2].map((i) => (
+							<div key={i} className="flex h-7 items-center gap-3">
+								<Skeleton className="h-3 w-24" />
+								<Skeleton className="h-3 w-32" />
+							</div>
+						))}
+					</>
+				) : optional.length > 0 ? (
+					<OptionalFiles
+						files={optional}
+						off={off}
+						onToggle={onToggle}
+						className="min-h-0 flex-1"
+					/>
+				) : (
+					<Facts value={value} />
+				)}
 			</div>
-		);
-	}
+			{pending ? (
+				<ReadingLine percent={percent} />
+			) : (
+				value && optional.length > 0 && <SummaryLine value={value} off={off} />
+			)}
+			{!pending && value && value.manualCount > 0 && <ManualWarning count={value.manualCount} />}
+		</div>
+	);
+}
+
+function ReadingLine({ percent }: { percent: number | null }) {
+	const { t } = useTranslation();
+	return (
+		<div className="shrink-0">
+			<p className="flex items-center gap-2 text-[13px]/[18px] text-muted-foreground">
+				<LoaderCircle className="animate-spin text-primary-text" />
+				{percent !== null
+					? t("modpack.dialog.readingPercent", { percent: Math.round(percent) })
+					: t("modpack.dialog.reading")}
+			</p>
+			<Progress
+				variant="line"
+				value={percent === null ? null : percent / 100}
+				role="progressbar"
+				aria-label={t("modpack.dialog.reading")}
+				aria-valuemin={0}
+				aria-valuemax={100}
+				aria-valuenow={percent === null ? undefined : Math.round(percent)}
+				className="mt-2 h-1"
+			/>
+		</div>
+	);
+}
+
+/** Сколько модов и мегабайт останется без снятых файлов. */
+function totals(value: ModpackPreview, off: Set<string>) {
 	const skipped = value.optional.filter((f) => off.has(f.path));
 	// Модом считается только `mods/*.jar`, как в ядре.
 	const skippedMods = skipped.filter((f) => f.type === "mod" && f.path.startsWith("mods/")).length;
-	const mods = Math.max(0, value.mods - skippedMods);
-	const bytes = Math.max(0, value.downloadBytes - skipped.reduce((sum, f) => sum + f.size, 0));
-	const summary = [
-		t("modpack.dialog.summary", { count: mods, size: formatBytes(bytes) }),
-		value.javaMajor ? t("modpack.dialog.java", { major: value.javaMajor }) : null,
-	]
-		.filter(Boolean)
-		.join(" · ");
-	const dim = pending && "opacity-50";
+	return {
+		mods: Math.max(0, value.mods - skippedMods),
+		bytes: Math.max(0, value.downloadBytes - skipped.reduce((sum, f) => sum + f.size, 0)),
+	};
+}
+
+function SummaryLine({ value, off }: { value: ModpackPreview; off: Set<string> }) {
+	const { t } = useTranslation();
+	const { mods, bytes } = totals(value, off);
 	return (
-		<div inert={pending || undefined} aria-busy={pending || undefined}>
-			{value.optional.length > 0 && (
-				<OptionalFiles files={value.optional} off={off} onToggle={onToggle} className={cn(dim)} />
-			)}
-			{pending ? (
-				<p className="mt-3.5 flex items-center gap-2 text-[13px]/[18px] text-muted-foreground">
-					{reading}
-				</p>
-			) : (
-				<p className="mt-3.5 text-[13px]/[18px] text-muted-foreground tabular-nums">{summary}</p>
-			)}
-			{value.manualCount > 0 && <ManualWarning count={value.manualCount} className={cn(dim)} />}
-		</div>
+		<p className="shrink-0 text-[13px]/[18px] text-muted-foreground">
+			{[
+				t("modpack.dialog.summary", { count: mods, size: formatBytes(bytes) }),
+				value.javaMajor ? t("modpack.dialog.java", { major: value.javaMajor }) : null,
+			]
+				.filter(Boolean)
+				.join(" · ")}
+		</p>
+	);
+}
+
+function Facts({ value }: { value: ModpackPreview }) {
+	const { t } = useTranslation();
+	const rows: [string, string][] = [
+		[t("modpack.dialog.fact.game"), previewTarget(value)],
+		[t("modpack.dialog.fact.mods"), formatNumber(value.mods)],
+		[t("modpack.dialog.fact.download"), formatBytes(value.downloadBytes)],
+	];
+	if (value.javaMajor) rows.push(["Java", String(value.javaMajor)]);
+	return (
+		<>
+			<FieldLabel>{t("modpack.dialog.inside")}</FieldLabel>
+			<dl>
+				{rows.map(([label, text]) => (
+					<div key={label} className="flex h-7 items-center text-sm/5">
+						<dt className="w-32 shrink-0 text-muted-foreground">{label}</dt>
+						<dd className="min-w-0 truncate">{text}</dd>
+					</div>
+				))}
+			</dl>
+		</>
 	);
 }
 
 export function ManualWarning({ count, className }: { count: number; className?: string }) {
 	const { t } = useTranslation();
 	return (
-		<p className={cn("mt-2 flex items-start gap-1.5 text-[13px]/[18px] text-warning", className)}>
-			<TriangleAlert className="mt-px shrink-0" />
+		<Note tone="warning" className={cn("shrink-0", className)}>
 			{t("modpack.dialog.manual", { count })}
-		</p>
+		</Note>
 	);
 }
 
@@ -562,63 +748,39 @@ function OptionalFiles({
 	className?: string;
 }) {
 	const { t } = useTranslation();
-	const ids = useId();
-	const [open, setOpen] = useState(files.length < OPTIONAL_COLLAPSED_FROM);
+	const labelId = useId();
 	const selected = files.length - files.filter((f) => off.has(f.path)).length;
 	return (
-		<Collapsible open={open} onOpenChange={setOpen} className={cn("mt-5", className)}>
-			<CollapsibleTrigger className="relative -mx-1 flex w-[calc(100%+8px)] items-center gap-2 rounded-md border border-transparent px-1 text-left text-[13px]/[18px]">
-				<ChevronRight
-					className={cn(
-						"shrink-0 text-muted-foreground transition-transform duration-(--duration-fast)",
-						open && "rotate-90",
-					)}
-				/>
-				<span className="font-semibold">{t("modpack.dialog.optional")}</span>
-				<span className="text-muted-foreground tabular-nums">
-					{t("modpack.dialog.optionalCount", { selected, total: files.length })}
-				</span>
-				<span aria-hidden className="h-px flex-1 bg-border" />
-			</CollapsibleTrigger>
-			<CollapsibleContent>
-				<p className="mt-1.5 text-[13px]/[18px] text-muted-foreground">
-					{t("modpack.dialog.optionalHint")}
-				</p>
-				<ul className="mt-1.5 flex flex-col">
-					{files.map((file, index) => {
-						const id = `${ids}-${index}`;
-						return (
-							<OptionalRow key={file.path} id={id}>
-								<Checkbox
-									id={id}
-									checked={!off.has(file.path)}
-									onCheckedChange={(value) => onToggle(file.path, value === true)}
-								/>
-								<ProjectIcon url={file.iconUrl} type={file.type ?? "mod"} size={32} />
-								<span className="min-w-0 flex-1 truncate text-sm">
-									{file.title ?? baseName(file.path)}
-								</span>
-								<span className="shrink-0 text-[13px]/[18px] text-muted-foreground tabular-nums">
-									{formatBytes(file.size)}
-								</span>
-							</OptionalRow>
-						);
-					})}
-				</ul>
-			</CollapsibleContent>
-		</Collapsible>
-	);
-}
-
-function OptionalRow({ id, children }: { id: string; children: ReactNode }) {
-	return (
-		<li>
-			<label
-				htmlFor={id}
-				className="-mx-2 flex h-11 cursor-pointer items-center gap-3 rounded-md px-2 transition-colors duration-(--duration-fast) hover:bg-accent"
+		<div role="group" aria-labelledby={labelId} className="flex min-h-0 flex-1 flex-col">
+			<FieldLabel
+				id={labelId}
+				end={t("modpack.dialog.optionalCount", { selected, total: files.length })}
 			>
-				{children}
-			</label>
-		</li>
+				{t("modpack.dialog.optional")}
+			</FieldLabel>
+			<FadeScroll className={cn("-mx-2 px-2", className)}>
+				{files.map((file) => (
+					<label
+						key={file.path}
+						className="-mx-2 flex h-9 cursor-pointer items-center gap-3 rounded-lg px-2 text-sm/5 transition-colors duration-(--duration-fast) hover:bg-(--row-hover)"
+					>
+						<Checkbox
+							checked={!off.has(file.path)}
+							onCheckedChange={(value) => onToggle(file.path, value === true)}
+						/>
+						<ProjectIcon
+							url={file.iconUrl}
+							type={file.type ?? "mod"}
+							size={32}
+							className="size-6 rounded-md"
+						/>
+						<span className="min-w-0 flex-1 truncate">{file.title ?? baseName(file.path)}</span>
+						<span className="shrink-0 text-xs/4 text-muted-foreground">
+							{formatBytes(file.size)}
+						</span>
+					</label>
+				))}
+			</FadeScroll>
+		</div>
 	);
 }

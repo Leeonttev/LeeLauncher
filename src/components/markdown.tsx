@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema, type Options as SanitizeSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { external, type CatalogProjectType } from "@/lib/api";
 import { isSourceEnabled, openProject } from "@/lib/catalog";
@@ -170,10 +170,28 @@ function unwrapLinkout(href: string): string {
 }
 const YOUTUBE_EMBED = /^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\/embed\/([\w-]{6,})/i;
 
+/** `null` — в адресе битая последовательность `%`. */
+function decodeSlug(slug: string): string | null {
+	try {
+		return decodeURIComponent(slug);
+	} catch {
+		return null;
+	}
+}
+
+function openOutside(href: string) {
+	if (!/^https?:\/\//i.test(href)) return;
+	external.open(href.replace(/^http:/i, "https:")).catch((err: unknown) => {
+		console.error("open-url", err);
+		toast.error(i18n.t("common.openLinkFailed"));
+	});
+}
+
 function openLink(raw: string) {
 	const href = unwrapLinkout(raw);
 	const project = MODRINTH_PROJECT.exec(href);
-	if (project && isSourceEnabled("modrinth")) {
+	const slug = project && decodeSlug(project[2]);
+	if (project && slug && isSourceEnabled("modrinth")) {
 		const kind = project[1].toLowerCase();
 		const type: CatalogProjectType | undefined =
 			kind === "shader" || kind === "resourcepack" || kind === "datapack"
@@ -181,24 +199,19 @@ function openLink(raw: string) {
 				: kind === "mod"
 					? "mod"
 					: undefined;
-		openProject({ source: "modrinth", id: decodeURIComponent(project[2]) }, type);
+		openProject({ source: "modrinth", id: slug }, type);
 		return;
 	}
 	// Проект CurseForge открываем своей страницей; не нашёлся — она предложит сайт.
 	const curseforge = CURSEFORGE_PROJECT.exec(href);
-	if (curseforge && isSourceEnabled("curseforge")) {
-		openProject(
-			{ source: "curseforge", id: decodeURIComponent(curseforge[2]) },
-			CURSEFORGE_TYPES[curseforge[1].toLowerCase()],
-			{ url: href },
-		);
+	const cfSlug = curseforge && decodeSlug(curseforge[2]);
+	if (curseforge && cfSlug && isSourceEnabled("curseforge")) {
+		openProject({ source: "curseforge", id: cfSlug }, CURSEFORGE_TYPES[curseforge[1].toLowerCase()], {
+			url: href,
+		});
 		return;
 	}
-	if (!/^https?:\/\//i.test(href)) return;
-	external.open(href.replace(/^http:/i, "https:")).catch((err: unknown) => {
-		console.error("open-url", err);
-		toast.error(i18n.t("common.openLinkFailed"));
-	});
+	openOutside(href);
 }
 
 function MarkdownLink({ href, children, title }: ComponentProps<"a">) {
@@ -210,7 +223,13 @@ function MarkdownLink({ href, children, title }: ComponentProps<"a">) {
 			className="text-primary-text underline underline-offset-2 hover:no-underline"
 			onClick={(event: MouseEvent<HTMLAnchorElement>) => {
 				event.preventDefault();
-				if (href) openLink(href);
+				openLink(href);
+			}}
+			// Средняя кнопка — в браузере: своё окно WebView2 открывать нельзя.
+			onAuxClick={(event) => {
+				if (event.button !== 1) return;
+				event.preventDefault();
+				openOutside(unwrapLinkout(href));
 			}}
 		>
 			{children}
@@ -218,16 +237,21 @@ function MarkdownLink({ href, children, title }: ComponentProps<"a">) {
 	);
 }
 
+/** Размеры загруженных картинок: при возврате место занято сразу и прокрутка не съезжает. */
+const imageSizes = new Map<string, { width: number; height: number }>();
+
 function MarkdownImage({ src, alt, title, width, height }: ComponentProps<"img">) {
 	const [state, setState] = useState<"loading" | "ready" | "error">("loading");
 	if (!src || typeof src !== "string" || state === "error") return null;
+	const size = imageSizes.get(src);
 	return (
 		<img
 			src={src}
 			alt={alt ?? ""}
 			title={title}
-			width={width}
+			width={width ?? size?.width}
 			height={height}
+			style={size && { aspectRatio: `auto ${size.width} / ${size.height}` }}
 			loading="lazy"
 			decoding="async"
 			referrerPolicy="no-referrer"
@@ -235,7 +259,11 @@ function MarkdownImage({ src, alt, title, width, height }: ComponentProps<"img">
 				"inline-block h-auto max-w-full align-middle",
 				state === "loading" && "min-h-8 min-w-16 animate-pulse bg-foreground/10",
 			)}
-			onLoad={() => setState("ready")}
+			onLoad={({ currentTarget: { naturalWidth, naturalHeight } }) => {
+				if (naturalWidth && naturalHeight)
+					imageSizes.set(src, { width: naturalWidth, height: naturalHeight });
+				setState("ready");
+			}}
 			onError={() => setState("error")}
 		/>
 	);

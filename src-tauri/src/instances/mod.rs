@@ -1,5 +1,6 @@
 //! Сборки: список, создание, изменение, удаление, копирование.
 
+pub mod bin;
 pub mod commands;
 pub mod fresh;
 pub mod install;
@@ -26,7 +27,9 @@ pub const FILE_NAME: &str = "instance.json";
 const CURRENT_VERSION: u32 = 1;
 const NAME_MAX_CHARS: usize = 64;
 const GROUP_MAX_CHARS: usize = 32;
-/// Папки удаляемых сборок: сначала переименование (мгновенно), потом удаление.
+/// Недоустановленная сборка, которую стираем мимо корзины: сначала переименование, потом удаление.
+const DROP_PREFIX: &str = ".drop-";
+/// Сборка на пути в корзину, см. [`bin`].
 const TRASH_PREFIX: &str = ".trash-";
 /// Папка копии сборки, пока идёт копирование: недоделанная копия не попадёт в список после перезапуска.
 const COPY_PREFIX: &str = ".copy-";
@@ -246,6 +249,13 @@ pub struct Instance {
 	/// в `instance.json` не хранится.
 	#[serde(default, skip_deserializing)]
 	pub font_vulnerable: bool,
+	/// Файлы сборки неполные: установка модпака, обновление или перенос не дошли до конца.
+	/// «Установить» продолжает работу. Считается по папке сборки, в `instance.json` не хранится.
+	#[serde(default, skip_deserializing)]
+	pub unfinished: Option<crate::modpacks::pending::Unfinished>,
+	/// sha1 архива модпака, который нужен, чтобы продолжить. Вычисляется, как и `unfinished`.
+	#[serde(default, skip_deserializing)]
+	pub pack_archive: Option<String>,
 }
 
 /// Заглушка до [`load_one`], который ставит обложку из файла или по id.
@@ -427,6 +437,8 @@ fn write_instance(path: &Path, instance: &Instance) -> Result<(), AppError> {
 	let mut value = serde_json::to_value(&file).map_err(|e| AppError::storage(e.to_string()))?;
 	if let Some(map) = value.as_object_mut() {
 		map.remove("fontVulnerable");
+		map.remove("unfinished");
+		map.remove("packArchive");
 		for key in ["customCover", "modpackCover"] {
 			if let Some(cover) = map.get_mut(key).and_then(|c| c.as_object_mut()) {
 				for field in crate::covers::COMPUTED_FIELDS {
@@ -474,7 +486,21 @@ fn load_one(dir: &Path) -> Option<Instance> {
 	if instance.install_state == InstallState::Installing {
 		instance.install_state = InstallState::Failed;
 	}
+	crate::modpacks::pending::heal(dir);
+	if crate::modpacks::pending::exists(dir) {
+		log::warn!("сборка {}: прошлая установка прервана", instance.id);
+		instance.install_state = InstallState::Failed;
+	}
 	Some(instance)
+}
+
+/// Что осталось от прошлого запуска.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leftover {
+	/// Недоделанная копия или недоустановленная сборка.
+	Erase(PathBuf),
+	/// Сборка (id), которую удалил человек: ей место в корзине.
+	Recycle(String),
 }
 
 /// Сборки в памяти; кладётся в состояние лаунчера.
@@ -483,8 +509,8 @@ pub struct Instances {
 	items: Mutex<Vec<Instance>>,
 	/// Идущие установки и запущенные игры: id сборки → занятие.
 	tasks: std::sync::Mutex<HashMap<String, Activity>>,
-	/// Недоудалённые и недокопированные папки с прошлого запуска; удаляются в фоне.
-	leftovers: std::sync::Mutex<Vec<PathBuf>>,
+	/// Недоудалённые и недокопированные папки с прошлого запуска; убираются в фоне.
+	leftovers: std::sync::Mutex<Vec<Leftover>>,
 	font: fresh::FontCache,
 }
 
@@ -493,12 +519,20 @@ impl Instances {
 		let dir = layout.instances_dir();
 		let mut items = Vec::new();
 		let mut leftovers = Vec::new();
+		bin::adopt_restored(&dir);
 		if let Ok(entries) = std::fs::read_dir(&dir) {
 			for entry in entries.flatten() {
 				let path = entry.path();
 				let name = entry.file_name().to_string_lossy().into_owned();
-				if name.starts_with(TRASH_PREFIX) || name.starts_with(COPY_PREFIX) {
-					leftovers.push(path);
+				if name.starts_with(DROP_PREFIX) || name.starts_with(COPY_PREFIX) {
+					leftovers.push(Leftover::Erase(path));
+					continue;
+				}
+				if let Some(id) = bin::unfinished_id(&name) {
+					let recycle = Leftover::Recycle(id.to_owned());
+					if !leftovers.contains(&recycle) {
+						leftovers.push(recycle);
+					}
 					continue;
 				}
 				if path.is_dir()
@@ -535,8 +569,8 @@ impl Instances {
 			.collect()
 	}
 
-	/// Остатки `.trash-*` и `.copy-*` с прошлого запуска (отдаются один раз).
-	pub fn take_leftovers(&self) -> Vec<PathBuf> {
+	/// Остатки прошлого запуска (отдаются один раз).
+	pub fn take_leftovers(&self) -> Vec<Leftover> {
 		self.leftovers
 			.lock()
 			.map(|mut l| std::mem::take(&mut *l))
@@ -565,6 +599,21 @@ impl Instances {
 			}
 			_ => false,
 		};
+		(instance.unfinished, instance.pack_archive) =
+			if instance.install_state == InstallState::Installing {
+				(None, None)
+			} else {
+				let dir = self.layout.instance_dir(&instance.id);
+				crate::modpacks::pending::status(&instance, &dir)
+			};
+		// С неполными файлами запускать нельзя, что бы ни было записано в сборке.
+		if instance.install_state == InstallState::Installed
+			&& instance
+				.unfinished
+				.is_some_and(|u| u != crate::modpacks::pending::Unfinished::Suspected)
+		{
+			instance.install_state = InstallState::Failed;
+		}
 		crate::covers::overlay(&self.layout, &mut instance);
 		instance
 	}
@@ -593,6 +642,21 @@ impl Instances {
 		cover: Option<InstanceCover>,
 		group: Option<&str>,
 	) -> Result<Instance, AppError> {
+		self.create_with(name, game_version, loader, cover, group, |_, _| Ok(()))
+			.await
+	}
+
+	/// `prepare` дополняет сборку и её папку до записи `instance.json`: лаунчер, закрытый в любой
+	/// момент, либо не увидит сборку, либо увидит со всем этим.
+	pub async fn create_with(
+		&self,
+		name: &str,
+		game_version: &str,
+		loader: Loader,
+		cover: Option<InstanceCover>,
+		group: Option<&str>,
+		prepare: impl FnOnce(&mut Instance, &Path) -> Result<(), AppError>,
+	) -> Result<Instance, AppError> {
 		let name = validate_name(name)?;
 		let group = normalize_group(group)?;
 		let mut items = self.items.lock().await;
@@ -602,7 +666,7 @@ impl Instances {
 			let taken: Vec<_> = items.iter().map(|i| i.cover).collect();
 			InstanceCover::pick_for_new(&id, &taken)
 		});
-		let instance = Instance {
+		let mut instance = Instance {
 			id: id.clone(),
 			name,
 			game_version: game_version.to_owned(),
@@ -624,12 +688,16 @@ impl Instances {
 			modpack: None,
 			imported_from: None,
 			font_vulnerable: false,
+			unfinished: None,
+			pack_archive: None,
 		};
 		let game_dir = self.layout.game_dir(&id);
 		std::fs::create_dir_all(&game_dir)
 			.map_err(|e| AppError::storage(format!("{}: {e}", game_dir.display())))?;
-		if let Err(err) = save(&self.layout, &instance) {
-			let _ = std::fs::remove_dir_all(self.layout.instance_dir(&id));
+		let dir = self.layout.instance_dir(&id);
+		let saved = prepare(&mut instance, &dir).and_then(|()| save(&self.layout, &instance));
+		if let Err(err) = saved {
+			let _ = std::fs::remove_dir_all(dir);
 			return Err(err);
 		}
 		items.push(instance.clone());
@@ -760,7 +828,41 @@ impl Instances {
 		(changed, error)
 	}
 
+	/// Стирает сборку мимо корзины: недоустановленную, в которой нет ничего своего, или с согласия
+	/// человека.
 	pub async fn remove(&self, id: &str) -> Result<(), AppError> {
+		let dropped = self.park(id, DROP_PREFIX).await?;
+		tokio::task::spawn_blocking(move || {
+			if let Err(err) = std::fs::remove_dir_all(&dropped) {
+				log::warn!("не удалось удалить {}: {err}", dropped.display());
+			}
+		});
+		Ok(())
+	}
+
+	/// Уйдёт ли сборка в корзину целиком. Нет — `trash_unavailable`, ничего не меняется.
+	pub async fn check_bin(&self, id: &str, room: crate::trash::Room) -> Result<(), AppError> {
+		self.get(id).await?;
+		let _held = self.hold(id, Activity::Remove)?;
+		let dir = self.layout.instances_dir();
+		let owned = id.to_owned();
+		tokio::task::spawn_blocking(move || bin::check(&dir, &owned, room))
+			.await
+			.map_err(|e| AppError::unknown(e.to_string()))?
+			.map_err(AppError::from)
+	}
+
+	/// Удаляет сборку в корзину. Из списка она пропадает сразу, корзина (`delete`) — в фоне.
+	pub async fn recycle(&self, id: &str, delete: bin::Delete) -> Result<(), AppError> {
+		self.park(id, TRASH_PREFIX).await?;
+		let dir = self.layout.instances_dir();
+		let id = id.to_owned();
+		tokio::task::spawn_blocking(move || recycle_logged(&dir, &id, delete));
+		Ok(())
+	}
+
+	/// Убирает сборку из списка, а её папку — под скрытое имя `<prefix><id>`. Занята — всё как было.
+	async fn park(&self, id: &str, prefix: &str) -> Result<PathBuf, AppError> {
 		let _removing = self.hold(id, Activity::Remove)?;
 		let mut items = self.items.lock().await;
 		let index = items
@@ -768,10 +870,7 @@ impl Instances {
 			.position(|i| i.id == id)
 			.ok_or_else(|| not_found(id))?;
 		let dir = self.layout.instance_dir(id);
-		let trash = self
-			.layout
-			.instances_dir()
-			.join(format!("{TRASH_PREFIX}{id}"));
+		let trash = self.layout.instances_dir().join(format!("{prefix}{id}"));
 		// Наблюдатель папки или антивирус могут отпускать её с задержкой: несколько попыток.
 		let mut attempt = 0;
 		loop {
@@ -785,17 +884,11 @@ impl Instances {
 					tokio::time::sleep(std::time::Duration::from_millis(100 * u64::from(attempt)))
 						.await;
 				}
-				Err(e) => return Err(AppError::storage(format!("{}: {e}", dir.display()))),
+				Err(e) => return Err(rename_error(&dir, &e)),
 			}
 		}
 		items.remove(index);
-		drop(items);
-		tokio::task::spawn_blocking(move || {
-			if let Err(err) = std::fs::remove_dir_all(&trash) {
-				log::warn!("не удалось удалить {}: {err}", trash.display());
-			}
-		});
-		Ok(())
+		Ok(trash)
 	}
 
 	/// Копирует сборку в фоне; исходная на это время занята.
@@ -1050,12 +1143,31 @@ impl Drop for HoldGuard<'_> {
 	}
 }
 
-/// Удаляет папки из [`Instances::take_leftovers`]. Долго на больших сборках — вызывать в фоне.
-pub fn remove_leftovers(dirs: Vec<PathBuf>) {
-	for path in dirs {
-		match std::fs::remove_dir_all(&path) {
-			Ok(()) => log::info!("дочищено: {}", path.display()),
-			Err(err) => log::warn!("не удалось дочистить {}: {err}", path.display()),
+/// Папку сборки не переименовать, пока в ней открыт хоть один файл: Windows отвечает «нет доступа».
+pub(crate) fn rename_error(dir: &Path, err: &std::io::Error) -> AppError {
+	if cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33)) {
+		AppError::coded(ErrorCode::FileInUse, dir.display().to_string())
+	} else {
+		AppError::storage(format!("{}: {err}", dir.display()))
+	}
+}
+
+fn recycle_logged(instances_dir: &Path, id: &str, delete: bin::Delete) {
+	match bin::recycle(instances_dir, id, delete) {
+		Ok(()) => log::info!("сборка {id}: папка в корзине"),
+		Err(err) => log::warn!("сборка {id}: корзина не приняла папку, повтор при запуске: {err}"),
+	}
+}
+
+/// Убирает то, что отдал [`Instances::take_leftovers`]. Долго на больших сборках — вызывать в фоне.
+pub fn remove_leftovers(instances_dir: &Path, leftovers: Vec<Leftover>, delete: bin::Delete) {
+	for leftover in leftovers {
+		match leftover {
+			Leftover::Recycle(id) => recycle_logged(instances_dir, &id, delete),
+			Leftover::Erase(path) => match std::fs::remove_dir_all(&path) {
+				Ok(()) => log::info!("дочищено: {}", path.display()),
+				Err(err) => log::warn!("не удалось дочистить {}: {err}", path.display()),
+			},
 		}
 	}
 }
@@ -1746,13 +1858,106 @@ mod tests {
 			leftover.join(FILE_NAME),
 		)
 		.unwrap();
-		let reloaded = Instances::load(layout);
+		let reloaded = Instances::load(layout.clone());
 		assert_eq!(reloaded.list().await.len(), 2);
 		let leftovers = reloaded.take_leftovers();
-		assert_eq!(leftovers, vec![leftover.clone()]);
+		assert_eq!(leftovers, vec![Leftover::Erase(leftover.clone())]);
 		assert!(reloaded.take_leftovers().is_empty());
-		remove_leftovers(leftovers);
+		let refuse: bin::Delete = |_| panic!("копия — не в корзину");
+		remove_leftovers(&layout.instances_dir(), leftovers, refuse);
 		assert!(!leftover.exists());
+	}
+
+	#[tokio::test]
+	async fn removal_past_bin_needs_consent() {
+		use crate::trash::NoRoom;
+		let dir = tempfile::tempdir().unwrap();
+		let layout = Layout::new(dir.path().to_path_buf());
+		let instances = Instances::load(layout.clone());
+		let a = instances
+			.create("a", "1.20.1", vanilla(), None, None)
+			.await
+			.unwrap();
+		instances.check_bin(&a.id, |_, _| Ok(())).await.unwrap();
+		let full: crate::trash::Room = |_, _| Err(NoRoom::TooLarge);
+		let err = instances.check_bin(&a.id, full).await.unwrap_err();
+		assert_eq!(err.code, ErrorCode::TrashUnavailable);
+		assert_eq!(err.details.as_deref(), Some("too_large"));
+		assert_eq!(instances.list().await.len(), 1);
+		assert!(layout.game_dir(&a.id).is_dir());
+		assert_eq!(
+			instances.check_bin("none", full).await.unwrap_err().code,
+			ErrorCode::InstanceNotFound
+		);
+		instances.begin_run(&a.id, "acc").unwrap();
+		assert_eq!(
+			instances.check_bin(&a.id, full).await.unwrap_err().code,
+			ErrorCode::InstanceBusy
+		);
+		instances.end_run(&a.id, "acc");
+		instances.remove(&a.id).await.unwrap();
+		assert!(instances.list().await.is_empty());
+
+		// Недоудалённая: корзина отказала — папка остаётся.
+		let b = instances
+			.create("b", "1.20.1", vanilla(), None, None)
+			.await
+			.unwrap();
+		let parked = instances.park(&b.id, TRASH_PREFIX).await.unwrap();
+		let leftovers = vec![Leftover::Recycle(b.id.clone())];
+		let refuse: bin::Delete = |_| Err(std::io::Error::other("не поместится"));
+		remove_leftovers(&layout.instances_dir(), leftovers, refuse);
+		assert!(parked.join("minecraft").is_dir());
+	}
+
+	#[tokio::test]
+	async fn recycle_goes_to_bin_and_survives_restart() {
+		let dir = tempfile::tempdir().unwrap();
+		let layout = Layout::new(dir.path().to_path_buf());
+		let instances = Instances::load(layout.clone());
+		let root = layout.instances_dir();
+		let a = instances
+			.create("Моя/сборка", "1.20.1", vanilla(), None, None)
+			.await
+			.unwrap();
+
+		// Открытый файл: понятная ошибка, сборка цела.
+		#[cfg(windows)]
+		{
+			let held = std::fs::File::open(layout.instance_dir(&a.id).join(FILE_NAME)).unwrap();
+			let err = instances
+				.recycle(&a.id, |_| panic!("занятая сборка"))
+				.await
+				.unwrap_err();
+			assert_eq!(err.code, ErrorCode::FileInUse);
+			drop(held);
+			assert_eq!(instances.list().await.len(), 1);
+			assert!(layout.game_dir(&a.id).is_dir());
+		}
+
+		// Лаунчер закрылся, не дойдя до корзины: следующий запуск отправляет папку туда же.
+		instances.park(&a.id, TRASH_PREFIX).await.unwrap();
+		assert!(instances.list().await.is_empty());
+		let reloaded = Instances::load(layout.clone());
+		assert!(reloaded.list().await.is_empty());
+		let leftovers = reloaded.take_leftovers();
+		assert_eq!(leftovers, vec![Leftover::Recycle(a.id.clone())]);
+		// «Корзина» — соседняя папка.
+		let to_bin: bin::Delete = |p| {
+			let bin = p.parent().unwrap().parent().unwrap().join("bin");
+			std::fs::create_dir_all(&bin)?;
+			std::fs::rename(p, bin.join(p.file_name().unwrap()))
+		};
+		remove_leftovers(&root, leftovers, to_bin);
+		let folder = format!("Моя_сборка ({})", a.id);
+		let binned = dir.path().join("bin").join(&folder);
+		assert!(binned.join("minecraft").is_dir());
+		assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+		// Восстановили из корзины — сборка снова в списке.
+		std::fs::rename(&binned, root.join(&folder)).unwrap();
+		let restored = Instances::load(layout.clone());
+		assert_eq!(restored.get(&a.id).await.unwrap().name, a.name);
 	}
 
 	#[tokio::test]

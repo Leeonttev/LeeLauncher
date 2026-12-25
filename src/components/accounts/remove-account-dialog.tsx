@@ -1,17 +1,6 @@
-import { LoaderCircle } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { QuestionDialog } from "@/components/question-dialog";
 import {
 	applyAccountsState,
 	closeRemoveAccountDialog,
@@ -21,6 +10,7 @@ import {
 } from "@/lib/accounts";
 import { accountsApi } from "@/lib/api";
 import { errorText, toAppError } from "@/lib/errors";
+import { toast } from "@/lib/toast";
 
 export function RemoveAccountDialog() {
 	const { t } = useTranslation();
@@ -45,41 +35,20 @@ export function RemoveAccountDialog() {
 	};
 
 	return (
-		<AlertDialog
+		<QuestionDialog
 			open={remove.open}
-			onOpenChange={(open) => {
-				if (!open && !busy) closeRemoveAccountDialog();
-			}}
-		>
-			<AlertDialogContent
-				className="max-w-[400px] gap-6 sm:max-w-[400px] data-[size=default]:sm:max-w-[400px]"
-				onCloseAutoFocus={restoreDialogFocus}
-				onEscapeKeyDown={(e) => busy && e.preventDefault()}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle className="break-words">
-						{t("accounts.remove.title", { username: account.username })}
-					</AlertDialogTitle>
-					<AlertDialogDescription asChild>
-						<div className="flex flex-col gap-2 text-sm text-muted-foreground">
-							<p>
-								{account.kind === "microsoft"
-									? t("accounts.remove.descriptionMicrosoft")
-									: t("accounts.remove.descriptionOffline")}
-							</p>
-						</div>
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus disabled={busy}>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button variant="destructive" disabled={busy} onClick={() => void confirm()}>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{t("accounts.remove.confirm")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+			onClose={closeRemoveAccountDialog}
+			onCloseAutoFocus={restoreDialogFocus}
+			title={t("accounts.remove.title", { username: account.username })}
+			description={
+				account.kind === "microsoft"
+					? t("accounts.remove.descriptionMicrosoft")
+					: t("accounts.remove.descriptionOffline")
+			}
+			confirm={t("accounts.remove.confirm")}
+			destructive
+			busy={busy}
+			onConfirm={() => void confirm()}
+		/>
 	);
 }

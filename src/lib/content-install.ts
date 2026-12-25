@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
 	catalogApi,
 	contentApi,
@@ -20,15 +20,21 @@ import {
 import {
 	checkContentUpdates,
 	fileRef,
-	findProjectItem,
 	getContentCache,
 	loadContent,
 	uniqueFailures,
 	type InstanceContent,
 } from "@/lib/content";
-import { addDownload, getDownloads, isDone, subscribeDownloads, type DownloadsStore } from "@/lib/downloads";
+import {
+	addDownload,
+	getDownloads,
+	isDone,
+	onTaskGone,
+	subscribeDownloads,
+	type DownloadsStore,
+} from "@/lib/downloads";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
-import { SOURCE_NAMES } from "@/lib/catalog";
+import { SOURCE_NAMES, instanceLoaders } from "@/lib/catalog";
 import { formatList } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
 import { getInstances, statusOf, type InstancesStore } from "@/lib/instances";
@@ -129,8 +135,14 @@ function requestOf(target: InstallTarget, optional?: string[]): InstallRequest {
 	};
 }
 
+type TrackInfo = { instanceId: string; title: string; key: string };
+
+function toastKey(key: string) {
+	return `content:${key}`;
+}
+
 /* Задачи загрузок, запущенные отсюда: по их завершению — тосты. */
-const tracked = new Map<string, { instanceId: string; title: string }>();
+const tracked = new Map<string, TrackInfo>();
 let trackingStarted = false;
 
 function ensureTracking() {
@@ -153,34 +165,36 @@ function gameRunning(instanceId: string) {
 	return instance ? statusOf(instance, store) === "running" : false;
 }
 
-function onTaskDone(download: Download, info: { instanceId: string; title: string }) {
+function onTaskDone(download: Download, info: TrackInfo) {
 	void loadContent(info.instanceId);
 	if (download.state === "failed") {
-		toast.error(errorText(download.error ?? toAppError(null)), {
+		const shown = toast.error(errorText(download.error ?? toAppError(null)), {
+			key: toastKey(info.key),
+			sticky: true,
 			action: {
 				label: i18n.t("catalog.install.retry"),
 				onClick: () => void retryTask(download.id, info),
 			},
 		});
+		onTaskGone(download.id, () => toast.clear(toastKey(info.key), shown));
 		return;
 	}
+	toast.clear(toastKey(info.key));
 	if (gameRunning(info.instanceId)) toast(i18n.t("catalog.install.restartHint", { title: info.title }));
 }
 
-async function retryTask(id: string, info: { instanceId: string; title: string }) {
+async function retryTask(id: string, info: TrackInfo) {
+	toast.clear(toastKey(info.key));
 	try {
-		const next = await downloadsApi.retry(id);
-		addDownload(next);
-		tracked.set(next.id, info);
+		startTracking(await downloadsApi.retry(id), info, id);
 	} catch (err) {
-		toast.error(errorText(toAppError(err)));
+		toast.error(errorText(toAppError(err)), { key: toastKey(info.key) });
 	}
 }
 
-function startTracking(download: Download, instanceId: string, title: string) {
+function startTracking(download: Download, info: TrackInfo, replaces?: string) {
 	ensureTracking();
-	addDownload(download);
-	const info = { instanceId, title };
+	addDownload(download, replaces);
 	// `downloads-changed` мог прийти раньше ответа команды — задача уже завершилась.
 	const current = getDownloads().items.find((d) => d.id === download.id);
 	if (current && isDone(current)) onTaskDone(current, info);
@@ -188,6 +202,7 @@ function startTracking(download: Download, instanceId: string, title: string) {
 }
 
 function begin(key: string, versionId: string | null) {
+	toast.clear(toastKey(key));
 	set({ pending: { ...ui.pending, [key]: { versionId } }, errors: without(ui.errors, key) });
 }
 
@@ -197,19 +212,23 @@ function failed(key: string, versionId: string | null, err: unknown, retry: () =
 		pending: without(ui.pending, key),
 		errors: { ...ui.errors, [key]: { error, versionId, retry } },
 	});
-	toast.error(errorText(error), { action: { label: i18n.t("catalog.install.retry"), onClick: retry } });
+	toast.error(errorText(error), {
+		key: toastKey(key),
+		sticky: true,
+		action: { label: i18n.t("catalog.install.retry"), onClick: retry },
+	});
 }
 
 /** `pass` — передать файлы «только с сайта» в сеанс: у `content_install` их ещё нет в ждущих. */
 function applyResult(
 	result: InstallResult,
-	instanceId: string,
-	title: string,
+	info: TrackInfo,
 	pass: boolean,
 	returnFocus?: HTMLElement | null,
 	targets: ContentItem[] = [],
 ) {
-	if (result.download) startTracking(result.download, instanceId, title);
+	const { instanceId } = info;
+	if (result.download) startTracking(result.download, info);
 	if (result.manual.length)
 		void openManualDialog(instanceId, pass ? result.manual : undefined, returnFocus);
 	else if (!result.download) {
@@ -279,7 +298,12 @@ async function runInstall(target: InstallTarget, optional?: string[], returnFocu
 	try {
 		const result = await catalogApi.install(target.instanceId, requestOf(target, optional));
 		set({ pending: without(ui.pending, key) });
-		applyResult(result, target.instanceId, target.project.title, true, returnFocus);
+		applyResult(
+			result,
+			{ instanceId: target.instanceId, title: target.project.title, key },
+			true,
+			returnFocus,
+		);
 	} catch (err) {
 		failed(key, versionId, err, () => void runInstall(target, optional));
 	}
@@ -357,7 +381,13 @@ export async function updateProjectItem(
 	try {
 		const result = await contentApi.update(instanceId, [fileRef(item)]);
 		set({ pending: without(ui.pending, key) });
-		applyResult(result, instanceId, item.project?.title ?? item.file, false, returnFocus, [item]);
+		applyResult(
+			result,
+			{ instanceId, title: item.project?.title ?? item.file, key },
+			false,
+			returnFocus,
+			[item],
+		);
 	} catch (err) {
 		failed(key, versionId, err, () => void updateProjectItem(instanceId, item, returnFocus));
 	}
@@ -378,8 +408,7 @@ export async function updateAllContent(instanceId: string, returnFocus?: HTMLEle
 		set({ pending: without(ui.pending, key) });
 		applyResult(
 			result,
-			instanceId,
-			result.download?.content?.projectTitle ?? "",
+			{ instanceId, title: result.download?.content?.projectTitle ?? "", key },
 			false,
 			returnFocus,
 			targets,
@@ -430,12 +459,6 @@ export type InstallButtonState =
 
 export type Incompatibility = { kind: "needs_loader" } | { kind: "no_version"; target: string };
 
-/** Quilt читает и моды Fabric. */
-function modLoadersOf(instance: Instance): string[] {
-	if (instance.loader.kind === "quilt") return ["quilt", "fabric"];
-	return [instance.loader.kind];
-}
-
 /** Оценка по спискам проекта, без запроса к ядру; точный ответ — `install` в результатах поиска. */
 export function incompatibilityOf(
 	project: { type: ContentType; gameVersions?: string[]; loaders?: string[] },
@@ -447,7 +470,11 @@ export function incompatibilityOf(
 	if (versions.length && !versions.includes(instance.gameVersion))
 		return { kind: "no_version", target: instance.gameVersion };
 	const loaders = project.loaders ?? [];
-	if (project.type === "mod" && loaders.length && !modLoadersOf(instance).some((l) => loaders.includes(l)))
+	if (
+		project.type === "mod" &&
+		loaders.length &&
+		!instanceLoaders("mod", instance).some((l) => loaders.includes(l))
+	)
 		return { kind: "no_version", target: LOADER_NAMES[instance.loader.kind] };
 	return null;
 }
@@ -465,6 +492,16 @@ function incompatibleTarget(
 
 function projectIds(project: ProjectRef) {
 	return [project.id, ...(project.alsoOn ?? []).map((twin) => twin.id)];
+}
+
+/** Все файлы проекта в сборке, из любого каталога: датапак бывает в нескольких мирах. */
+export function projectItems(
+	content: InstanceContent | null | undefined,
+	project: ProjectRef,
+): ContentItem[] {
+	if (content?.status !== "ready") return [];
+	const ids = projectIds(project);
+	return content.items.filter((item) => item.project && ids.includes(item.project.id));
 }
 
 function activeTask(downloads: DownloadsStore, instanceId: string, projectId: string) {
@@ -510,16 +547,15 @@ export function installButtonState(args: {
 	const key = keyOf(instance.id, project.id);
 	const twins = project.alsoOn ?? [];
 	// Проект мог встать из другого каталога.
+	const items = projectItems(content, project);
 	const item =
-		findProjectItem(content, project.id) ??
-		twins.map((twin) => findProjectItem(content, twin.id)).find(Boolean) ??
-		null;
+		items.find((i) => i.update) ?? items.find((i) => i.project?.id === project.id) ?? items[0] ?? null;
 	const ready = content?.status === "ready";
 	// `version.installed` из списка версий после установки не перечитывается: верим ему, пока нет списка сборки.
 	const rowInstalled =
 		versionId !== undefined &&
 		project.type !== "world" &&
-		(item?.project?.versionId === versionId || (!ready && Boolean(args.versionInstalled)));
+		(items.some((i) => i.project?.versionId === versionId) || (!ready && Boolean(args.versionInstalled)));
 
 	const task = projectIds(project)
 		.map((id) => activeTask(downloads, instance.id, id))
@@ -568,7 +604,8 @@ export function installButtonState(args: {
 		return {
 			kind: "error",
 			error: failedDownload.error ?? toAppError(null),
-			retry: () => void retryTask(failedDownload.id, { instanceId: instance.id, title: project.title }),
+			retry: () =>
+				void retryTask(failedDownload.id, { instanceId: instance.id, title: project.title, key }),
 		};
 	}
 
@@ -580,7 +617,10 @@ export function installButtonState(args: {
 			return { kind: "incompatible", target: guess.kind === "needs_loader" ? null : guess.target };
 	}
 	if (project.siteOnly) return { kind: "siteOnly" };
+	// Что заменит датапак, зависит от мира: это видно в выборе мира.
 	const replaces =
-		versionId !== undefined && project.type !== "world" ? (item?.project?.versionNumber ?? null) : null;
+		versionId !== undefined && project.type !== "world" && project.type !== "datapack"
+			? (item?.project?.versionNumber ?? null)
+			: null;
 	return { kind: "install", replaces };
 }

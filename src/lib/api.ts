@@ -16,6 +16,8 @@ export const appWindow = {
 	toggleMaximize: (): Promise<void> => getCurrentWindow().toggleMaximize(),
 	close: (): Promise<void> => getCurrentWindow().close(),
 	isMaximized: (): Promise<boolean> => getCurrentWindow().isMaximized(),
+	onFocusChanged: (handler: (focused: boolean) => void): Promise<() => void> =>
+		getCurrentWindow().onFocusChanged(({ payload }) => handler(payload)),
 	onResized: (handler: () => void): Promise<() => void> => getCurrentWindow().onResized(handler),
 };
 
@@ -79,6 +81,14 @@ export type AccountsState = {
 export const LOGIN_STEPS = ["waiting_browser", "xbox", "minecraft", "profile"] as const;
 export type LoginStep = (typeof LOGIN_STEPS)[number];
 
+/** `key` и `texture` (весь скин, `data:`) есть только у `ready`. */
+export type AccountHead = {
+	accountId: string;
+	state: "ready" | "loading" | "unknown" | "default" | "unavailable";
+	key: string | null;
+	texture: string | null;
+};
+
 export const accountsApi = {
 	list: (): Promise<AccountsState> => command("accounts_list"),
 	/** Новый аккаунт становится активным. */
@@ -92,6 +102,11 @@ export const accountsApi = {
 	remove: (id: string): Promise<AccountsState> => command("account_remove", { id }),
 	onChanged: (handler: (state: AccountsState) => void): Promise<() => void> =>
 		subscribe("accounts-changed", handler),
+	/** Без ожидания сети: пока голова ищется, `state` — `loading`. */
+	heads: (): Promise<AccountHead[]> => command("account_heads"),
+	/** Только изменившиеся. */
+	onHeadsChanged: (handler: (heads: AccountHead[]) => void): Promise<() => void> =>
+		subscribe("accounts-heads-changed", handler),
 	onLoginProgress: (handler: (step: LoginStep) => void): Promise<() => void> =>
 		subscribe<{ step: LoginStep }>("account-login-progress", (payload) => handler(payload.step)),
 };
@@ -231,6 +246,13 @@ export type Instance = {
 	resolution: GameWindow | null;
 	installState: InstallState;
 	installed?: { versionId: string; javaMajor: number };
+	/**
+	 * Файлы неполные: первые три — при `failed`, `instance_install` продолжит работу.
+	 * `suspected` — модпак когда-то прервался, сборка может быть и `installed`. Старое ядро поле не присылает.
+	 */
+	unfinished?: "install" | "update" | "import" | "suspected" | null;
+	/** `token` архива, которого ждёт незаконченная установка; `null` — неизвестен или не нужен. */
+	packArchive?: string | null;
 	/** `null` — обычная сборка, не из модпака. */
 	modpack: ModpackLink | null;
 	/** Пока всегда `null`. */
@@ -270,7 +292,9 @@ export type InstallStage =
 	/** Модпак: распаковка `overrides`. */
 	| "overrides"
 	/** Обновление модпака с копией: копирование сборки. */
-	| "copying";
+	| "copying"
+	/** Экспорт: хеши файлов-ссылок и упаковка архива. */
+	| "packing";
 
 export type InstallProgress = {
 	instanceId: string;
@@ -429,7 +453,9 @@ export const instancesApi = {
 	update: (id: string, patch: InstancePatch): Promise<Instance> =>
 		command("instance_update", { id, patch }),
 	/** Папка сборки удаляется целиком, с мирами. */
-	remove: (id: string): Promise<void> => command("instance_remove", { id }),
+	/** `trash_unavailable` — спросить человека и повторить с `allowPermanent`. */
+	remove: (id: string, allowPermanent: boolean): Promise<void> =>
+		command("instance_remove", { id, allowPermanent }),
 	duplicate: (id: string, name: string): Promise<Instance> => command("instance_duplicate", { id, name }),
 	/** Совпала с другой группой — объединение. `storage` — часть сборок могла измениться: перечитайте список. */
 	renameGroup: (from: string, to: string): Promise<Instance[]> =>
@@ -485,7 +511,7 @@ export const javaApi = {
 		subscribe("java-install-progress", handler),
 };
 
-export type DownloadKind = "instance_install" | "java" | "content" | "modpack";
+export type DownloadKind = "instance_install" | "java" | "content" | "modpack" | "import" | "export";
 /** Отменённые задачи сразу убираются из списка. */
 export type DownloadState = "queued" | "running" | "finished" | "failed";
 
@@ -495,18 +521,25 @@ export type VersionChange = { gameVersion: string; loader: { kind: LoaderKind; v
 export type Download = {
 	id: string;
 	kind: DownloadKind;
-	/** `instance_install`, `content` и `modpack`. */
+	/** `instance_install`, `content`, `modpack` и `export`. */
 	instanceId?: string;
 	/** У `modpack` — `install` или `update`. */
 	mode?: InstallMode | "update";
 	/** `instance_install`: смена версии — какая версия ставится (и при повторе). */
 	change?: VersionChange;
-	/** `modpack`: название модпака (имя сборки — по `instanceId`). */
+	/** `modpack`: название модпака (имя сборки — по `instanceId`); `export` — «{name} {version}». */
 	title?: string;
+	/** `export`: готовый файл (ставится при успехе). */
+	outputPath?: string;
 	/** `modpack`: иконка модпака (у файла — `null`). */
 	iconUrl?: string | null;
 	/** `failed` — часть файлов не скачалась (повтор докачает только их), `manual` — ждут ручной загрузки. */
-	warnings?: { failed: { path: string; error: AppError }[]; manual?: ManualFile[] };
+	warnings?: {
+		failed: { path: string; error: AppError }[];
+		manual?: ManualFile[];
+		/** `export`: Modrinth не ответил, моды легли в архив целиком, а не ссылками. */
+		unlinked?: boolean;
+	};
 	content?: ContentDownload;
 	javaMajor?: number;
 	state: DownloadState;
@@ -518,7 +551,7 @@ export type Download = {
 	bytesDone: number;
 	/** Сколько надо скачать, без уже скачанного; `null` — пока неизвестно. Может уменьшаться при проверке файлов. */
 	bytesTotal: number | null;
-	/** `content` и этап `modpack_files`/`copying`: файлы. */
+	/** `content` и этапы `modpack_files`/`copying`/`packing`: файлы. */
 	filesDone?: number;
 	filesTotal?: number;
 	/** Этап `processors`: шаги. */
@@ -542,6 +575,8 @@ export const downloadsApi = {
 	/** Новая задача с теми же параметрами; старая строка убирается. */
 	retry: (id: string): Promise<Download> => command("download_retry", { id }),
 	dismiss: (id: string): Promise<void> => command("download_dismiss", { id }),
+	/** Показать готовый файл задачи (`outputPath`) в проводнике. */
+	reveal: (id: string): Promise<void> => command("download_reveal", { id }),
 	clear: (): Promise<void> => command("downloads_clear"),
 	onChanged: (handler: (downloads: Download[]) => void): Promise<() => void> =>
 		subscribe("downloads-changed", handler),
@@ -602,6 +637,18 @@ export const discordApi = {
 	status: (): Promise<DiscordStatus> => command("discord_status"),
 };
 
+/* Обратная связь */
+
+export type FeedbackKind = "bug" | "idea" | "other";
+
+export const feedbackApi = {
+	/** Сведения без личного. Прикладывать этот же текст: ядро ничего к нему не добавит. */
+	preview: (about: { instanceId?: string; accountId?: string; error?: string }): Promise<string> =>
+		command("feedback_preview", about),
+	send: (request: { kind: FeedbackKind; message: string; details?: string }): Promise<void> =>
+		command("feedback_send", request),
+};
+
 /* Обновление лаунчера */
 
 export type UpdateInfo = {
@@ -632,6 +679,50 @@ export type LastUpdate = {
 	updatedFrom: string;
 	version: string;
 	notes: string | null;
+};
+
+export type NewsKind = "release" | "snapshot" | "pre" | "rc";
+
+/** Чей текст и по какой лицензии. */
+export type NewsSource = { name: string; license: string; licenseUrl: string };
+
+export type NewsItem = {
+	version: string;
+	kind: NewsKind;
+	/** Заголовок Mojang: «Minecraft 26.5 Snapshot 1». */
+	title: string;
+	/** Название обновления: «Deep Freeze». */
+	name: string | null;
+	/** О чём обновление, парой слов. */
+	headline: string | null;
+	/** Unix, мс. */
+	date: number;
+	/** Вступление простым текстом; `null` — описания нет или его ещё не запрашивали. */
+	summary: string | null;
+	/** `null` вместе с `summary`. */
+	summarySource: NewsSource | null;
+	imageUrl: string | null;
+	/** Статья о версии на вики того же языка; есть вместе с `summary`. */
+	wikiUrl: string | null;
+};
+
+export type NewsList = {
+	/** От новых к старым. */
+	items: NewsItem[];
+	/** Версии с описанием, по порядку показа. */
+	featured: string[];
+	/** Не все описания успели прийти: повтор может дать больше. */
+	partial: boolean;
+	/** Все версии Java Edition на вики. */
+	allVersionsUrl: string | null;
+	savedAt: number;
+	/** Свежий список не получен, это сохранённый. */
+	offline: boolean;
+};
+
+export const newsApi = {
+	/** По убыванию даты. `count` — у скольких новостей нужно описание. */
+	list: (lang: "ru" | "en", count: number): Promise<NewsList> => command("news_list", { lang, count }),
 };
 
 export const updatesApi = {
@@ -1090,8 +1181,9 @@ export const catalogApi = {
 		source?: ContentSource;
 		instanceId?: string;
 		projectType?: CatalogProjectType;
+		world?: string;
 	}): Promise<Project> => command("catalog_project", args),
-	/** Новые первыми, без `changelog`; при `instanceId` — `installed`. */
+	/** Новые первыми, без `changelog`; при `instanceId` — `installed`, с `world` — только в этом мире. */
 	versions: (args: {
 		projectId: string;
 		source?: ContentSource;
@@ -1099,6 +1191,7 @@ export const catalogApi = {
 		loader?: string;
 		channel?: VersionChannel;
 		instanceId?: string;
+		world?: string;
 	}): Promise<ContentVersion[]> => command("catalog_versions", args),
 	/** С `changelog`. */
 	version: (versionId: string, source?: ContentSource): Promise<ContentVersion> =>
@@ -1119,9 +1212,9 @@ export const contentApi = {
 		command("instance_content_updates", { id, force }),
 	toggle: (id: string, item: FileRef, enabled: boolean): Promise<ContentItem> =>
 		command("instance_content_toggle", { id, item, enabled }),
-	/** В корзину; пропавшие пропускаются. */
-	remove: (id: string, files: FileRef[]): Promise<void> =>
-		command("instance_content_remove", { id, files }),
+	/** Пропавшие пропускаются. `trash_unavailable` — спросить человека и повторить с `allowPermanent`. */
+	remove: (id: string, files: FileRef[], allowPermanent: boolean): Promise<void> =>
+		command("instance_content_remove", { id, files, allowPermanent }),
 	/** Без `files` — всё с обновлением. Обновления «только с сайта» ядро сразу кладёт в ждущие сборки. */
 	update: (id: string, files?: FileRef[]): Promise<InstallResult> =>
 		command("instance_content_update", { id, files }),
@@ -1138,8 +1231,9 @@ export const contentApi = {
 		}),
 	/** Последние сыгранные первыми. */
 	worlds: (id: string): Promise<World[]> => command("instance_worlds", { id }),
-	removeWorld: (id: string, folder: string): Promise<void> =>
-		command("instance_world_remove", { id, folder }),
+	/** `trash_unavailable` — спросить человека и повторить с `allowPermanent`. */
+	removeWorld: (id: string, folder: string, allowPermanent: boolean): Promise<void> =>
+		command("instance_world_remove", { id, folder, allowPermanent }),
 	/** Новые первыми; `limit` по умолчанию 60 (до 200). Разрешает папку скриншотов для `assetUrl`. */
 	screenshots: (
 		id: string,
@@ -1150,8 +1244,9 @@ export const contentApi = {
 	/** Картинкой в буфер обмена. */
 	copyScreenshot: (id: string, file: string): Promise<void> =>
 		command("instance_screenshot_copy", { id, file }),
-	removeScreenshot: (id: string, file: string): Promise<void> =>
-		command("instance_screenshot_remove", { id, file }),
+	/** `trash_unavailable` — спросить человека и повторить с `allowPermanent`. */
+	removeScreenshot: (id: string, file: string, allowPermanent: boolean): Promise<void> =>
+		command("instance_screenshot_remove", { id, file, allowPermanent }),
 	/** Открыть `logs/latest.log` программой по умолчанию. */
 	openLogFile: (id: string): Promise<void> => command("instance_log_file", { id }),
 	logsList: (id: string): Promise<LogFile[]> => command("instance_logs_list", { id }),
@@ -1303,6 +1398,76 @@ export const modpackApi = {
 		subscribe("modpack-inspect-progress", handler),
 };
 
+/* Экспорт сборки в `.mrpack` */
+
+export const EXPORT_CATEGORIES = [
+	"mods",
+	"config",
+	"saves",
+	"resourcepacks",
+	"shaderpacks",
+	"screenshots",
+	"options",
+	"servers",
+	"other",
+] as const;
+export type ExportCategory = (typeof EXPORT_CATEGORIES)[number];
+
+export type ExportCategoryInfo = {
+	category: ExportCategory;
+	/** Включённые: войдут файлами в `overrides/`. */
+	files: number;
+	bytes: number;
+	/** Войдут ссылками на Modrinth. */
+	linked: number;
+	linkedBytes: number;
+	/** Выключенные (`.disabled`): войдут, только если выбран и `includeDisabled`. */
+	disabled: number;
+	disabledBytes: number;
+};
+
+export type EmbeddedFile = {
+	/** От папки игры: `mods/x.jar`. */
+	path: string;
+	size: number;
+	/** `null` — добавлен вручную. */
+	source: ContentSource | null;
+};
+
+export type ExportPreview = {
+	/** Только непустые, в порядке `EXPORT_CATEGORIES`. */
+	categories: ExportCategoryInfo[];
+	defaultInclude: ExportCategory[];
+	/** Контент, которого нет на Modrinth: войдёт в архив целиком. */
+	embedded: EmbeddedFile[];
+	/** Выключенные файлы контента (`.disabled`). */
+	disabled: number;
+	disabledBytes: number;
+	/** Modrinth не ответил: всё войдёт файлами. */
+	offline: boolean;
+};
+
+export const exportApi = {
+	preview: (id: string): Promise<ExportPreview> => command("instance_export_preview", { id }),
+	/** Системное окно «Сохранить как»; `null` — закрыли. `instance_export` принимает только такой путь. */
+	pickPath: (args: {
+		id: string;
+		lang?: "ru" | "en";
+		name?: string;
+		version?: string;
+	}): Promise<string | null> => command("instance_export_pick_path", args),
+	/** Задача `export` в «Загрузках». */
+	start: (args: {
+		id: string;
+		name: string;
+		version: string;
+		summary?: string;
+		include: ExportCategory[];
+		includeDisabled?: boolean;
+		path: string;
+	}): Promise<Download> => command("instance_export", args),
+};
+
 /* Скины. Текстуры приходят как `data:`, скачивает их только ядро. */
 
 export type SkinModel = "classic" | "slim";
@@ -1409,8 +1574,9 @@ export const skinsApi = {
 	/** Системное окно выбора PNG; `null` — закрыли. */
 	pickFiles: (lang: "ru" | "en"): Promise<SkinsAdded | null> => command("skin_pick_files", { lang }),
 	update: (id: string, patch: SkinPatch): Promise<SkinEntry> => command("skin_update", { id, patch }),
-	/** Файл — в корзину, стираются запись и ключи этого скина. На профили не влияет: надетый виден из кэша. */
-	remove: (id: string): Promise<void> => command("skin_remove", { id }),
+	/** На профили не влияет: надетый виден из кэша. `trash_unavailable` — спросить человека и повторить с `allowPermanent`. */
+	remove: (id: string, allowPermanent: boolean): Promise<void> =>
+		command("skin_remove", { id, allowPermanent }),
 	reveal: (id: string): Promise<void> => command("skin_reveal", { id }),
 	/** Ядро различает отсутствие `capeId` и `null` по телу запроса: `changes` — только изменившееся. */
 	apply: (accountId: string, changes: SkinChanges, allowLosePrevious = false): Promise<SkinApplied> =>

@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Image, LoaderCircle, X, type LucideIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { onCoverButton } from "@/components/instances/play-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -52,6 +52,7 @@ export function ImageViewer({
 	onOpenChange,
 	actions,
 	returnFocus,
+	contentRef,
 }: {
 	items: ViewerItem[];
 	index: number;
@@ -60,6 +61,7 @@ export function ImageViewer({
 	onOpenChange: (open: boolean) => void;
 	actions?: ReactNode;
 	returnFocus?: HTMLElement | null;
+	contentRef?: Ref<HTMLDivElement>;
 }) {
 	const { t } = useTranslation();
 	const { reduceMotion } = useAppearance();
@@ -104,6 +106,7 @@ export function ImageViewer({
 		<DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
 			<DialogPrimitive.Portal>
 				<DialogPrimitive.Content
+					ref={contentRef}
 					aria-describedby={undefined}
 					className="fixed inset-x-0 top-14 bottom-0 z-50 bg-cover-scrim/92 text-on-cover outline-none select-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0"
 					onOpenAutoFocus={(event) => {

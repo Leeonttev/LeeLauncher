@@ -1,16 +1,20 @@
-import { Check, ChevronRight, Copy, ExternalLink, LoaderCircle } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, LoaderCircle } from "lucide-react";
 import { motion } from "motion/react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { AccountAvatar } from "@/components/accounts/account-avatar";
 import { ScreenHeader } from "@/components/accounts/screen-header";
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { CancelButton, LogBox, MainButton, Note, QuietButton } from "@/components/dialog-parts";
+import { DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { external, LOGIN_STEPS, type Account, type LoginStep } from "@/lib/api";
-import { errorText, type AppError } from "@/lib/errors";
+import type { AppError } from "@/lib/errors";
+import { LOGIN_ERROR_LINKS, loginErrorText } from "@/lib/microsoft-login";
 import { cn } from "@/lib/utils";
+
+/** Через столько без ответа подсказываем, где искать окно входа. */
+const BEHIND_HINT_MS = 5000;
 
 export function MicrosoftProgress({
 	step,
@@ -25,8 +29,13 @@ export function MicrosoftProgress({
 }) {
 	const { t } = useTranslation();
 	const current = LOGIN_STEPS.indexOf(step);
+	const [slow, setSlow] = useState(false);
+	useEffect(() => {
+		const timer = setTimeout(() => setSlow(true), BEHIND_HINT_MS);
+		return () => clearTimeout(timer);
+	}, []);
 	return (
-		<div>
+		<div className="flex flex-col gap-5">
 			<ScreenHeader
 				title={relogin ? t("accounts.relogin.title") : t("accounts.microsoft.title")}
 				description={
@@ -35,55 +44,32 @@ export function MicrosoftProgress({
 						: t("accounts.microsoft.description")
 				}
 			/>
-			<ol aria-live="polite" className="mx-auto flex w-fit flex-col">
+			<ol aria-live="polite" className="flex flex-col gap-3">
 				{LOGIN_STEPS.map((item, index) => {
 					const state = index < current ? "done" : index === current ? "current" : "next";
-					const last = index === LOGIN_STEPS.length - 1;
 					return (
 						<li
 							key={item}
 							aria-current={state === "current" ? "step" : undefined}
-							className={cn("relative flex items-start gap-3", !last && "pb-3.5")}
+							className={cn(
+								"flex items-start gap-3 text-sm/5",
+								state === "next" && "text-muted-foreground",
+							)}
 						>
 							<StepIcon state={state} />
-							{!last && (
-								<span
-									aria-hidden
-									className="absolute top-[22px] bottom-0.5 left-[9px] w-0.5 overflow-clip bg-border"
-								>
-									<motion.span
-										className="absolute inset-0 origin-top bg-primary"
-										initial={false}
-										animate={{ scaleY: state === "done" ? 1 : 0 }}
-										transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-									/>
-								</span>
-							)}
-							<span
-								className={cn(
-									"text-sm/5",
-									state === "current" && "font-medium text-foreground",
-									state === "done" && "text-foreground",
-									state === "next" && "text-muted-foreground",
-								)}
-							>
-								{t(`accounts.microsoft.step.${item}`)}
-							</span>
+							{t(`accounts.microsoft.step.${item}`)}
 						</li>
 					);
 				})}
 			</ol>
-			{step === "waiting_browser" && (
-				<p className="mt-5 text-center text-[13px]/[18px] text-muted-foreground">
-					{t("accounts.microsoft.behindHint")}
-				</p>
+			{slow && step === "waiting_browser" && (
+				<Note role="status">{t("accounts.microsoft.behindHint")}</Note>
 			)}
-			<div className="mt-6 flex justify-end gap-2">
-				<Button variant="outline" disabled={cancelling} onClick={onCancel}>
-					{cancelling && <LoaderCircle className="animate-spin" />}
+			<DialogFooter>
+				<MainButton autoFocus variant="secondary" busy={cancelling} onClick={onCancel}>
 					{t("common.cancel")}
-				</Button>
-			</div>
+				</MainButton>
+			</DialogFooter>
 		</div>
 	);
 }
@@ -95,7 +81,7 @@ function StepIcon({ state }: { state: "done" | "current" | "next" }) {
 				initial={{ opacity: 0 }}
 				animate={{ opacity: 1 }}
 				transition={{ duration: 0.15 }}
-				className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground"
+				className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-primary text-primary-foreground"
 			>
 				<Check className="size-3.5" strokeWidth={2.5} />
 			</motion.span>
@@ -108,7 +94,7 @@ function StepIcon({ state }: { state: "done" | "current" | "next" }) {
 			</span>
 		);
 	}
-	return <span className="size-5 shrink-0 rounded-full border border-input" />;
+	return <span className="size-5 shrink-0 rounded-sm bg-control-hover" />;
 }
 
 const AUTO_CLOSE_MS = 1500;
@@ -153,31 +139,28 @@ export function MicrosoftSuccess({
 	}, [containerRef]);
 
 	return (
-		<div className="flex flex-col items-center text-center">
-			<div className="flex max-w-full items-center justify-center gap-3">
-				<AccountAvatar account={account} size={40} surface="popover" />
-				<DialogTitle className="max-w-[260px] truncate">{account.username}</DialogTitle>
+		<div className="flex flex-col gap-5">
+			<div className="flex min-w-0 items-center gap-3">
+				<AccountAvatar account={account} size={40} surface="dialog" />
+				<div className="min-w-0">
+					<DialogTitle className="truncate">{account.username}</DialogTitle>
+					<DialogDescription className="text-[13px]/[18px]">
+						{`${t("accounts.kind.microsoft")} · ${
+							refreshed
+								? t("accounts.microsoft.success.refreshed")
+								: t("accounts.microsoft.success.added")
+						}`}
+					</DialogDescription>
+				</div>
 			</div>
-			<p className="mt-1 text-[13px]/[18px] text-muted-foreground">{t("accounts.kind.microsoft")}</p>
-			<DialogDescription className="mt-1 text-sm text-foreground">
-				{refreshed
-					? t("accounts.microsoft.success.refreshed")
-					: t("accounts.microsoft.success.added")}
-			</DialogDescription>
-			<Button autoFocus className="mt-6 w-full" onClick={onDone}>
-				{t("common.done")}
-			</Button>
+			<DialogFooter>
+				<Button autoFocus type="button" variant="secondary" onClick={onDone}>
+					{t("common.done")}
+				</Button>
+			</DialogFooter>
 		</div>
 	);
 }
-
-const ERROR_LINKS: Partial<Record<string, { url: string; label: "createXbox" | "buyMinecraft" }>> = {
-	no_xbox_account: { url: "https://www.xbox.com/live", label: "createXbox" },
-	no_minecraft: {
-		url: "https://www.minecraft.net/store/minecraft-java-bedrock-edition-pc",
-		label: "buyMinecraft",
-	},
-};
 
 export function MicrosoftError({
 	error,
@@ -189,79 +172,66 @@ export function MicrosoftError({
 	onRetry: () => void;
 }) {
 	const { t } = useTranslation();
-	const link = ERROR_LINKS[error.code];
+	const detailsId = useId();
+	const [open, setOpen] = useState(false);
+	const link = LOGIN_ERROR_LINKS[error.code];
 	return (
-		<div className="flex flex-col items-center">
-			<ScreenHeader
-				title={t("accounts.microsoft.error.title")}
-				description={
-					// Общий текст `rate_limited` — про запросы вообще; при входе — свой.
-					error.code === "rate_limited"
-						? t("accounts.microsoft.error.rateLimited")
-						: errorText(error)
-				}
-				flush
-			/>
-			{link && (
-				<Button
-					variant="outline"
-					size="sm"
-					className="mt-4"
-					onClick={() =>
-						void external.open(link.url).catch(() => toast.error(t("common.openLinkFailed")))
-					}
-				>
-					{t(`accounts.microsoft.error.${link.label}`)}
-					<ExternalLink />
-				</Button>
+		<div className="flex flex-col gap-5">
+			<ScreenHeader title={t("accounts.microsoft.error.title")} description={loginErrorText(error)} />
+			{(link || error.details) && (
+				<div className="flex flex-col gap-3">
+					<div className="flex flex-wrap items-center gap-2">
+						{link && (
+							<Button
+								type="button"
+								variant="secondary"
+								size="sm"
+								onClick={() =>
+									void external
+										.open(link.url)
+										.catch(() => toast.error(t("common.openLinkFailed")))
+								}
+							>
+								<ExternalLink />
+								{t(`accounts.microsoft.error.${link.label}`)}
+							</Button>
+						)}
+						{error.details && (
+							<QuietButton
+								aria-expanded={open}
+								aria-controls={open ? detailsId : undefined}
+								className={cn(!link && "-ml-2")}
+								onClick={() => setOpen((value) => !value)}
+							>
+								<ChevronRight
+									className={cn(
+										"transition-transform duration-(--duration-fast)",
+										open && "rotate-90",
+									)}
+								/>
+								{t("common.details")}
+							</QuietButton>
+						)}
+					</div>
+					{open && error.details && (
+						<div id={detailsId}>
+							<LogBox
+								title={t("common.detailsTitle")}
+								copy={error.details}
+								className="max-h-32"
+							>
+								{error.details}
+							</LogBox>
+						</div>
+					)}
+				</div>
 			)}
-			{error.details && <ErrorDetails details={error.details} />}
-			<div className="mt-6 flex w-full items-center justify-end gap-2">
-				<Button variant="ghost" onClick={onBack}>
-					{t("common.back")}
-				</Button>
-				<Button autoFocus onClick={onRetry}>
+			<DialogFooter>
+				<CancelButton onClick={onBack}>{t("common.back")}</CancelButton>
+				<MainButton autoFocus onClick={onRetry}>
 					{t("common.tryAgain")}
-				</Button>
-			</div>
+				</MainButton>
+			</DialogFooter>
 		</div>
-	);
-}
-
-function ErrorDetails({ details }: { details: string }) {
-	const { t } = useTranslation();
-	const [copied, setCopied] = useState(false);
-
-	useEffect(() => {
-		if (!copied) return;
-		const timer = setTimeout(() => setCopied(false), 1500);
-		return () => clearTimeout(timer);
-	}, [copied]);
-
-	const copy = () => {
-		navigator.clipboard.writeText(details).then(
-			() => setCopied(true),
-			() => toast.error(t("errors.fallback")),
-		);
-	};
-
-	return (
-		<Collapsible className="group/details mt-3 flex w-full flex-col items-center">
-			<CollapsibleTrigger asChild>
-				<Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-muted-foreground">
-					<ChevronRight className="transition-transform duration-(--duration-base) ease-out group-data-[state=open]/details:rotate-90" />
-					{t("common.details")}
-				</Button>
-			</CollapsibleTrigger>
-			<CollapsibleContent className="-mx-2 -mb-1.5 w-[calc(100%+1rem)] overflow-clip px-2 pb-1.5 data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
-				<pre className="mt-2 max-h-32 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs/[18px] break-all whitespace-pre-wrap select-text">
-					{details}
-				</pre>
-				<Button variant="ghost" size="sm" className="mt-2 -ml-2" onClick={copy}>
-					{copied ? <Check /> : <Copy />}
-					{copied ? t("common.copied") : t("common.copy")}
-				</Button>
-			</CollapsibleContent>
-		</Collapsible>
 	);
 }

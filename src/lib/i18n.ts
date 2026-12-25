@@ -81,11 +81,6 @@ export function setLanguage(language: Language) {
 	update({ language, resolvedLanguage: language });
 }
 
-/** Без сохранения выбора — для экрана первого запуска. */
-export function previewLanguage(language: Language) {
-	update({ language: state.language, resolvedLanguage: language });
-}
-
 function subscribe(listener: () => void) {
 	listeners.add(listener);
 	return () => listeners.delete(listener);

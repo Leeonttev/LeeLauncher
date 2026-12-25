@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
 	"account_login_microsoft_cancel",
 	"account_set_active",
 	"account_remove",
+	"account_heads",
 	"minecraft_versions",
 	"loader_game_versions",
 	"loader_versions",
@@ -33,6 +34,7 @@ const COMMANDS: &[&str] = &[
 	"download_retry",
 	"downloads_clear",
 	"download_dismiss",
+	"download_reveal",
 	"instance_launch",
 	"instance_kill",
 	"instance_log",
@@ -107,6 +109,9 @@ const COMMANDS: &[&str] = &[
 	"app_set_lang",
 	"discord_status",
 	"app_quit",
+	"news_list",
+	"feedback_preview",
+	"feedback_send",
 ];
 
 fn main() {

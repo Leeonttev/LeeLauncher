@@ -1,10 +1,12 @@
 import { AnimatePresence, motion } from "motion/react";
-import { lazy, Suspense, useEffect, useRef, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { AddAccountDialog } from "@/components/accounts/add-account-dialog";
 import { RemoveAccountDialog } from "@/components/accounts/remove-account-dialog";
+import { ContentVersionDialog } from "@/components/catalog/content-version-dialog";
 import { DepsDialog } from "@/components/catalog/deps-dialog";
 import { DropOverlay } from "@/components/drop-overlay";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { ExportDialog } from "@/components/export/export-dialog";
 import { useHistoryNavigation } from "@/hooks/use-history-navigation";
 import { useSettingsShortcut } from "@/hooks/use-settings-shortcut";
 import { ScrollContainerContext } from "@/components/layout/scroll-container";
@@ -84,10 +86,16 @@ const SCROLL_RESTORE_MS = 1000;
 
 /** Прокручиваются части страницы, а не холст. */
 function isFullHeight(route: RoutePath) {
-	return route === "/catalog" || route === "/skins" || route.startsWith("/settings");
+	return (
+		route.startsWith("/instances") ||
+		route.startsWith("/catalog") ||
+		route === "/skins" ||
+		route.startsWith("/settings") ||
+		route === "/whats-new"
+	);
 }
 
-/** Разделы настроек — одна страница: она не уходит и не появляется заново при смене раздела. */
+/** Блоки настроек — одна страница: при смене раздела она не появляется заново. */
 function pageKey(route: RoutePath) {
 	return route.startsWith("/settings") ? "/settings" : route;
 }
@@ -113,6 +121,13 @@ function restoreScroll(main: HTMLElement, top: number): () => void {
 	return stop;
 }
 
+/** Срабатывает до кадра, когда новая страница встала на место прежней. */
+function PageMounted({ onMount }: { onMount: () => void }) {
+	const callback = useRef(onMount);
+	useLayoutEffect(() => callback.current(), []);
+	return null;
+}
+
 export function AppShell() {
 	const { reduceMotion } = useAppearance();
 	const route = useRoute();
@@ -131,10 +146,13 @@ export function AppShell() {
 	const fullBleed =
 		route === "/" ||
 		route === "/skins" ||
-		route.startsWith("/instances/") ||
+		route.startsWith("/instances") ||
+		route.startsWith("/catalog") ||
 		route.startsWith("/settings") ||
 		route === "/whats-new";
 	const fullHeight = isFullHeight(route);
+	// Вид холста меняется вместе со страницей, а не с маршрутом: иначе уходящая страница сдвинулась бы.
+	const [shownFullHeight, setShownFullHeight] = useState(fullHeight);
 
 	useEffect(() => {
 		initAccounts();
@@ -179,13 +197,18 @@ export function AppShell() {
 				<main
 					ref={scrollRef}
 					className={cn(
-						// Место под полосу прокрутки занято всегда, чтобы ширина холста не прыгала между страницами.
-						"min-h-0 flex-1 [scrollbar-gutter:stable] bg-background",
-						fullHeight ? "overflow-hidden" : "overflow-y-auto",
+						"min-h-0 flex-1 bg-background",
+						// Место под полосу прокрутки занято всегда, `pr-page-end` его учитывает.
+						shownFullHeight ? "overflow-hidden" : "[scrollbar-gutter:stable] overflow-y-auto",
 					)}
 				>
 					{/* Сдвиг страницы при появлении не должен давать полосу прокрутки. */}
-					<div className={cn("flex flex-col overflow-clip", fullHeight ? "h-full" : "min-h-full")}>
+					<div
+						className={cn(
+							"flex flex-col overflow-clip",
+							shownFullHeight ? "h-full" : "min-h-full",
+						)}
+					>
 						<AnimatePresence mode="wait" onExitComplete={onPageExited}>
 							<motion.div
 								key={pageKey(route)}
@@ -198,9 +221,11 @@ export function AppShell() {
 								exit={{ opacity: 0, transition: { duration: 0.12, ease: easeOut } }}
 								className={cn(
 									"flex min-h-0 flex-1 flex-col",
-									!fullBleed && (fullHeight ? "px-8 pt-7" : "px-8 pt-7 pb-10"),
+									!fullBleed &&
+										(fullHeight ? "px-page pt-7" : "pt-7 pr-page-end pb-10 pl-page"),
 								)}
 							>
+								<PageMounted onMount={() => setShownFullHeight(fullHeight)} />
 								<ErrorBoundary>
 									<Page />
 								</ErrorBoundary>
@@ -214,11 +239,13 @@ export function AppShell() {
 				<InstanceDialogs />
 				<LaunchPickDialog />
 				<GroupDialogs />
+				<ContentVersionDialog />
 				<DepsDialog />
 				<InstallModpackDialog />
 				<UpdateModpackDialog />
 				<UnlinkModpackDialog />
 				<FailedFilesDialog />
+				<ExportDialog />
 				<ManualDialog />
 				<CoverEditorDialog />
 				<SkinDialogs />

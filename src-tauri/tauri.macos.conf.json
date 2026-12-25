@@ -16,7 +16,7 @@
 				"trafficLightPosition": { "x": 20, "y": 30 },
 				"transparent": false,
 				"visible": false,
-				"backgroundColor": "#111113",
+				"backgroundColor": "#121214",
 				"resizable": true,
 				"create": false
 			}

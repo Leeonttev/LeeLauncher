@@ -17,7 +17,7 @@ pub async fn account_add_offline(
 	username: String,
 ) -> Result<Account, AppError> {
 	let (account, state) = accounts.add_offline(&username).await?;
-	log::info!("добавлен офлайн-аккаунт {}", account.username);
+	log::info!("добавлен офлайн-аккаунт {}", account.id);
 	emit_changed(&app, &state);
 	Ok(account)
 }
@@ -60,7 +60,7 @@ pub async fn account_login_microsoft(
 		return Err(AppError::new(ErrorCode::Cancelled));
 	}
 	let (account, state) = accounts.upsert_microsoft(session).await?;
-	log::info!("вход Microsoft: успешно, {}", account.username);
+	log::info!("вход Microsoft: успешно, аккаунт {}", account.id);
 	emit_changed(&app, &state);
 	Ok(account)
 }
@@ -91,11 +91,13 @@ pub async fn account_remove(
 	app: AppHandle,
 	accounts: State<'_, Accounts>,
 	skins: State<'_, crate::skins::Skins>,
+	heads: State<'_, crate::skins::heads::Heads>,
 	id: String,
 ) -> Result<AccountsState, AppError> {
 	let state = accounts.remove(&id).await?;
 	log::info!("аккаунт {id} удалён");
 	emit_changed(&app, &state);
 	crate::skins::commands::forget_account(&app, &skins, &id).await;
+	heads.forget(&id).await;
 	Ok(state)
 }

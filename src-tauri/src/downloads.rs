@@ -75,6 +75,9 @@ pub struct Warnings {
 	pub failed: Vec<FailedFile>,
 	/// Файлы «только с сайта», которые ещё ждут ручной загрузки.
 	pub manual: Vec<crate::content::manual::ManualFile>,
+	/// `export`: Modrinth не ответил, моды вошли файлами, а не ссылками.
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	pub unlinked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -496,7 +499,7 @@ impl Downloads {
 				percent
 					.or_else(|| {
 						(snap.bytes_total > 0)
-							.then(|| snap.bytes_done as f64 * 100.0 / snap.bytes_total as f64)
+							.then_some(snap.bytes_done as f64 * 100.0 / snap.bytes_total as f64)
 					})
 					.map(|p| p.clamp(0.0, 100.0))
 			};
@@ -639,6 +642,15 @@ impl Downloads {
 		});
 	}
 
+	/// Сборку отвязали от модпака: повторять его установку больше нельзя.
+	pub fn forget_packs(&self, instance_id: &str) {
+		self.remove_where(|e| {
+			e.task.state.is_done()
+				&& matches!(e.task.kind, DownloadKind::Modpack | DownloadKind::Import)
+				&& e.task.instance_id.as_deref() == Some(instance_id)
+		});
+	}
+
 	/// Дополняет задачу (предупреждения, путь готового файла) — до [`Self::finish`].
 	pub fn annotate(&self, id: &str, change: impl FnOnce(&mut Download)) {
 		let mut inner = self.lock();
@@ -662,7 +674,7 @@ impl Downloads {
 				&& !w.manual.is_empty()
 			{
 				w.manual.clear();
-				if w.failed.is_empty() {
+				if w.failed.is_empty() && !w.unlinked {
 					e.task.warnings = None;
 				}
 				changed = true;
@@ -695,12 +707,25 @@ impl Downloads {
 		})
 	}
 
-	/// У сборки идёт установка или обновление модпака (или перенос): ставить контент нельзя.
+	/// У сборки идёт установка или обновление модпака, перенос или экспорт: менять контент нельзя.
 	pub fn has_active_pack(&self, instance_id: &str) -> bool {
 		self.lock().entries.iter().any(|e| {
-			matches!(e.task.kind, DownloadKind::Modpack | DownloadKind::Import)
-				&& !e.task.state.is_done()
+			matches!(
+				e.task.kind,
+				DownloadKind::Modpack | DownloadKind::Import | DownloadKind::Export
+			) && !e.task.state.is_done()
 				&& e.task.instance_id.as_deref() == Some(instance_id)
+		})
+	}
+
+	/// Идёт экспорт в этот файл (из любой сборки).
+	pub fn has_active_export_to(&self, path: &std::path::Path) -> bool {
+		self.lock().entries.iter().any(|e| {
+			!e.task.state.is_done()
+				&& matches!(&e.target, Target::Pack {
+					request: crate::modpacks::PackRequest::Export { path: p, .. },
+					..
+				} if crate::fs_util::same_path(p, path))
 		})
 	}
 
@@ -1031,6 +1056,52 @@ mod tests {
 		let t = d.get(&other).unwrap();
 		assert_eq!(t.speed, None);
 		assert_eq!((t.bytes_done, t.bytes_total), (0, Some(100)));
+	}
+
+	#[test]
+	fn export_target_and_warnings() {
+		let d = Downloads::default();
+		let dir = std::env::temp_dir();
+		let id = d.begin(
+			Target::Pack {
+				instance_id: "a".into(),
+				request: PackRequest::Export {
+					options: crate::modpacks::export::ExportOptions {
+						name: "X".into(),
+						version: "1".into(),
+						summary: None,
+						include: Vec::new(),
+						include_disabled: false,
+					},
+					path: dir.join("Pack.mrpack"),
+				},
+				info: PackTask {
+					action: PackAction::Export,
+					title: "X 1".into(),
+					icon_url: None,
+					launcher: None,
+				},
+			},
+			CancellationToken::new(),
+		);
+		assert!(d.has_active_export_to(&dir.join("Pack.mrpack")));
+		assert_eq!(
+			d.has_active_export_to(&dir.join("pack.MRPACK")),
+			cfg!(windows)
+		);
+		assert!(!d.has_active_export_to(&dir.join("Other.mrpack")));
+
+		let warn = |unlinked| Warnings {
+			failed: Vec::new(),
+			manual: Vec::new(),
+			unlinked,
+		};
+		d.annotate(&id, |t| t.warnings = Some(warn(true)));
+		let json = serde_json::to_value(d.get(&id).unwrap()).unwrap();
+		assert_eq!(json["warnings"]["unlinked"], true);
+		d.annotate(&id, |t| t.warnings = Some(warn(false)));
+		let json = serde_json::to_value(d.get(&id).unwrap()).unwrap();
+		assert!(json["warnings"].get("unlinked").is_none());
 	}
 
 	#[test]

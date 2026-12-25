@@ -3,74 +3,83 @@ import {
 	Ellipsis,
 	FolderOpen,
 	Globe,
-	LoaderCircle,
 	OctagonX,
 	Play,
+	Plus,
 	RotateCcw,
+	SearchX,
 	Trash2,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { CenteredState } from "@/components/centered-state";
+import { WorldIcon } from "@/components/home/home-worlds";
+import { InstancePanel, panelScroll } from "@/components/instances/instance-panel";
+import { MENU_PARTS, type MenuKind } from "@/components/menu-parts";
 import { SearchField } from "@/components/search-field";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { TrashDialog } from "@/components/trash-dialog";
 import { Button } from "@/components/ui/button";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuSeparator,
-	DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDelayedFlag } from "@/hooks/use-delayed-flag";
 import { usePendingAction } from "@/hooks/use-pending-action";
+import { useSavedScroll } from "@/hooks/use-saved-scroll";
+import { ariaSearchShortcuts, useSearchShortcut } from "@/hooks/use-search-shortcut";
+import { useAccounts } from "@/lib/accounts";
 import type { Instance, World } from "@/lib/api";
-import { SOURCE_NAMES } from "@/lib/catalog";
+import { openWorldsCatalog, SOURCE_NAMES, useSources, worldsSource } from "@/lib/catalog";
 import { errorText } from "@/lib/errors";
 import { formatAgo } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
-import { useAccounts } from "@/lib/accounts";
-import { copyStarting, launchInstance, openInstanceFolder, statusOf, useInstances } from "@/lib/instances";
+import { PANEL_PADDING, TOOLBAR, type InstanceLayout } from "@/lib/instance-layout";
+import { canEnterWorld, launchInstance, openInstanceFolder, statusOf, useInstances } from "@/lib/instances";
+import { ariaDeleteKey, isDeleteKey } from "@/lib/platform";
+import { titleIfTruncated } from "@/lib/truncate";
 import { cn } from "@/lib/utils";
 import { loadWorlds, removeWorld, useWorlds } from "@/lib/worlds";
-import { isDeleteKey } from "@/lib/platform";
 
 const SEARCH_FROM = 6;
+const ROW = { min: 64, max: 112 };
 
-export function WorldsTab({ instance }: { instance: Instance }) {
+export function WorldsTab({ instance, layout }: { instance: Instance; layout: InstanceLayout }) {
 	const { t } = useTranslation();
 	const worlds = useWorlds(instance.id);
 	const store = useInstances();
+	const accounts = useAccounts();
 	const status = statusOf(instance, store);
 	const running = status === "running" || status === "launching";
-	const accounts = useAccounts();
 	// Идущая сборка с 2+ аккаунтами: в мир можно зайти ещё одной копией (аккаунт — в окне запуска).
-	const canPlay =
-		status === "installed" ||
-		(status === "running" &&
-			accounts.status === "ready" &&
-			accounts.accounts.length >= 2 &&
-			!copyStarting(instance.id, store));
+	const canPlay = canEnterWorld(instance, accounts, store);
+	const canAdd = worldsSource(useSources().items) !== null;
 	const [query, setQuery] = useState("");
 	const [removing, setRemoving] = useState<World | null>(null);
+	const searchRef = useRef<HTMLInputElement>(null);
+	const scrollRef = useRef<HTMLDivElement>(null);
+	const panelRef = useRef<HTMLDivElement>(null);
+	const removedAt = useRef<number | null>(null);
 	const loading = !worlds || worlds.status === "loading";
 	const showSkeleton = useDelayedFlag(loading, 150);
 	const items = worlds?.status === "ready" ? worlds.items : [];
+	const searchable = items.length >= SEARCH_FROM;
+	const needle = searchable ? query.trim().toLocaleLowerCase() : "";
+	const area = layout.main.height - 2 * PANEL_PADDING - TOOLBAR;
+	const fit = Math.floor(area / Math.max(1, items.length));
+	const rowHeight = Math.max(ROW.min, Math.min(ROW.max, fit));
 
-	const openSaves = () => void openInstanceFolder(instance.id, "saves");
+	useSearchShortcut(searchRef, searchable);
+	useSavedScroll(scrollRef, instance.id, "worlds", items.length > 0);
+
+	const add = canAdd && (
+		<Button variant="outline" onClick={() => openWorldsCatalog(instance.id)}>
+			<Plus />
+			{t("content.add")}
+		</Button>
+	);
 
 	let body: ReactNode;
-	if (worlds?.status === "error") {
+	if (worlds?.status === "error")
 		body = (
 			<CenteredState
 				icon={OctagonX}
@@ -86,9 +95,8 @@ export function WorldsTab({ instance }: { instance: Instance }) {
 				}
 			/>
 		);
-	} else if (loading) {
-		body = showSkeleton ? <WorldsSkeleton /> : null;
-	} else if (!items.length) {
+	else if (loading) body = showSkeleton && <WorldsSkeleton />;
+	else if (!items.length)
 		body = (
 			<CenteredState
 				icon={Globe}
@@ -96,68 +104,115 @@ export function WorldsTab({ instance }: { instance: Instance }) {
 				title={t("worlds.empty.title")}
 				description={t("worlds.empty.description")}
 				action={
-					status === "installed" && (
-						<Button
-							variant="outline"
-							onClick={(e) => void launchInstance(instance.id, e.currentTarget)}
-						>
-							<Play fill="currentColor" />
-							{t("instance.play")}
-						</Button>
+					(status === "installed" || canAdd) && (
+						<>
+							{status === "installed" && (
+								<Button
+									variant="outline"
+									onClick={(e) => void launchInstance(instance.id, e.currentTarget)}
+								>
+									<Play fill="currentColor" />
+									{t("instance.play")}
+								</Button>
+							)}
+							{add}
+						</>
 					)
 				}
 			/>
 		);
-	} else {
-		const needle = query.trim().toLocaleLowerCase();
+	else {
 		const shown = needle
-			? items.filter(
-					(w) =>
-						w.name.toLocaleLowerCase().includes(needle) ||
-						w.folder.toLocaleLowerCase().includes(needle),
-				)
+			? items.filter((w) => [w.name, w.folder].some((s) => s.toLocaleLowerCase().includes(needle)))
 			: items;
-		body = shown.length ? (
-			<div className="mt-3">
-				{shown.map((world) => (
-					<WorldRow
-						key={world.folder}
-						instance={instance}
-						world={world}
-						canPlay={canPlay}
-						running={running}
-						onRemove={setRemoving}
-					/>
-				))}
-			</div>
-		) : (
-			<p className="py-10 text-center text-[13px]/[18px] text-muted-foreground">
-				{t("content.notFound")}
-			</p>
-		);
-	}
-
-	return (
-		<div className="flex flex-1 flex-col">
-			{items.length > 0 && (
-				<div className="flex items-center gap-3">
-					{items.length >= SEARCH_FROM && (
+		body = (
+			<>
+				<div className="mb-2 flex h-9 shrink-0 items-center justify-end gap-2">
+					{searchable && (
 						<SearchField
 							value={query}
 							onChange={setQuery}
 							placeholder={t("worlds.search")}
-							className="w-65"
+							inputRef={searchRef}
+							keyShortcuts={ariaSearchShortcuts}
+							className="min-w-0 flex-1"
 						/>
 					)}
-					<Button variant="outline" className="ml-auto" onClick={openSaves}>
+					<Button variant="outline" onClick={() => void openInstanceFolder(instance.id, "saves")}>
 						<FolderOpen />
 						{t("common.openFolder")}
 					</Button>
+					{add}
 				</div>
-			)}
-			{body}
-			<RemoveWorldDialog instanceId={instance.id} world={removing} onClose={() => setRemoving(null)} />
-		</div>
+				{shown.length ? (
+					<div ref={scrollRef} className={panelScroll}>
+						{shown.map((world) => (
+							<WorldLine
+								key={world.folder}
+								instance={instance}
+								world={world}
+								height={rowHeight}
+								narrow={layout.size === "s"}
+								canPlay={canPlay}
+								running={running}
+								onRemove={setRemoving}
+							/>
+						))}
+					</div>
+				) : (
+					<CenteredState
+						icon={SearchX}
+						heading="h2"
+						title={t("content.noResults")}
+						description={t("content.byQuery", { query: query.trim() })}
+						action={
+							<Button
+								variant="outline"
+								onClick={() => {
+									setQuery("");
+									searchRef.current?.focus();
+								}}
+							>
+								{t("instances.search.reset")}
+							</Button>
+						}
+					/>
+				)}
+			</>
+		);
+	}
+
+	return (
+		<InstancePanel layout={layout} aria-label={t("instance.tabs.worlds")}>
+			<div ref={panelRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+				{body}
+			</div>
+			<TrashDialog
+				open={removing !== null}
+				onClose={() => setRemoving(null)}
+				title={t("worlds.remove.title", { name: removing?.name ?? "" })}
+				description={t("worlds.remove.description")}
+				permanentDescription={t("worlds.remove.permanentDescription", { name: removing?.name ?? "" })}
+				remove={(allowPermanent) =>
+					removing
+						? removeWorld(instance.id, removing.folder, allowPermanent)
+						: Promise.resolve(null)
+				}
+				onRemoved={() => {
+					removedAt.current = items.findIndex((world) => world.folder === removing?.folder);
+				}}
+				onCloseAutoFocus={(event) => {
+					const index = removedAt.current;
+					if (index === null) return;
+					removedAt.current = null;
+					// Строка с фокусом пропала вместе с миром: фокус — на соседнюю.
+					event.preventDefault();
+					const rows = panelRef.current?.querySelectorAll("[data-world]");
+					const next = rows?.[Math.min(index, rows.length - 1)]?.querySelector("button");
+					(next ?? panelRef.current)?.focus();
+				}}
+			/>
+		</InstancePanel>
 	);
 }
 
@@ -170,190 +225,154 @@ function modeText(world: World) {
 	return parts.join(" · ");
 }
 
-function WorldRow({
-	instance,
-	world,
-	canPlay,
-	running,
-	onRemove,
-}: {
+type WorldLineProps = {
 	instance: Instance;
 	world: World;
+	height: number;
+	/** Когда играли — во второй строке. */
+	narrow: boolean;
 	canPlay: boolean;
 	running: boolean;
 	onRemove: (world: World) => void;
-}) {
-	const { t } = useTranslation();
-	const pending = usePendingAction();
-	const openFolder = () => void openInstanceFolder(instance.id, `saves/${world.folder}`);
+};
 
+function WorldLine({ instance, world, height, narrow, canPlay, running, onRemove }: WorldLineProps) {
+	const { t } = useTranslation();
+	const when = world.lastPlayedAt !== null ? formatAgo(world.lastPlayedAt) : "";
+	const line = world.damaged
+		? t("worlds.damaged")
+		: [modeText(world), narrow ? when : ""].filter(Boolean).join(" · ");
+	const menu = { instance, world, running, onRemove };
 	return (
-		<div
-			className="relative -mx-3 flex h-16 items-center gap-4 rounded-lg px-3 transition-colors duration-(--duration-base) ease-out hover:bg-accent"
-			onKeyDown={(event) => {
-				if (!isDeleteKey(event) || running) return;
-				if ((event.target as HTMLElement).closest("[role=menu]")) return;
-				event.preventDefault();
-				onRemove(world);
-			}}
-		>
-			{world.iconUrl ? (
-				<img
-					src={world.iconUrl}
-					alt=""
-					draggable={false}
-					className="size-12 shrink-0 rounded-lg bg-muted object-cover [image-rendering:pixelated]"
-				/>
-			) : (
-				<span
-					aria-hidden
-					className="flex size-12 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
-				>
-					<Globe />
-				</span>
-			)}
-			<div className="min-w-0 flex-1">
-				<p className="truncate text-sm/5 font-semibold">{world.name}</p>
-				<p
-					className={cn(
-						"flex items-center gap-1.5 text-[13px]/[18px]",
-						world.damaged ? "text-destructive" : "text-muted-foreground",
-					)}
-				>
-					{world.damaged && <OctagonX className="shrink-0" />}
-					<span className="truncate">{world.damaged ? t("worlds.damaged") : modeText(world)}</span>
-				</p>
-			</div>
-			<span className="w-45 shrink-0 truncate text-right text-[13px]/[18px] text-muted-foreground">
-				{world.lastPlayedAt !== null ? formatAgo(world.lastPlayedAt) : ""}
-			</span>
-			{world.quickPlay && !world.damaged && (
-				<Button
-					variant="outline"
-					size="sm"
-					aria-label={t("worlds.playAria", { name: world.name })}
-					aria-disabled={!canPlay || undefined}
-					className="shrink-0 aria-disabled:opacity-50"
-					onClick={(e) => {
-						if (canPlay)
-							void launchInstance(instance.id, e.currentTarget, { world: world.folder });
+		<ContextMenu>
+			<ContextMenuTrigger asChild>
+				<div
+					data-world
+					className="row-plate -mx-2 flex items-center gap-4 px-2"
+					style={{ height }}
+					onKeyDown={(event) => {
+						if (!isDeleteKey(event) || running) return;
+						if (!event.currentTarget.contains(event.target as Node)) return;
+						event.preventDefault();
+						onRemove(world);
 					}}
 				>
-					<Play fill="currentColor" />
-					{t("worlds.play")}
-				</Button>
-			)}
-			<Tooltip>
-				<TooltipTrigger asChild>
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						aria-label={t("common.openFolder")}
-						className="shrink-0"
-						onClick={openFolder}
-					>
-						<FolderOpen />
-					</Button>
-				</TooltipTrigger>
-				<TooltipContent>{t("common.openFolder")}</TooltipContent>
-			</Tooltip>
-			<DropdownMenu>
-				<DropdownMenuTrigger asChild>
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						aria-label={t("worlds.menuLabel", { name: world.name })}
-						className="shrink-0 aria-expanded:bg-accent"
-					>
-						<Ellipsis />
-					</Button>
-				</DropdownMenuTrigger>
-				<DropdownMenuContent align="end" onCloseAutoFocus={pending.onCloseAutoFocus}>
-					<DropdownMenuItem onSelect={openFolder}>
-						<FolderOpen />
-						{t("common.openFolder")}
-					</DropdownMenuItem>
-					<DropdownMenuItem
-						onSelect={() =>
-							void openInstanceFolder(instance.id, `saves/${world.folder}/datapacks`)
-						}
-					>
-						<Braces />
-						{t("worlds.datapacks")}
-					</DropdownMenuItem>
-					<DropdownMenuSeparator />
-					<DropdownMenuItem
-						variant="destructive"
-						disabled={running}
-						onSelect={() => pending.defer(() => onRemove(world))}
-					>
-						<Trash2 />
-						{t("common.remove")}
-					</DropdownMenuItem>
-				</DropdownMenuContent>
-			</DropdownMenu>
-		</div>
+					<WorldIcon world={world} size={height - 24} />
+					<div className="min-w-0 flex-1">
+						<h2 className="truncate text-base/5 font-semibold" onPointerEnter={titleIfTruncated}>
+							{world.name}
+						</h2>
+						<p
+							className={cn(
+								"mt-0.5 flex items-center gap-1.5 text-[13px]/[18px]",
+								world.damaged ? "text-destructive" : "text-muted-foreground",
+							)}
+						>
+							{world.damaged && <OctagonX className="shrink-0" />}
+							<span className="truncate" onPointerEnter={titleIfTruncated}>
+								{line}
+							</span>
+						</p>
+					</div>
+					{!narrow && (
+						<div className="w-[150px] shrink-0 text-right text-[13px]/[18px] text-muted-foreground">
+							<p className="truncate" onPointerEnter={titleIfTruncated}>
+								{when}
+							</p>
+							{world.version && <p className="truncate">{world.version}</p>}
+						</div>
+					)}
+					<div className="flex shrink-0 items-center gap-1">
+						{world.quickPlay && !world.damaged && (
+							<Button
+								variant="outline"
+								size="sm"
+								aria-label={t("worlds.playAria", { name: world.name })}
+								aria-keyshortcuts={ariaDeleteKey}
+								aria-disabled={!canPlay || undefined}
+								className="aria-disabled:cursor-default aria-disabled:opacity-45"
+								onClick={(e) => {
+									if (canPlay)
+										void launchInstance(instance.id, e.currentTarget, {
+											world: world.folder,
+										});
+								}}
+							>
+								<Play fill="currentColor" />
+								{t("worlds.play")}
+							</Button>
+						)}
+						<Tooltip>
+							<TooltipTrigger asChild>
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={`${t("common.openFolder")}: ${world.name}`}
+									onClick={() =>
+										void openInstanceFolder(instance.id, `saves/${world.folder}`)
+									}
+								>
+									<FolderOpen />
+								</Button>
+							</TooltipTrigger>
+							<TooltipContent>{t("common.openFolder")}</TooltipContent>
+						</Tooltip>
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label={t("worlds.menuLabel", { name: world.name })}
+								>
+									<Ellipsis />
+								</Button>
+							</DropdownMenuTrigger>
+							<WorldMenu kind="dropdown" {...menu} />
+						</DropdownMenu>
+					</div>
+				</div>
+			</ContextMenuTrigger>
+			<WorldMenu kind="context" {...menu} />
+		</ContextMenu>
 	);
 }
 
-function RemoveWorldDialog({
-	instanceId,
+function WorldMenu({
+	kind,
+	instance,
 	world,
-	onClose,
-}: {
-	instanceId: string;
-	world: World | null;
-	onClose: () => void;
-}) {
+	running,
+	onRemove,
+}: Pick<WorldLineProps, "instance" | "world" | "running" | "onRemove"> & { kind: MenuKind }) {
 	const { t } = useTranslation();
-	const [busy, setBusy] = useState(false);
-	const [shown, setShown] = useState<World | null>(world);
-	if (world && world !== shown) setShown(world);
-
-	const confirm = async () => {
-		if (!shown || busy) return;
-		setBusy(true);
-		const ok = await removeWorld(instanceId, shown.folder);
-		setBusy(false);
-		if (ok) onClose();
-	};
-
+	const { defer, onCloseAutoFocus } = usePendingAction();
+	const { Content, Item, Separator } = MENU_PARTS[kind];
+	const folder = `saves/${world.folder}` as const;
 	return (
-		<AlertDialog
-			open={world !== null}
-			onOpenChange={(open) => {
-				if (!open && !busy) onClose();
-			}}
-		>
-			<AlertDialogContent className="max-w-[400px] gap-6 sm:max-w-[400px] data-[size=default]:sm:max-w-[400px]">
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle className="break-words">
-						{t("worlds.remove.title", { name: shown?.name ?? "" })}
-					</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{t("worlds.remove.description")}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus disabled={busy}>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button variant="destructive" disabled={busy} onClick={() => void confirm()}>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{t("common.remove")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+		<Content onCloseAutoFocus={onCloseAutoFocus} {...(kind === "dropdown" && { align: "end" })}>
+			<Item onSelect={() => void openInstanceFolder(instance.id, folder)}>
+				<FolderOpen />
+				{t("common.openFolder")}
+			</Item>
+			<Item onSelect={() => void openInstanceFolder(instance.id, `${folder}/datapacks`)}>
+				<Braces />
+				{t("worlds.datapacks")}
+			</Item>
+			<Separator />
+			<Item variant="destructive" disabled={running} onSelect={() => defer(() => onRemove(world))}>
+				<Trash2 />
+				{t("common.remove")}
+			</Item>
+		</Content>
 	);
 }
 
 function WorldsSkeleton() {
 	return (
-		<div aria-busy className="mt-3">
+		<div aria-busy className="pt-11">
 			{Array.from({ length: 4 }, (_, i) => (
 				<div key={i} className="flex h-16 items-center gap-4">
-					<Skeleton className="size-12 rounded-lg" />
+					<Skeleton className="size-10 rounded-lg" />
 					<div className="flex flex-1 flex-col gap-1.5">
 						<Skeleton className="h-4 w-44" />
 						<Skeleton className="h-3 w-28" />

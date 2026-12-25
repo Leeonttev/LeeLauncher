@@ -2,6 +2,7 @@ import { useId, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { mainNav, settingsNav, type NavItem } from "@/components/layout/nav";
 import { SlidingMarker } from "@/components/sliding-marker";
+import { Kbd } from "@/components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { runningCopyCount, statusOf, useInstances } from "@/lib/instances";
 import { navigate, sectionOf, useRoute } from "@/lib/router";
@@ -27,9 +28,8 @@ function useInstancesActivity(): Activity {
 	};
 }
 
-const planckTransition = { type: "spring", stiffness: 500, damping: 40, mass: 0.8 } as const;
-
-const planckClass = "pointer-events-none absolute inset-x-3 bottom-0 z-20 h-0.5 rounded-t-[2px] bg-primary";
+const plateClass =
+	"pointer-events-none absolute inset-x-0 inset-y-2.5 -z-10 border border-transparent bg-sidebar-accent";
 
 function subscribeResize(listener: () => void) {
 	window.addEventListener("resize", listener);
@@ -65,14 +65,14 @@ function Tab({
 			aria-label={activity ? activity.label : undefined}
 			onClick={() => navigate(item.path)}
 			className={cn(
-				"relative flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-medium whitespace-nowrap transition-[color,background-color,scale] duration-(--duration-fast) ease-out hover:bg-sidebar-accent hover:text-foreground active:scale-[0.98]",
+				"relative flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-medium whitespace-nowrap transition-[color,background-color,scale] duration-(--duration-fast) ease-out hover:text-foreground active:scale-[0.98]",
 				titlebarClasses.tab,
-				active ? "text-foreground" : "text-muted-foreground",
+				active ? "text-foreground" : "text-muted-foreground hover:bg-sidebar-accent/60",
 			)}
 		>
 			<item.icon />
 			<span className={titlebarClasses.tabLabel}>{label}</span>
-			{activity && <span aria-hidden className="size-2 rounded-full bg-primary" />}
+			{activity && <span aria-hidden className="size-2 rounded-[3px] bg-primary" />}
 		</button>
 	);
 
@@ -84,14 +84,7 @@ function Tab({
 					{hint}
 				</TooltipContent>
 			</Tooltip>
-			{active && (
-				<SlidingMarker
-					group={group}
-					value={item.path}
-					className={planckClass}
-					transition={planckTransition}
-				/>
-			)}
+			{active && <SlidingMarker group={group} value={item.path} className={plateClass} radius={10} />}
 		</div>
 	);
 }
@@ -101,7 +94,7 @@ export function NavTabs() {
 	const { t } = useTranslation();
 	const route = sectionOf(useRoute());
 	const activity = useInstancesActivity();
-	// После «Настроек» планка появляется сразу на месте, а не прилетает от прошлой вкладки: новый `layoutId`.
+	// После «Настроек» плашка появляется сразу на месте, а не прилетает от прошлой вкладки: новый `layoutId`.
 	const hasActive = mainNav.some((item) => item.path === route);
 	const base = useId();
 	const [shown, setShown] = useState(hasActive);
@@ -115,7 +108,7 @@ export function NavTabs() {
 		<nav
 			aria-label={t("nav.label")}
 			data-tauri-drag-region
-			className="ml-2 flex h-full min-w-0 gap-0.5 overflow-clip px-1.5"
+			className="isolate ml-2 flex h-full min-w-0 gap-0.5 overflow-clip px-1.5"
 		>
 			{mainNav.map((item) => (
 				<Tab
@@ -146,7 +139,7 @@ export function SettingsButton() {
 					aria-keyshortcuts={ariaShortcut(",")}
 					onClick={() => navigate(settingsNav.path)}
 					className={cn(
-						"group/settings relative flex size-9 items-center justify-center rounded-full transition-[color,background-color,scale] duration-(--duration-fast) ease-out active:scale-[0.98]",
+						"group/settings relative flex size-9 items-center justify-center rounded-lg transition-[color,background-color,scale] duration-(--duration-fast) ease-out active:scale-[0.98]",
 						active
 							? "bg-sidebar-accent text-foreground"
 							: "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground",
@@ -157,20 +150,20 @@ export function SettingsButton() {
 						<span
 							aria-hidden
 							className={cn(
-								"absolute top-[3px] right-[3px] flex size-3 items-center justify-center rounded-full",
+								"absolute top-[3px] right-[3px] flex size-3 items-center justify-center rounded-[5px]",
 								active
 									? "bg-sidebar-accent"
 									: "bg-sidebar group-hover/settings:bg-sidebar-accent",
 							)}
 						>
-							<span className="size-2 rounded-full bg-primary" />
+							<span className="size-2 rounded-[3px] bg-primary" />
 						</span>
 					)}
 				</button>
 			</TooltipTrigger>
 			<TooltipContent side="bottom" sideOffset={6}>
 				{unseen ? t("nav.settingsNew", { version: whatsNew.current ?? "" }) : label}
-				<span className="ml-2 opacity-70">{shortcutLabel(",")}</span>
+				<Kbd className="ml-2">{shortcutLabel(",")}</Kbd>
 			</TooltipContent>
 		</Tooltip>
 	);

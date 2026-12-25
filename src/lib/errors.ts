@@ -34,6 +34,21 @@ function isCoverDetail(details: unknown): details is keyof typeof ru.errorDetail
 	return typeof details === "string" && Object.hasOwn(ru.errorDetails.cover, details);
 }
 
+/** Версию сборки сменили, и модпак к ней больше не подходит. */
+export function isVersionMismatch(error: AppError): boolean {
+	return error.details === "modpack_version_mismatch";
+}
+
+/** Записи о прерванном обновлении нет: продолжать нечего, версию выбирают заново. */
+export function isPendingLost(error: AppError): boolean {
+	return error.code === "not_installed" && error.details === "modpack_pending_lost";
+}
+
+/** Повторять нечего: установка уже закончена, задачи нет или сборку отвязали от модпака. */
+export function isNothingToRetry(error: AppError): boolean {
+	return error.code === "invalid_value" || error.code === "modpack_not_linked";
+}
+
 /** В компоненте вызывать вместе с `useTranslation()`, чтобы текст обновлялся при смене языка. */
 export function errorText(error: AppError): string {
 	// У «нет версии» ядро уточняет причину в `details`: ванильная сборка или модпак.
@@ -46,6 +61,14 @@ export function errorText(error: AppError): string {
 		return i18n.t("errorDetails.sourceDenied");
 	if (error.code === "invalid_name" && error.details === "skin") return i18n.t("errorDetails.skinName");
 	if (error.code === "java_invalid" && error.details === "rosetta") return i18n.t("errorDetails.rosetta");
+	if (error.code === "invalid_value" && error.details === "too_large")
+		return i18n.t("errorDetails.exportTooLarge");
+	if (error.code === "file_not_found" && error.details === "modpack_archive")
+		return i18n.t("errorDetails.modpackArchive");
+	if (isVersionMismatch(error)) return i18n.t("errorDetails.modpackVersionMismatch");
+	if (isPendingLost(error)) return i18n.t("errorDetails.modpackPendingLost");
+	if (error.code === "not_installed" && error.details === "modpack_pending")
+		return i18n.t("errorDetails.modpackPending");
 	if (error.code === "cover_rejected" && isCoverDetail(error.details))
 		return i18n.t(`errorDetails.cover.${error.details}`);
 	if (isKnownCode(error.code)) return i18n.t(`errors.${error.code}`);

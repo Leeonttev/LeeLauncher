@@ -1,20 +1,16 @@
-import { Info, OctagonX, TriangleAlert } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { OctagonX, RotateCcw } from "lucide-react";
+import { useContext, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { MemoryField } from "@/components/instances/memory-field";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import type { Settings } from "@/lib/api";
 import { formatMemory } from "@/lib/format";
-import {
-	defaultMemory,
-	initGameSettings,
-	reloadSettings,
-	updateSettings,
-	useGameSettings,
-} from "@/lib/game-settings";
+import { defaultMemory, reloadSettings, updateSettings, useGameSettings } from "@/lib/game-settings";
+import { cn } from "@/lib/utils";
 import { saveDiscord, useDiscordStatus } from "@/pages/settings/discord-status";
-import { SettingsItem, SettingsGroup, SettingsRows, SettingsSectionView } from "@/pages/settings/setting-row";
+import { SettingsItem } from "@/pages/settings/setting-row";
+import { SettingsViewContext } from "@/pages/settings/settings-view";
 
 type BooleanSetting = {
 	[K in keyof Settings]-?: NonNullable<Settings[K]> extends boolean ? K : never;
@@ -27,15 +23,15 @@ export function SettingSwitchRow({
 	title,
 	description,
 	details,
-	note,
+	offStatus,
 }: {
 	id: string;
 	setting: BooleanSetting;
 	title: string;
 	description: string;
 	details?: string;
-	/** Под пояснением, если переключатель выключен. */
-	note?: (checked: boolean) => ReactNode;
+	/** Вторая строка, пока выключено. */
+	offStatus?: ReactNode;
 }) {
 	const settings = useGameSettings().settings;
 	const [saving, setSaving] = useState(false);
@@ -47,31 +43,33 @@ export function SettingSwitchRow({
 			title={title}
 			description={description}
 			details={details}
-			note={ready ? note?.(checked) : undefined}
+			status={ready && !checked ? offStatus : undefined}
 		>
-			<Switch
-				id={id}
-				checked={checked}
-				disabled={!ready}
-				onCheckedChange={(next) => {
-					if (saving) return;
-					setSaving(true);
-					void updateSettings({ [setting]: next }).finally(() => setSaving(false));
-				}}
-			/>
+			{(describedBy) => (
+				<Switch
+					id={id}
+					aria-describedby={describedBy}
+					checked={checked}
+					disabled={!ready}
+					onCheckedChange={(next) => {
+						if (saving) return;
+						setSaving(true);
+						void updateSettings({ [setting]: next }).finally(() => setSaving(false));
+					}}
+				/>
+			)}
 		</SettingsItem>
 	);
 }
 
 export function SettingsLoadError() {
 	const { t } = useTranslation();
-	const settings = useGameSettings().settings;
-	if (settings.status !== "error") return null;
 	return (
-		<div className="mt-4 flex items-center gap-2">
+		<div role="alert" className="flex min-h-13 items-center gap-2">
 			<OctagonX className="shrink-0 text-destructive" />
-			<span className="text-[13px]/[18px]">{t("settings.game.loadFailed")}</span>
-			<Button variant="ghost" size="sm" onClick={reloadSettings}>
+			<span className="min-w-0 flex-1 text-sm/5">{t("settings.game.loadFailed")}</span>
+			<Button variant="outline" size="sm" onClick={reloadSettings}>
+				<RotateCcw />
 				{t("common.retry")}
 			</Button>
 		</div>
@@ -80,49 +78,46 @@ export function SettingsLoadError() {
 
 export function MemoryRow() {
 	const { t } = useTranslation();
+	const { roomy } = useContext(SettingsViewContext);
 	const game = useGameSettings();
 	const memory = defaultMemory(game);
 	const loaded =
 		game.settings.status === "ready" && game.memory.status !== "loading" && game.memory.status !== "idle";
 	const totalMb = loaded ? (game.memory.value?.totalMb ?? 0) : null;
-	const recommendedMb = game.memory.value?.recommendedMaxMb ?? null;
-	const tooMuch = memory && totalMb ? memory.maxMb > totalMb * 0.75 : false;
-
-	useEffect(() => initGameSettings(), []);
+	const recommendedMb = game.memory.value?.recommendedMaxMb ?? 0;
+	const total = totalMb ? formatMemory(totalMb) : null;
 
 	return (
 		<SettingsItem
 			titleId="settings-memory"
 			title={t("settings.game.memory.title")}
-			description={t("settings.game.memory.description")}
-			note={
-				tooMuch ? (
-					<p className="mt-1 flex items-center gap-1.5 text-xs/4 text-warning">
-						<TriangleAlert className="size-3.5 shrink-0" />
-						{t("settings.game.memory.tooMuch")}
-					</p>
-				) : totalMb && recommendedMb ? (
-					<p className="mt-1 text-xs/4 text-muted-foreground">
-						{t("settings.game.memory.hint", {
-							total: formatMemory(totalMb),
+			description={
+				total && recommendedMb
+					? t("settings.game.memory.description", {
+							total,
 							recommended: formatMemory(recommendedMb),
-						})}
-					</p>
-				) : null
+						})
+					: t("settings.game.memory.descriptionShort")
 			}
+			status={!roomy && total ? t("settings.game.memory.total", { total }) : undefined}
+			fluid
+			wrap
 		>
-			<MemoryField
-				compact
-				valueMb={memory?.maxMb ?? 2048}
-				totalMb={memory ? totalMb : null}
-				labelledBy="settings-memory"
-				hint=""
-				onCommit={(mb) =>
-					void updateSettings({
-						defaultMemory: { minMb: Math.min(memory?.minMb ?? 512, mb), maxMb: mb },
-					})
-				}
-			/>
+			{() => (
+				<div className={cn("py-1", roomy && "w-83")}>
+					<MemoryField
+						fluid
+						valueMb={memory?.maxMb ?? 2048}
+						totalMb={memory ? totalMb : null}
+						labelledBy="settings-memory"
+						onCommit={(mb) =>
+							updateSettings({
+								defaultMemory: { minMb: Math.min(memory?.minMb ?? 512, mb), maxMb: mb },
+							})
+						}
+					/>
+				</div>
+			)}
 		</SettingsItem>
 	);
 }
@@ -157,38 +152,31 @@ function useDiscordRows() {
 	return { unavailable, ready, presence, showInstance, notRunning };
 }
 
-function StatusNote({ children }: { children: ReactNode }) {
-	return (
-		<p className="mt-1 flex items-center gap-1.5 text-xs/4 text-muted-foreground">
-			<Info className="size-3.5 shrink-0" />
-			{children}
-		</p>
-	);
-}
-
 export function DiscordPresenceRow() {
 	const { t } = useTranslation();
 	const { unavailable, ready, presence, notRunning } = useDiscordRows();
-	useEffect(() => initGameSettings(), []);
 	return (
 		<SettingsItem
 			htmlFor="discord-presence"
 			title={t("settings.discord.presence.title")}
 			description={t("settings.discord.presence.description")}
-			note={
-				unavailable ? (
-					<StatusNote>{t("settings.discord.unavailable")}</StatusNote>
-				) : notRunning ? (
-					<StatusNote>{t("settings.discord.notRunning")}</StatusNote>
-				) : null
+			status={
+				unavailable
+					? t("settings.discord.unavailable")
+					: notRunning
+						? t("settings.discord.notRunning")
+						: undefined
 			}
 		>
-			<Switch
-				id="discord-presence"
-				checked={ready && presence}
-				disabled={!ready}
-				onCheckedChange={(checked) => void saveDiscord({ discordPresence: checked })}
-			/>
+			{(describedBy) => (
+				<Switch
+					id="discord-presence"
+					aria-describedby={describedBy}
+					checked={ready && presence}
+					disabled={!ready}
+					onCheckedChange={(checked) => void saveDiscord({ discordPresence: checked })}
+				/>
+			)}
 		</SettingsItem>
 	);
 }
@@ -202,34 +190,15 @@ export function DiscordShowInstanceRow() {
 			title={t("settings.discord.showInstance.title")}
 			description={t("settings.discord.showInstance.description")}
 		>
-			<Switch
-				id="discord-show-instance"
-				checked={ready && presence && showInstance}
-				disabled={!ready || !presence}
-				onCheckedChange={(checked) => void saveDiscord({ discordShowInstance: checked })}
-			/>
+			{(describedBy) => (
+				<Switch
+					id="discord-show-instance"
+					aria-describedby={describedBy}
+					checked={ready && presence && showInstance}
+					disabled={!ready || !presence}
+					onCheckedChange={(checked) => void saveDiscord({ discordShowInstance: checked })}
+				/>
+			)}
 		</SettingsItem>
-	);
-}
-
-export function GameSection({ headingId }: { headingId: string }) {
-	const { t } = useTranslation();
-	useEffect(() => initGameSettings(), []);
-	return (
-		<SettingsSectionView
-			id={headingId}
-			title={t("settings.sections.game.title")}
-			description={t("settings.sections.game.description")}
-		>
-			<SettingsLoadError />
-			<SettingsRows>
-				<MemoryRow />
-				<WindowBrandingRow />
-			</SettingsRows>
-			<SettingsGroup title={t("settings.discord.title")}>
-				<DiscordPresenceRow />
-				<DiscordShowInstanceRow />
-			</SettingsGroup>
-		</SettingsSectionView>
 	);
 }

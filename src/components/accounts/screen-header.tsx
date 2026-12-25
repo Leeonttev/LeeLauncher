@@ -1,21 +1,19 @@
-import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { cn } from "@/lib/utils";
+import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
+/** `quiet` — пояснение только для чтения с экрана: на виду и так всё понятно. */
 export function ScreenHeader({
 	title,
 	description,
-	flush,
+	quiet,
 }: {
 	title: string;
 	description: string;
-	flush?: boolean;
+	quiet?: boolean;
 }) {
 	return (
-		<div className={cn("flex flex-col items-center text-center", !flush && "mb-6")}>
+		<DialogHeader className="pr-0">
 			<DialogTitle>{title}</DialogTitle>
-			<DialogDescription className="mt-1 max-w-[340px] text-sm text-balance text-muted-foreground">
-				{description}
-			</DialogDescription>
-		</div>
+			<DialogDescription className={quiet ? "sr-only" : undefined}>{description}</DialogDescription>
+		</DialogHeader>
 	);
 }

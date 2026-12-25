@@ -1,24 +1,21 @@
-import { Footprints, Pause, RotateCcw } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { useTranslation } from "react-i18next";
-import { IdleAnimation, SkinViewer, WalkingAnimation, WaveAnimation } from "skinview3d";
-import cloudsDay from "@/assets/pixel/clouds-day.png";
-import cloudsNight from "@/assets/pixel/clouds-night.png";
+import {
+	useEffect,
+	useImperativeHandle,
+	useRef,
+	useState,
+	type KeyboardEvent,
+	type Ref,
+	type RefObject,
+} from "react";
+import { IdleAnimation, SkinViewer, WalkingAnimation } from "skinview3d";
 import mannequin from "@/assets/pixel/mannequin.png";
-import sparkleDayA from "@/assets/pixel/sparkle-day-a.png";
-import sparkleDayB from "@/assets/pixel/sparkle-day-b.png";
-import sparkleNightA from "@/assets/pixel/sparkle-night-a.png";
-import sparkleNightB from "@/assets/pixel/sparkle-night-b.png";
-import stageDay from "@/assets/pixel/stage-day.png";
-import stageNight from "@/assets/pixel/stage-night.png";
-import { onCoverButton } from "@/components/instances/play-button";
 import { SkinFlat } from "@/components/skins/skin-flat";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { SkinModel } from "@/lib/api";
 import { useAppearance } from "@/lib/appearance";
 import { useInstances } from "@/lib/instances";
 import { setSkinWalking, useSkins } from "@/lib/skins";
-import { cn } from "@/lib/utils";
+
+export type SkinStageHandle = { resetView: () => void };
 
 const START_ROTATION = -0.45;
 const YAW_STEP = (15 * Math.PI) / 180;
@@ -36,32 +33,6 @@ const IDLE_FPS = 30;
 const MOTION_FPS = 60;
 const MAX_FRAME_MS = 100;
 
-function PixelLayer({
-	src,
-	className,
-	width = 440,
-	height = 168,
-}: {
-	src: string;
-	className?: string;
-	width?: number;
-	height?: number;
-}) {
-	return (
-		<img
-			src={src}
-			alt=""
-			draggable={false}
-			width={width}
-			height={height}
-			className={cn(
-				"pointer-events-none max-w-none select-none [image-rendering:pixelated]",
-				className,
-			)}
-		/>
-	);
-}
-
 /**
  * `loadSkin(url)` у skinview3d применяет картинку, даже если её уже сменили, поэтому грузим сами и отдаём готовую.
  * Ждём `decode()`, а не `onload`: WebKit после `onload` может ещё не раскодировать картинку, и первый
@@ -78,72 +49,62 @@ function easeOut(t: number) {
 	return 1 - (1 - t) ** 3;
 }
 
-function StageButton({
-	label,
-	onClick,
-	children,
-}: {
-	label: string;
-	onClick: () => void;
-	children: ReactNode;
-}) {
-	return (
-		<Tooltip>
-			<TooltipTrigger asChild>
-				<button
-					type="button"
-					aria-label={label}
-					className={cn(onCoverButton, "size-8")}
-					onClick={onClick}
-				>
-					{children}
-				</button>
-			</TooltipTrigger>
-			<TooltipContent>{label}</TooltipContent>
-		</Tooltip>
-	);
+/** Плоская фигура крупнее всего, что помещается: масштаб только целый. */
+function useFlatScale(ref: RefObject<HTMLElement | null>, flat: boolean) {
+	const [scale, setScale] = useState<4 | 5 | 6 | 8>(8);
+	useEffect(() => {
+		const node = ref.current;
+		if (!node || !flat) return;
+		const observer = new ResizeObserver(([entry]) => {
+			const room = entry.contentRect.height / 32;
+			setScale(room >= 8 ? 8 : room >= 6 ? 6 : room >= 5 ? 5 : 4);
+		});
+		observer.observe(node);
+		return () => observer.disconnect();
+	}, [ref, flat]);
+	return scale;
 }
 
 /** Единственное место со `skinview3d`. Цикл кадров свой: у пакета он идёт с частотой монитора. */
 export function SkinStage({
+	ref,
 	texture,
 	model,
-	ariaLabel,
-	overlay,
-	center,
-	bottom,
-	onEscape,
-	celebration,
 	cape,
 	capeTurn,
+	opacity = 1,
+	maxHeight,
+	side,
+	ariaLabel,
+	onEscape,
+	onViewChange,
+	onFlat,
 }: {
+	ref: Ref<SkinStageHandle>;
 	/** `null` — манекен. */
 	texture: string | null;
 	model: SkinModel;
 	cape: string | null;
 	/** Растёт при выборе плаща: фигура один раз поворачивается спиной. */
 	capeTurn: number;
+	opacity?: number;
+	maxHeight: number;
+	/** Сторона плоской фигуры, когда 3D нет. */
+	side: "front" | "back";
 	ariaLabel: string;
-	/** Слева сверху: плашка статуса. */
-	overlay?: ReactNode;
-	/** По центру сцены: загрузка или ошибка без скина. */
-	center?: ReactNode;
-	/** Снизу по центру: «Вернуть» во время примерки. */
-	bottom?: ReactNode;
-	/** Esc на сцене; без обработчика клавиша не перехватывается. */
+	/** Esc на фигуре; без обработчика клавиша не перехватывается. */
 	onEscape?: () => void;
-	celebration: { seq: number } | null;
+	onViewChange: (changed: boolean) => void;
+	onFlat: () => void;
 }) {
-	const { t } = useTranslation();
 	const { reduceMotion } = useAppearance();
 	const { walking } = useSkins();
 	const { processes } = useInstances();
 	const gameRunning = Object.keys(processes).length > 0;
 	const [hidden, setHidden] = useState(() => document.hidden);
 	const [flat, setFlat] = useState(false);
-	const [side, setSide] = useState<"front" | "back">("front");
-	/** «Вернуть вид» видна, только когда вид меняли. */
-	const [viewChanged, setViewChanged] = useState(false);
+	const rootRef = useRef<HTMLDivElement>(null);
+	const flatScale = useFlatScale(rootRef, flat);
 	const hostRef = useRef<HTMLDivElement>(null);
 	const viewerRef = useRef<SkinViewer | null>(null);
 	const tweenRef = useRef<number | null>(null);
@@ -157,6 +118,17 @@ export function SkinStage({
 		return () => document.removeEventListener("visibilitychange", onChange);
 	}, []);
 
+	useEffect(() => {
+		if (flat) onFlat();
+		// Сообщаем один раз: обратно в 3D дороги нет.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [flat]);
+
+	const viewChangeRef = useRef(onViewChange);
+	useEffect(() => {
+		viewChangeRef.current = onViewChange;
+	});
+
 	/** В паузе кадров нет: всё, что меняет картинку, просит кадр само. */
 	const requestRender = () => {
 		const viewer = viewerRef.current;
@@ -169,6 +141,7 @@ export function SkinStage({
 		if (!host || flat) return;
 		const canvas = document.createElement("canvas");
 		canvas.className = "absolute bottom-0 left-0 block";
+		canvas.dataset.noSnow = "";
 		host.append(canvas);
 		const listeners = new AbortController();
 		let viewer: SkinViewer;
@@ -178,7 +151,7 @@ export function SkinStage({
 				width: Math.max(1, Math.floor(host.clientWidth)),
 				height: Math.max(1, Math.floor(host.clientHeight)),
 				fov: 35,
-				zoom: 0.82,
+				zoom: 0.92,
 				pixelRatio: "match-device",
 				renderPaused: true,
 			});
@@ -201,7 +174,7 @@ export function SkinStage({
 		controls.minDistance = MIN_DISTANCE;
 		controls.saveState();
 		// `start` — только от мыши и колеса, не от `reset()`.
-		controls.addEventListener("start", () => setViewChanged(true));
+		controls.addEventListener("start", () => viewChangeRef.current(true));
 		controls.addEventListener("change", () => {
 			const closeness = (maxDistance - viewer.camera.position.length()) / (maxDistance - MIN_DISTANCE);
 			viewer.playerWrapper.position.y = -HEAD_HEIGHT * Math.min(1, Math.max(0, closeness));
@@ -305,15 +278,11 @@ export function SkinStage({
 		};
 	}, [cape, flat]);
 
-	const waving = Boolean(celebration) && !reduceMotion;
-
 	useEffect(() => {
 		const viewer = viewerRef.current;
 		if (!viewer) return;
 		if (reduceMotion) {
 			viewer.animation = null;
-		} else if (waving) {
-			viewer.animation = new WaveAnimation();
 		} else if (walking) {
 			const walk = new WalkingAnimation();
 			walk.speed = WALK_SPEED;
@@ -322,9 +291,9 @@ export function SkinStage({
 			viewer.animation = new IdleAnimation();
 		}
 		if (viewer.renderPaused) viewer.render();
-	}, [reduceMotion, waving, walking, flat, celebration?.seq]);
+	}, [reduceMotion, walking, flat]);
 
-	const fps = waving || walking ? MOTION_FPS : IDLE_FPS;
+	const fps = walking ? MOTION_FPS : IDLE_FPS;
 
 	useEffect(() => {
 		const viewer = viewerRef.current;
@@ -381,7 +350,7 @@ export function SkinStage({
 		const viewer = viewerRef.current;
 		if (!viewer) return;
 		turnTo(viewer, START_ROTATION + Math.PI);
-		setViewChanged(true);
+		viewChangeRef.current(true);
 		// Поворот — только на новый выбор плаща.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [capeTurn]);
@@ -392,8 +361,10 @@ export function SkinStage({
 		viewer.controls.reset();
 		viewer.playerWrapper.position.y = 0;
 		turnTo(viewer, START_ROTATION);
-		setViewChanged(false);
+		viewChangeRef.current(false);
 	};
+
+	useImperativeHandle(ref, () => ({ resetView }));
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		if (event.code === "Escape" && onEscape) {
@@ -443,63 +414,28 @@ export function SkinStage({
 			default:
 				return;
 		}
-		if (event.code !== "Space") setViewChanged(true);
+		if (event.code !== "Space") viewChangeRef.current(true);
 		event.preventDefault();
 		requestRender();
 	};
 
 	return (
-		<div className="relative min-h-[280px] flex-1 overflow-clip rounded-2xl select-none">
-			<PixelLayer
-				src={stageDay}
-				width={440}
-				height={1600}
-				className="absolute bottom-0 left-[round(down,50%_-_220px,1px)] dark:hidden"
-			/>
-			<PixelLayer
-				src={stageNight}
-				width={440}
-				height={1600}
-				className="absolute bottom-0 left-[round(down,50%_-_220px,1px)] hidden dark:block"
-			/>
-			<div className="pointer-events-none absolute bottom-[240px] left-[round(down,50%_-_220px,1px)] h-[168px] w-[440px] overflow-clip">
-				<div className="px-clouds absolute inset-y-0 left-0 flex w-[880px]">
-					<PixelLayer src={cloudsDay} className="shrink-0 dark:hidden" />
-					<PixelLayer src={cloudsDay} className="shrink-0 dark:hidden" />
-					<PixelLayer src={cloudsNight} className="hidden shrink-0 dark:block" />
-					<PixelLayer src={cloudsNight} className="hidden shrink-0 dark:block" />
-				</div>
-			</div>
-			{celebration && (
-				<div
-					aria-hidden
-					className="pointer-events-none absolute bottom-[160px] left-[round(down,50%_-_220px,1px)] h-[168px] w-[440px] [--px-swap:0.8s]"
-				>
-					<PixelLayer src={sparkleDayA} className="px-swap absolute inset-0 dark:hidden" />
-					<PixelLayer
-						src={sparkleDayB}
-						className="px-swap px-swap-b absolute inset-0 opacity-0 dark:hidden"
-					/>
-					<PixelLayer src={sparkleNightA} className="px-swap absolute inset-0 hidden dark:block" />
-					<PixelLayer
-						src={sparkleNightB}
-						className="px-swap px-swap-b absolute inset-0 hidden opacity-0 dark:block"
-					/>
-				</div>
-			)}
-
+		<div ref={rootRef} className="relative min-h-0 flex-1 select-none">
 			{flat ? (
-				<>
+				<div
+					role="img"
+					aria-label={ariaLabel}
+					className="flex h-full items-end justify-center overflow-clip"
+					style={{ opacity }}
+				>
 					<SkinFlat
 						texture={source}
 						fallback={mannequin}
 						model={model}
-						scale={8}
+						scale={flatScale}
 						side={side}
-						className="absolute bottom-16 left-[round(down,50%_-_64px,1px)]"
 					/>
-					<span role="img" aria-label={ariaLabel} />
-				</>
+				</div>
 			) : (
 				<div
 					ref={hostRef}
@@ -507,61 +443,11 @@ export function SkinStage({
 					tabIndex={0}
 					aria-label={ariaLabel}
 					data-skin-stage
-					className="peer absolute inset-x-0 top-0 bottom-8 mt-auto max-h-[800px] cursor-grab outline-none active:cursor-grabbing"
+					className="absolute inset-0 m-auto h-full cursor-grab rounded-lg focus-visible:-outline-offset-2 active:cursor-grabbing"
+					style={{ opacity, maxHeight }}
 					onKeyDown={onKeyDown}
 					onDoubleClick={resetView}
 				/>
-			)}
-			<span
-				aria-hidden
-				className="pointer-events-none absolute inset-0 rounded-2xl ring-ring ring-inset peer-focus-visible:ring-2"
-			/>
-
-			{overlay && <div className="absolute top-3 left-3 max-w-[calc(100%-108px)]">{overlay}</div>}
-			<div className="absolute top-3 right-3 flex gap-1">
-				{flat ? (
-					<button
-						type="button"
-						className={cn(onCoverButton, "h-8 px-3 text-[13px]")}
-						onClick={() => setSide(side === "front" ? "back" : "front")}
-					>
-						{side === "front" ? t("skins.stage.back") : t("skins.stage.front")}
-					</button>
-				) : (
-					<>
-						{!reduceMotion && (
-							<StageButton
-								label={walking ? t("skins.stage.stop") : t("skins.stage.walk")}
-								onClick={() => setSkinWalking(!walking)}
-							>
-								{walking ? <Pause /> : <Footprints />}
-							</StageButton>
-						)}
-						{viewChanged && (
-							<StageButton label={t("skins.stage.resetView")} onClick={resetView}>
-								<RotateCcw />
-							</StageButton>
-						)}
-					</>
-				)}
-			</div>
-
-			{flat && (
-				<p className="pointer-events-none absolute inset-x-3 bottom-14 rounded-md bg-cover-scrim/70 px-2.5 py-1.5 text-center text-[13px]/[18px] text-on-cover">
-					{t("skins.stage.noWebgl")}
-				</p>
-			)}
-			{center && (
-				<div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
-					<div className="pointer-events-auto flex max-w-full flex-col items-center gap-2">
-						{center}
-					</div>
-				</div>
-			)}
-			{bottom && (
-				<div className="absolute bottom-3 left-[round(down,50%,1px)] max-w-[calc(100%-24px)] translate-x-[round(down,-50%,1px)]">
-					{bottom}
-				</div>
 			)}
 		</div>
 	);

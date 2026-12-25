@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::core::{Interface, Result, w};
+use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::art_data;
@@ -81,6 +81,8 @@ pub struct TextStyle {
 	pub align: Align,
 	pub wrap: bool,
 	pub mono: bool,
+	/// Цифры одной ширины, чтобы счётчик не дрожал.
+	pub tabular: bool,
 }
 
 impl TextStyle {
@@ -93,6 +95,7 @@ impl TextStyle {
 			align: Align::Start,
 			wrap: false,
 			mono: false,
+			tabular: false,
 		}
 	}
 
@@ -103,6 +106,11 @@ impl TextStyle {
 
 	pub fn align(mut self, align: Align) -> Self {
 		self.align = align;
+		self
+	}
+
+	pub fn tabular(mut self) -> Self {
+		self.tabular = true;
 		self
 	}
 
@@ -118,6 +126,7 @@ pub struct Gfx {
 	pub d2d: ID2D1Factory1,
 	dw: IDWriteFactory5,
 	fonts: Option<IDWriteFontCollection1>,
+	mono: PCWSTR,
 	round: ID2D1StrokeStyle,
 	formats: RefCell<HashMap<FormatKey, IDWriteTextFormat>>,
 	paths: RefCell<HashMap<String, ID2D1PathGeometry>>,
@@ -142,7 +151,13 @@ impl Gfx {
 				None,
 			)?;
 			let fonts = load_fonts(&dw).ok();
+			let mono = if has_font(&dw, w!("Cascadia Mono")) {
+				w!("Cascadia Mono")
+			} else {
+				w!("Consolas")
+			};
 			Ok(Gfx {
+				mono,
 				d2d,
 				dw,
 				fonts,
@@ -173,7 +188,7 @@ impl Gfx {
 		let format = unsafe {
 			let format = if s.mono {
 				self.dw.CreateTextFormat(
-					w!("Consolas"),
+					self.mono,
 					None,
 					DWRITE_FONT_WEIGHT_NORMAL,
 					DWRITE_FONT_STYLE_NORMAL,
@@ -235,8 +250,39 @@ impl Gfx {
 		let wide: Vec<u16> = text.encode_utf16().collect();
 		let format = self.format(style)?;
 		unsafe {
-			self.dw
-				.CreateTextLayout(&wide, &format, max_w.max(1.0), 10_000.0)
+			let layout = self
+				.dw
+				.CreateTextLayout(&wide, &format, max_w.max(1.0), 10_000.0)?;
+			// Крупные заголовки в Onest без этого выглядят разреженными.
+			if style.size >= 18.0
+				&& let Ok(l) = layout.cast::<IDWriteTextLayout1>()
+			{
+				let k = if style.size >= 24.0 { -0.025 } else { -0.015 };
+				l.SetCharacterSpacing(
+					0.0,
+					style.size * k,
+					0.0,
+					DWRITE_TEXT_RANGE {
+						startPosition: 0,
+						length: wide.len() as u32,
+					},
+				)?;
+			}
+			if style.tabular {
+				let figures = self.dw.CreateTypography()?;
+				figures.AddFontFeature(DWRITE_FONT_FEATURE {
+					nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+					parameter: 1,
+				})?;
+				layout.SetTypography(
+					&figures,
+					DWRITE_TEXT_RANGE {
+						startPosition: 0,
+						length: wide.len() as u32,
+					},
+				)?;
+			}
+			Ok(layout)
 		}
 	}
 
@@ -252,6 +298,11 @@ impl Gfx {
 		(m.widthIncludingTrailingWhitespace, m.height)
 	}
 
+	/// Ширина одной строки.
+	pub fn width(&self, text: &str, style: &TextStyle) -> f32 {
+		self.measure(text, style, 4000.0).0
+	}
+
 	/// Контур из SVG `d`, разобранный один раз.
 	fn path(&self, key: &str, d: &[&str]) -> Option<ID2D1PathGeometry> {
 		if let Some(p) = self.paths.borrow().get(key) {
@@ -262,6 +313,21 @@ impl Gfx {
 			.borrow_mut()
 			.insert(key.to_owned(), geometry.clone());
 		Some(geometry)
+	}
+}
+
+fn has_font(dw: &IDWriteFactory5, name: PCWSTR) -> bool {
+	unsafe {
+		let mut fonts = None;
+		if dw
+			.GetSystemFontCollection(false, &mut fonts, false)
+			.is_err()
+		{
+			return false;
+		}
+		let (mut index, mut exists) = (0u32, BOOL(0));
+		fonts.is_some_and(|f| f.FindFamilyName(name, &mut index, &mut exists).is_ok())
+			&& exists.as_bool()
 	}
 }
 
@@ -423,25 +489,34 @@ impl<'a> Canvas<'a> {
 		}
 	}
 
-	pub fn fill_circle(&self, cx: f32, cy: f32, r: f32, c: Color) {
-		if let Some(b) = self.brush(c) {
-			let e = D2D1_ELLIPSE {
-				point: v(cx, cy),
-				radiusX: r,
-				radiusY: r,
+	/// Шкала из делений 4 px с просветом 3, края — по физическим пикселям.
+	pub fn ticks(&self, x: f32, y: f32, w: f32, value: f32, on: Color, off: Color) {
+		let (Some(on), Some(off)) = (self.brush(on), self.brush(off)) else {
+			return;
+		};
+		let (mut dx, mut dy) = (96.0, 96.0);
+		unsafe { self.rt.GetDpi(&mut dx, &mut dy) };
+		let k = dx / 96.0;
+		let snap = |v: f32| (v * k).round() / k;
+		let count = ((w + 3.0) / 7.0).floor();
+		let edge = snap(x + (count * 7.0 - 3.0) * value.clamp(0.0, 1.0));
+		for i in 0..count as usize {
+			let l = snap(x + i as f32 * 7.0);
+			let r = l + snap(4.0);
+			let cell = |r: f32, b: &ID2D1SolidColorBrush| unsafe {
+				let rect = D2D1_ROUNDED_RECT {
+					rect: Rect::new(l, y, r - l, 12.0).d2d(),
+					radiusX: 1.0,
+					radiusY: 1.0,
+				};
+				self.rt.FillRoundedRectangle(&rect, b);
 			};
-			unsafe { self.rt.FillEllipse(&e, &b) };
-		}
-	}
-
-	pub fn stroke_circle(&self, cx: f32, cy: f32, r: f32, width: f32, c: Color) {
-		if let Some(b) = self.brush(c) {
-			let e = D2D1_ELLIPSE {
-				point: v(cx, cy),
-				radiusX: r - width / 2.0,
-				radiusY: r - width / 2.0,
-			};
-			unsafe { self.rt.DrawEllipse(&e, &b, width, None) };
+			if edge < r {
+				cell(r, &off);
+			}
+			if edge > l {
+				cell(edge.min(r), &on);
+			}
 		}
 	}
 
@@ -564,22 +639,12 @@ impl<'a> Canvas<'a> {
 		lw * k
 	}
 
-	/// Значок приложения: плитка с искрой, сторона `size`.
-	pub fn app_icon(&self, x: f32, y: f32, size: f32, tile: Color, mark: Color, accent: Color) {
-		let k = size / 100.0;
-		self.fill_paths("tile", &[art_data::ICON_TILE], scale_at(k, x, y), tile);
-		let (sw, sh) = art_data::SPARK_SIZE;
-		let h = 100.0 * art_data::ICON_MARK_LARGE;
-		let w = h * sw / sh;
-		let ks = h / sh * k;
-		let m = scale_at(ks, x + (100.0 - w) / 2.0 * k, y + (100.0 - h) / 2.0 * k);
+	/// Искра высотой `h`.
+	pub fn spark(&self, x: f32, y: f32, h: f32, brand: Color, ink: Color) {
+		let m = scale_at(h / art_data::SPARK_SIZE.1, x, y);
 		for (i, d) in art_data::SPARK.iter().enumerate() {
-			self.fill_paths(
-				&format!("spark{i}"),
-				&[d],
-				m,
-				if i == 0 { accent } else { mark },
-			);
+			let c = if i == 0 { brand } else { ink };
+			self.fill_paths(&format!("spark{i}"), &[d], m, c);
 		}
 	}
 

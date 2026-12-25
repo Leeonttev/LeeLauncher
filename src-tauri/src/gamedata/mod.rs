@@ -204,6 +204,32 @@ pub fn world_dir(game_dir: &Path, folder: &str) -> Result<PathBuf, AppError> {
 	Ok(dir)
 }
 
+/// Мир — в корзину. Не поместится — ошибка, мир на месте.
+pub fn recycle_world(
+	world: &Path,
+	room: crate::trash::Room,
+	delete: fn(&Path) -> std::io::Result<()>,
+) -> Result<(), AppError> {
+	crate::trash::check(world, room)?;
+	delete(world).map_err(|err| crate::content::installed::io_error(world, &err))
+}
+
+/// Стирает мир насовсем. Сначала переименование: занятый игрой мир остаётся целым, а
+/// недостёртое уберёт следующий запуск.
+pub fn erase_world(world: &Path) -> Result<(), AppError> {
+	let name = format!(
+		"{}{}",
+		crate::content::worlds::TMP_PREFIX,
+		uuid::Uuid::new_v4().simple()
+	);
+	let gone = world.with_file_name(name);
+	std::fs::rename(world, &gone).map_err(|err| crate::instances::rename_error(world, &err))?;
+	if let Err(err) = std::fs::remove_dir_all(&gone) {
+		log::warn!("{}: {err}", gone.display());
+	}
+	Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Screenshot {
@@ -528,6 +554,46 @@ mod tests {
 	fn write(path: &Path, data: &[u8]) {
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 		std::fs::write(path, data).unwrap();
+	}
+
+	#[test]
+	fn world_that_does_not_fit_stays() {
+		use crate::trash::{NoRoom, Room};
+		let dir = tempfile::tempdir().unwrap();
+		let world = dir.path().join("saves/A");
+		write(&world.join("region/r.0.0.mca"), b"x");
+		let full: Room = |_, _| Err(NoRoom::TooLarge);
+		let err = recycle_world(&world, full, |_| panic!("мир не помещается")).unwrap_err();
+		assert_eq!(err.code, ErrorCode::TrashUnavailable);
+		assert_eq!(err.details.as_deref(), Some("too_large"));
+		assert!(world.join("region/r.0.0.mca").is_file());
+
+		let fits: Room = |_, _| Ok(());
+		let refused = recycle_world(&world, fits, |_| Err(std::io::Error::other("нет")));
+		assert_eq!(refused.unwrap_err().code, ErrorCode::Storage);
+		assert!(world.is_dir());
+		recycle_world(&world, fits, |path| std::fs::remove_dir_all(path)).unwrap();
+		assert!(!world.exists());
+	}
+
+	#[test]
+	fn erases_world() {
+		let dir = tempfile::tempdir().unwrap();
+		let saves = dir.path().join("saves");
+		write(&saves.join("A/level.dat"), b"x");
+		write(&saves.join("B/level.dat"), b"x");
+		#[cfg(windows)]
+		{
+			let open = std::fs::File::open(saves.join("A/level.dat")).unwrap();
+			let err = erase_world(&saves.join("A")).unwrap_err();
+			assert_eq!(err.code, ErrorCode::FileInUse);
+			assert!(saves.join("A/level.dat").is_file());
+			drop(open);
+		}
+		erase_world(&saves.join("A")).unwrap();
+		let left: Vec<_> = std::fs::read_dir(&saves).unwrap().flatten().collect();
+		assert_eq!(left.len(), 1);
+		assert_eq!(left[0].file_name(), "B");
 	}
 
 	#[test]

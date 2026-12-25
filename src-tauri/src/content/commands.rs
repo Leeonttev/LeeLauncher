@@ -156,15 +156,25 @@ impl Context {
 	}
 }
 
+/// Датапак ставят в мир: установленное в других местах сборки не считается.
+fn in_world(items: &mut Vec<ContentItem>, world: Option<&str>) {
+	if world.is_some() {
+		items.retain(|i| i.world.as_deref() == world);
+	}
+}
+
+/// `world` — считать только то, что стоит в этом мире.
 async fn instance_items(
 	l: &Launcher,
 	instance_id: Option<&str>,
+	world: Option<&str>,
 ) -> Result<Option<Context>, AppError> {
 	let Some(id) = instance_id else {
 		return Ok(None);
 	};
 	let instance = l.instances.get(id).await?;
-	let (_, items) = synced(l, id).await?;
+	let (_, mut items) = synced(l, id).await?;
+	in_world(&mut items, world);
 	let worlds = super::worlds::load(&l.layout.instance_dir(id));
 	Ok(Some(Context {
 		instance,
@@ -201,7 +211,7 @@ pub async fn catalog_search(l: L<'_>, params: SearchParams) -> Result<SearchPage
 	};
 	if let Some(kind) = single {
 		query.source = kind;
-		let context = instance_items(&l, query.instance_id.as_deref()).await?;
+		let context = instance_items(&l, query.instance_id.as_deref(), None).await?;
 		let mut page =
 			super::within(super::UI_DEADLINE, l.sources.get(kind).search(&query)).await?;
 		if let Some(ctx) = context {
@@ -219,7 +229,7 @@ pub async fn catalog_search(l: L<'_>, params: SearchParams) -> Result<SearchPage
 			format!("type: {}", query.project_type.as_str()),
 		));
 	}
-	let context = instance_items(&l, query.instance_id.as_deref()).await?;
+	let context = instance_items(&l, query.instance_id.as_deref(), None).await?;
 	let mut page = super::within(
 		super::UI_DEADLINE,
 		super::search_all::search(sources, &query, cursor.as_deref()),
@@ -281,6 +291,7 @@ pub async fn catalog_project(
 	id: String,
 	instance_id: Option<String>,
 	project_type: Option<ProjectType>,
+	world: Option<String>,
 ) -> Result<Project, AppError> {
 	super::check_ref(&id)?;
 	let started = tokio::time::Instant::now();
@@ -295,7 +306,7 @@ pub async fn catalog_project(
 	if let Some(kind) = project_type.filter(|k| *k != ProjectType::Modpack) {
 		project.hit.project_type = kind;
 	}
-	if let Some(ctx) = instance_items(&l, instance_id.as_deref()).await? {
+	if let Some(ctx) = instance_items(&l, instance_id.as_deref(), world.as_deref()).await? {
 		let state = ctx.state(&project.hit);
 		let instance = &ctx.instance;
 		if !matches!(state, InstallState::Incompatible { .. }) {
@@ -326,6 +337,7 @@ pub async fn catalog_versions(
 	loader: Option<String>,
 	channel: Option<VersionChannel>,
 	instance_id: Option<String>,
+	world: Option<String>,
 ) -> Result<Vec<ContentVersion>, AppError> {
 	super::check_ref(&project_id)?;
 	let filter = VersionFilter {
@@ -342,23 +354,24 @@ pub async fn catalog_versions(
 	if let Some(channel) = channel {
 		versions.retain(|v| v.channel == channel);
 	}
-	let installed: HashSet<String> = match instance_items(&l, instance_id.as_deref()).await? {
-		Some(ctx) => ctx
-			.items
-			.iter()
-			.filter_map(|i| i.project.as_ref())
-			.filter(|p| p.source == source)
-			.map(|p| p.version_id.clone())
-			.chain(
-				ctx.worlds
-					.worlds
-					.values()
-					.filter(|w| w.source == source)
-					.map(|w| w.version_id.clone()),
-			)
-			.collect(),
-		None => HashSet::new(),
-	};
+	let installed: HashSet<String> =
+		match instance_items(&l, instance_id.as_deref(), world.as_deref()).await? {
+			Some(ctx) => ctx
+				.items
+				.iter()
+				.filter_map(|i| i.project.as_ref())
+				.filter(|p| p.source == source)
+				.map(|p| p.version_id.clone())
+				.chain(
+					ctx.worlds
+						.worlds
+						.values()
+						.filter(|w| w.source == source)
+						.map(|w| w.version_id.clone()),
+				)
+				.collect(),
+			None => HashSet::new(),
+		};
 	for v in &mut versions {
 		v.changelog = None;
 		if instance_id.is_some() {
@@ -620,6 +633,7 @@ async fn save_manual(l: &Launcher, instance_id: &str, task_id: &str, manual: &[M
 				t.warnings = Some(crate::downloads::Warnings {
 					failed: Vec::new(),
 					manual,
+					unlinked: false,
 				});
 			});
 		}
@@ -729,7 +743,7 @@ async fn reconcile_manual(l: &Launcher, id: &str, index: &Index) {
 	if !super::manual::state_path(&dir).is_file() {
 		return;
 	}
-	let present: HashSet<String> = index.files.values().map(|e| e.sha1.clone()).collect();
+	let present = super::manual::present(index);
 	let _guard = l.content_locks.lock(id).await;
 	let d = dir.clone();
 	match tokio::task::spawn_blocking(move || super::manual::reconcile(&d, &present)).await {
@@ -1518,38 +1532,32 @@ pub async fn instance_content_remove(
 	l: L<'_>,
 	id: String,
 	files: Vec<FileRef>,
+	allow_permanent: Option<bool>,
 ) -> Result<(), AppError> {
 	l.instances.get(&id).await?;
 	let keys = files
 		.iter()
 		.map(FileRef::key)
-		.collect::<Result<Vec<_>, _>>()?;
+		.collect::<Result<std::collections::BTreeSet<_>, _>>()?;
 	ensure_not_running(&l, &id)?;
 	let game_dir = l.layout.game_dir(&id);
+	let permanent = allow_permanent.unwrap_or(false);
 	let result = {
 		let _guard = l.content_locks.lock(&id).await;
 		ensure_no_pack(&l, &id)?;
 		let result = tokio::task::spawn_blocking(move || {
-			let mut first_error = None;
-			for key in &keys {
-				for enabled in [true, false] {
-					let Ok(path) = installed::disk_path(&game_dir, key, enabled) else {
-						continue;
-					};
-					if path.exists()
-						&& let Err(err) = crate::trash::delete(&path)
-					{
-						log::warn!("не удалось удалить {}: {err}", path.display());
-						first_error.get_or_insert_with(|| installed::io_error(&path, &err));
-					}
-				}
-			}
-			first_error.map_or(Ok(()), Err)
+			use crate::trash;
+			let paths: Vec<PathBuf> = keys
+				.iter()
+				.flat_map(|key| [true, false].map(|on| installed::disk_path(&game_dir, key, on)))
+				.flatten()
+				.collect();
+			trash::remove_files(&paths, permanent, trash::room, trash::recycle)
 		})
 		.await
 		.map_err(join_error)?;
-		sync_index(&l, &id).await?;
-		result
+		// Поздняя ошибка оставляет часть удалённой: индекс сверяется с диском в любом случае.
+		result.and(sync_index(&l, &id).await.map(|_| ()))
 	};
 	emit_changed(&app, &id);
 	result
@@ -1690,8 +1698,13 @@ fn add_one(
 	};
 	let world = world.filter(|_| kind == ProjectType::Datapack);
 	let key = format!("{}/{name}", installed::folder_key(kind, world)?);
-	let dest = installed::disk_path(game_dir, &key, true)?;
-	installed::import_file(src, &dest)?;
+	let import = installed::Import {
+		src,
+		key: &key,
+		replaces: None,
+		sha1: None,
+	};
+	installed::import_file(game_dir, &import, &crate::trash::delete)?;
 	Ok(Outcome::Added(key))
 }
 
@@ -1777,6 +1790,24 @@ mod tests {
 			from_modpack: false,
 			sha1: String::new(),
 		}
+	}
+
+	#[test]
+	fn world_narrows_installed() {
+		let at = |world: Option<&str>| {
+			let mut item = item("a", false);
+			item.world = world.map(str::to_owned);
+			item
+		};
+		let all = vec![at(None), at(Some("A")), at(Some("B"))];
+		let mut items = all.clone();
+		in_world(&mut items, Some("B"));
+		assert_eq!(items, [at(Some("B"))]);
+		in_world(&mut items, Some("C"));
+		assert!(items.is_empty());
+		items = all.clone();
+		in_world(&mut items, None);
+		assert_eq!(items, all);
 	}
 
 	#[test]

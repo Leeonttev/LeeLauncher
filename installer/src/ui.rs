@@ -26,8 +26,8 @@ pub struct Region {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
 	Primary,
-	Ghost,
-	Outline,
+	Quiet,
+	Control,
 	Destructive,
 }
 
@@ -37,6 +37,9 @@ pub struct Input {
 	pub hover: Option<String>,
 	pub pressed: Option<String>,
 	pub focus: Option<String>,
+	/// Откуда ушёл указатель и когда сменилось наведение.
+	pub left: Option<String>,
+	pub hover_at: f64,
 	/// Фокус виден только после клавиатуры.
 	pub focus_visible: bool,
 }
@@ -56,6 +59,17 @@ pub struct Ui<'a> {
 }
 
 pub const BUTTON_H: f32 = 36.0;
+const SMALL_H: f32 = 28.0;
+
+/// Строка списка: значок, название, значение справа, состояние.
+pub struct Row<'a> {
+	pub icon: Option<&'a str>,
+	pub title: &'a str,
+	pub value: String,
+	pub status: Option<Status>,
+	/// Кнопка справа: id и подпись.
+	pub action: Option<(&'a str, &'a str)>,
+}
 
 impl<'a> Ui<'a> {
 	pub fn t(&self, key: &str) -> &'static str {
@@ -68,6 +82,21 @@ impl<'a> Ui<'a> {
 
 	fn hovered(&self, id: &str) -> bool {
 		self.input.hover.as_deref() == Some(id)
+	}
+
+	/// Плавность наведения: 0 — обычный вид, 1 — под указателем.
+	fn hover_k(&mut self, id: &str) -> f32 {
+		let on = self.hovered(id);
+		if !on && self.input.left.as_deref() != Some(id) {
+			return 0.0;
+		}
+		let k = if self.reduced {
+			1.0
+		} else {
+			((self.now - self.input.hover_at) / 0.12).clamp(0.0, 1.0) as f32
+		};
+		self.animating |= k < 1.0;
+		if on { k } else { 1.0 - k }
 	}
 
 	fn pressed(&self, id: &str) -> bool {
@@ -100,22 +129,31 @@ impl<'a> Ui<'a> {
 		self.region("", rect, Kind::Block, true, false);
 	}
 
+	/// Кольцо фокуса снаружи: просвет 2, толщина 2.
 	fn ring(&self, r: Rect, radius: f32) {
-		self.c.stroke_round(
-			Rect::new(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0),
-			radius + 4.0,
-			2.0,
-			self.p.primary_text,
-		);
+		self.c
+			.stroke_round(r.inset(-4.0), radius + 4.0, 2.0, self.p.primary);
+	}
+
+	fn button_style(&self, small: bool, color: Color) -> TextStyle {
+		if small {
+			self.style(13.0, 18.0, Weight::Medium, color)
+		} else {
+			self.style(14.0, 20.0, Weight::Medium, color)
+		}
+	}
+
+	fn width_of(&self, label: &str, icon: bool, small: bool) -> f32 {
+		let style = self.button_style(small, self.p.foreground);
+		let pad = if small { 20.0 } else { 28.0 };
+		(self.c.g.width(label, &style) + pad + if icon { 24.0 } else { 0.0 }).ceil()
 	}
 
 	pub fn button_width(&self, label: &str, icon: bool) -> f32 {
-		let style = self.style(14.0, 20.0, Weight::Medium, self.p.foreground);
-		let (w, _) = self.c.g.measure(label, &style, 1000.0);
-		(w + 32.0 + if icon { 24.0 } else { 0.0 }).ceil()
+		self.width_of(label, icon, false)
 	}
 
-	/// Таблетка-кнопка. `icon` — иконка lucide слева, `spin` — крутится (ожидание).
+	/// Кнопка. `icon` — иконка слева, `spin` — вместо неё крутится ожидание.
 	#[allow(clippy::too_many_arguments)]
 	pub fn button(
 		&mut self,
@@ -129,86 +167,61 @@ impl<'a> Ui<'a> {
 	) {
 		self.region(id, r, Kind::Press, enabled, true);
 		let p = self.p;
-		let hover = enabled && self.hovered(id);
-		let (bg, fg, border) = match variant {
+		let small = r.h <= SMALL_H;
+		let pressed = enabled && self.pressed(id);
+		let k = if enabled { self.hover_k(id) } else { 0.0 };
+		// Обычная заливка, под указателем, нажатая и цвет надписи.
+		let (bg, over, down, fg) = match variant {
 			Variant::Primary => (
-				if hover {
-					p.primary.mix(p.foreground, 0.9)
-				} else {
-					p.primary
-				},
+				p.primary,
+				p.primary_hover,
+				p.primary_press,
 				p.primary_foreground,
-				None,
 			),
-			Variant::Ghost => (
-				if hover {
-					p.accent
-				} else {
-					Color { a: 0.0, ..p.accent }
-				},
-				p.foreground,
-				None,
+			Variant::Quiet => (
+				p.control.alpha(0.0),
+				p.control,
+				p.control_press,
+				p.muted_foreground.lerp(p.foreground, k),
 			),
-			Variant::Outline => (
-				if hover { p.accent } else { p.background },
-				p.foreground,
-				Some(p.border),
-			),
+			Variant::Control => (p.control, p.control_hover, p.control_press, p.foreground),
 			Variant::Destructive => (
-				if hover {
-					p.destructive.alpha(0.1)
-				} else {
-					p.background
-				},
+				p.destructive_soft,
+				p.destructive_soft_hover,
+				p.destructive_soft_hover,
 				p.destructive,
-				Some(p.destructive),
 			),
 		};
-		let fade = if enabled { 1.0 } else { 0.55 };
-		let mut rr = r;
-		if self.pressed(id) && enabled {
-			let k = 0.98;
-			rr = Rect::new(
-				r.x + r.w * (1.0 - k) / 2.0,
-				r.y + r.h * (1.0 - k) / 2.0,
-				r.w * k,
-				r.h * k,
-			);
+		let before = self.c.opacity;
+		if !enabled {
+			self.c.opacity *= 0.45;
 		}
-		let radius = rr.h / 2.0;
-		self.c.fill_round(rr, radius, bg.alpha(fade));
-		if let Some(b) = border {
-			self.c.stroke_round(rr, radius, 1.0, b.alpha(fade));
-		}
-		let style = self
-			.style(14.0, 20.0, Weight::Medium, fg.alpha(fade))
-			.align(Align::Center);
-		let (tw, _) = self.c.g.measure(label, &style, 1000.0);
+		let radius = if small { 8.0 } else { 10.0 };
+		let bg = if pressed { down } else { bg.lerp(over, k) };
+		self.c.fill_round(r, radius, bg);
+		// Надпись гаснет вместе с заливкой, а не поверх неё, иначе её не прочитать.
+		self.c.opacity = before;
+		let fg = if enabled {
+			fg
+		} else {
+			p.background.lerp(fg, 0.45)
+		};
+		let style = self.button_style(small, fg);
+		let tw = self.c.g.width(label, &style);
 		let icon_w = if icon.is_some() || spin { 24.0 } else { 0.0 };
-		let total = tw + icon_w;
-		let left = rr.x + (rr.w - total) / 2.0;
+		let left = r.x + (r.w - tw - icon_w) / 2.0;
+		let iy = r.y + (r.h - 16.0) / 2.0;
 		if spin {
-			self.spinner(left, rr.y + (rr.h - 16.0) / 2.0, 16.0, fg.alpha(fade));
+			self.spinner(left, iy, 16.0, fg);
 		} else if let Some(name) = icon {
 			if name == "play" {
-				self.c
-					.icon_filled(name, left, rr.y + (rr.h - 16.0) / 2.0, 16.0, fg.alpha(fade));
+				self.c.icon_filled(name, left, iy, 16.0, fg);
 			} else {
-				self.c.icon(
-					name,
-					left,
-					rr.y + (rr.h - 16.0) / 2.0,
-					16.0,
-					fg.alpha(fade),
-					0.0,
-				);
+				self.c.icon(name, left, iy, 16.0, fg, 0.0);
 			}
 		}
-		self.c.text_mid(
-			label,
-			Rect::new(left + icon_w, rr.y, tw + 2.0, rr.h),
-			&style.align(Align::Start),
-		);
+		self.c
+			.text_mid(label, Rect::new(left + icon_w, r.y, tw + 2.0, r.h), &style);
 		if self.focused(id) {
 			self.ring(r, radius);
 		}
@@ -220,244 +233,237 @@ impl<'a> Ui<'a> {
 		self.animating = true;
 	}
 
-	/// Флажок 18 с подписью; возвращает правый край.
-	pub fn checkbox(&mut self, id: &str, x: f32, y: f32, label: &str, checked: bool, w: f32) {
-		let row = Rect::new(x, y, w, 24.0);
-		self.region(id, row, Kind::Press, true, true);
-		let b = Rect::new(x, y + 3.0, 18.0, 18.0);
+	fn check_mark(&self, b: Rect, checked: bool, hover: bool) {
 		let p = self.p;
 		if checked {
 			self.c.fill_round(b, 5.0, p.primary);
 			self.c.icon(
 				"check",
-				b.x + 2.0,
-				b.y + 2.0,
-				14.0,
+				b.x + 3.0,
+				b.y + 3.0,
+				12.0,
 				p.primary_foreground,
 				0.0,
 			);
 		} else {
-			self.c.fill_round(b, 5.0, p.field);
-			self.c.stroke_round(
-				b,
-				5.0,
-				1.0,
-				if self.hovered(id) {
-					p.foreground
-				} else {
-					p.input
-				},
-			);
+			let edge = if hover {
+				p.foreground
+			} else {
+				p.control_strong
+			};
+			self.c.stroke_round(b, 5.0, 1.5, edge);
 		}
-		let style = self.style(14.0, 20.0, Weight::Regular, p.foreground);
+	}
+
+	/// Флажок с подписью в строке высотой 32.
+	pub fn checkbox(&mut self, id: &str, x: f32, y: f32, label: &str, checked: bool) {
+		let style = self.style(14.0, 20.0, Weight::Regular, self.p.foreground);
+		let w = self.c.g.width(label, &style).ceil();
+		self.region(id, Rect::new(x, y, 28.0 + w, 32.0), Kind::Press, true, true);
+		let b = Rect::new(x, y + 7.0, 18.0, 18.0);
+		self.check_mark(b, checked, self.hovered(id));
 		self.c
-			.text_mid(label, Rect::new(x + 28.0, y, w - 28.0, 24.0), &style);
+			.text_mid(label, Rect::new(x + 28.0, y, w + 2.0, 32.0), &style);
 		if self.focused(id) {
 			self.ring(b, 5.0);
 		}
 	}
 
-	/// Радио 18.
-	pub fn radio_mark(&self, x: f32, y: f32, selected: bool, hover: bool) {
+	/// Плитка: заголовок и пояснение.
+	fn tile_text(&self, r: Rect, title: &str, text: &str) {
 		let p = self.p;
-		if selected {
-			self.c.fill_circle(x + 9.0, y + 9.0, 9.0, p.primary);
-			self.c.fill_circle(x + 9.0, y + 9.0, 4.0, p.field);
-		} else {
-			self.c.fill_circle(x + 9.0, y + 9.0, 9.0, p.field);
-			self.c.stroke_circle(
-				x + 9.0,
-				y + 9.0,
-				9.0,
-				1.0,
-				if hover { p.foreground } else { p.input },
-			);
-		}
-	}
-
-	/// Строка-вариант: радио, заголовок и пояснение. Выбранная — с фоном.
-	pub fn choice(&mut self, id: &str, r: Rect, title: &str, text: &str, selected: bool) {
-		self.region(id, r, Kind::Press, true, true);
-		let p = self.p;
-		let hover = self.hovered(id);
-		if selected || hover {
-			self.c.fill_round(
-				r,
-				12.0,
-				if selected {
-					p.accent
-				} else {
-					p.accent.alpha(0.6)
-				},
-			);
-		}
-		self.radio_mark(r.x + 14.0, r.y + 14.0, selected, hover);
-		let title_style = self.style(14.0, 20.0, Weight::Medium, p.foreground);
+		let top = r.y + (r.h - 38.0) / 2.0;
 		self.c.text(
 			title,
-			Rect::new(r.x + 44.0, r.y + 13.0, r.w - 56.0, 20.0),
-			&title_style,
+			Rect::new(r.x + 48.0, top, r.w - 64.0, 20.0),
+			&self.style(14.0, 20.0, Weight::SemiBold, p.foreground),
 		);
-		let hint = self.style(13.0, 18.0, Weight::Regular, p.muted_foreground);
 		self.c.text(
 			text,
-			Rect::new(r.x + 44.0, r.y + 34.0, r.w - 56.0, 18.0),
-			&hint,
+			Rect::new(r.x + 48.0, top + 20.0, r.w - 64.0, 18.0),
+			&self.style(13.0, 18.0, Weight::Regular, p.muted_foreground),
 		);
+	}
+
+	/// Плитка-вариант с радио. Выбранная обведена.
+	pub fn choice(&mut self, id: &str, r: Rect, title: &str, text: &str, selected: bool) {
+		// Плитки обходятся стрелками, для Tab это одна остановка.
+		self.region(id, r, Kind::Press, true, selected);
+		let p = self.p;
+		let hover = self.hovered(id);
+		let k = self.hover_k(id);
+		let mark = Rect::new(r.x + 16.0, r.y + (r.h - 18.0) / 2.0, 18.0, 18.0);
+		if selected {
+			self.c.fill_round(r, 12.0, p.primary_soft);
+			self.c.stroke_round(r, 12.0, 2.0, p.primary);
+			self.c.fill_round(mark, 6.0, p.primary);
+			self.c
+				.fill_round(mark.inset(5.0), 2.5, p.primary_foreground);
+		} else {
+			self.c
+				.fill_round(r, 12.0, p.control.lerp(p.control_hover, k));
+			let edge = if hover {
+				p.foreground
+			} else {
+				p.control_strong
+			};
+			self.c.stroke_round(mark, 6.0, 1.5, edge);
+		}
+		self.tile_text(r, title, text);
 		if self.focused(id) {
 			self.ring(r, 12.0);
 		}
 	}
 
-	/// Сегменты «Русский | English».
-	pub fn segments(
-		&mut self,
-		id: &str,
-		x: f32,
-		y: f32,
-		items: &[&str],
-		selected: usize,
-		item_w: f32,
-	) {
+	/// Плитка с флажком.
+	pub fn check_tile(&mut self, id: &str, r: Rect, title: &str, text: &str, checked: bool) {
+		self.region(id, r, Kind::Press, true, true);
 		let p = self.p;
-		let group = Rect::new(x, y, item_w * items.len() as f32 + 6.0, 36.0);
-		self.c.fill_round(group, 12.0, p.muted);
-		self.c.stroke_round(group, 12.0, 1.0, p.border);
+		let hover = self.hovered(id);
+		let k = self.hover_k(id);
+		self.c
+			.fill_round(r, 12.0, p.control.lerp(p.control_hover, k));
+		self.check_mark(
+			Rect::new(r.x + 16.0, r.y + (r.h - 18.0) / 2.0, 18.0, 18.0),
+			checked,
+			hover,
+		);
+		self.tile_text(r, title, text);
+		if self.focused(id) {
+			self.ring(r, 12.0);
+		}
+	}
+
+	/// Сегменты, прижатые правым краем к `right`.
+	pub fn segments(&mut self, id: &str, right: f32, y: f32, items: &[&str], selected: usize) {
+		let p = self.p;
+		let base = self.style(13.0, 18.0, Weight::Medium, p.muted_foreground);
+		let widths: Vec<f32> = items
+			.iter()
+			.map(|s| (self.c.g.width(s, &base) + 28.0).ceil())
+			.collect();
+		let total = widths.iter().sum::<f32>() + 8.0;
+		let group = Rect::new(right - total, y, total, 36.0);
+		self.c.fill_round(group, 10.0, p.control);
+		let mut x = group.x + 4.0;
 		for (i, label) in items.iter().enumerate() {
 			let rid = format!("{id}:{i}");
-			let r = Rect::new(x + 3.0 + i as f32 * item_w, y + 3.0, item_w, 30.0);
-			self.region(&rid, r, Kind::Press, true, i == selected);
+			let r = Rect::new(x, y + 4.0, widths[i], 28.0);
+			x += widths[i];
 			let on = i == selected;
+			self.region(&rid, r, Kind::Press, true, on);
 			if on {
-				self.c.fill_round(r, 9.0, p.background);
-				self.c.stroke_round(r, 9.0, 1.0, p.border);
-			} else if self.hovered(&rid) {
-				self.c.fill_round(r, 9.0, p.accent.alpha(0.6));
+				self.c.fill_round(r, 6.0, p.segment_on);
 			}
+			let color = if on || self.hovered(&rid) {
+				p.foreground
+			} else {
+				p.muted_foreground
+			};
 			let style = self
-				.style(
-					14.0,
-					20.0,
-					Weight::Medium,
-					if on { p.foreground } else { p.muted_foreground },
-				)
+				.style(13.0, 18.0, Weight::Medium, color)
 				.align(Align::Center);
 			self.c.text_mid(label, r, &style);
-			if self.input.focus_visible && self.input.focus.as_deref() == Some(rid.as_str()) {
-				self.c.stroke_round(r.inset(1.0), 8.0, 2.0, p.primary_text);
+			if self.focused(&rid) {
+				self.c.stroke_round(r, 6.0, 2.0, p.primary);
 			}
 		}
 	}
 
-	/// Полоса прогресса; `None` — неизвестный ход.
-	pub fn progress(&mut self, r: Rect, value: Option<f32>) {
+	/// Тонкая полоса с неизвестным ходом: отрезок бежит слева направо.
+	pub fn wait_line(&mut self, x: f32, y: f32, w: f32) {
 		let p = self.p;
-		self.c.fill_round(r, r.h / 2.0, p.border);
-		match value {
-			Some(v) => {
-				let w = (r.w * v.clamp(0.0, 1.0)).max(r.h);
-				self.c
-					.fill_round(Rect::new(r.x, r.y, w, r.h), r.h / 2.0, p.primary);
-			}
-			None => {
-				let seg = r.w * 0.3;
-				let phase = if self.reduced {
-					0.35
-				} else {
-					(self.now % 2.4) / 1.2
-				};
-				let k = if phase <= 1.0 { phase } else { 2.0 - phase } as f32;
-				let x = r.x + (r.w - seg) * k;
-				self.c
-					.fill_round(Rect::new(x, r.y, seg, r.h), r.h / 2.0, p.primary);
-				self.animating = !self.reduced || self.animating;
-			}
-		}
-	}
-
-	/// Кнопки окна 46×40 в правом верхнем углу области `right`.
-	pub fn window_buttons(&mut self, right: f32, h: f32, minimize_only: bool) {
-		let p = self.p;
-		let bw = if minimize_only { 40.0 } else { 46.0 };
-		let close = Rect::new(right - bw, 0.0, bw, h);
-		let min = if minimize_only {
-			close
+		self.c.fill_round(Rect::new(x, y, w, 4.0), 2.0, p.track);
+		let seg = w * 0.32;
+		let left = if self.reduced {
+			x + w * 0.3
 		} else {
-			Rect::new(right - 2.0 * bw, 0.0, bw, h)
+			self.animating = true;
+			x - seg + (w + seg) * ((self.now % 1.4) / 1.4) as f32
 		};
-		self.region("win:min", min, Kind::Press, true, false);
-		if self.hovered("win:min") {
-			self.c.fill(min, p.foreground.alpha(0.08));
+		let from = left.max(x);
+		let to = (left + seg).min(x + w);
+		if to > from {
+			self.c
+				.fill_round(Rect::new(from, y, to - from, 4.0), 2.0, p.primary);
 		}
-		let cx = min.x + min.w / 2.0;
-		let cy = min.y + min.h / 2.0;
+	}
+
+	/// «Свернуть» и «Закрыть» 40×36 у правого края окна шириной `w`.
+	pub fn window_buttons(&mut self, w: f32) {
+		let p = self.p;
+		let close = Rect::new(w - 48.0, 8.0, 40.0, 36.0);
+		let min = Rect::new(w - 88.0, 8.0, 40.0, 36.0);
+		self.region("win:min", min, Kind::Press, true, true);
+		if self.hovered("win:min") {
+			self.c.fill_round(min, 10.0, p.control_hover);
+		}
+		let (cx, cy) = (min.x + 20.0, min.y + 18.0);
 		self.c
 			.line(cx - 5.0, cy + 0.5, cx + 5.0, cy + 0.5, 1.0, p.foreground);
-		if !minimize_only {
-			self.region("win:close", close, Kind::Press, true, false);
-			let hover = self.hovered("win:close");
-			if hover {
-				self.c.fill(close, p.titlebar_close);
+		// Щелчок в самый угол окна тоже закрывает.
+		self.region(
+			"win:close",
+			Rect::new(close.x, 0.0, 48.0, 44.0),
+			Kind::Press,
+			true,
+			true,
+		);
+		let ink = if self.hovered("win:close") {
+			self.c.fill_round(close, 10.0, p.titlebar_close);
+			Color::hex(0xffffff)
+		} else {
+			p.foreground
+		};
+		let (cx, cy) = (close.x + 20.0, close.y + 18.0);
+		self.c
+			.line(cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, 1.0, ink);
+		self.c
+			.line(cx - 5.0, cy + 5.0, cx + 5.0, cy - 5.0, 1.0, ink);
+		for (id, r) in [("win:min", min), ("win:close", close)] {
+			if self.focused(id) {
+				self.c.stroke_round(r, 10.0, 2.0, p.primary);
 			}
-			let ink = if hover {
-				Color::hex(0xffffff)
-			} else {
-				p.foreground
-			};
-			let cx = close.x + close.w / 2.0;
-			let cy = close.y + close.h / 2.0;
-			self.c
-				.line(cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, 1.0, ink);
-			self.c
-				.line(cx - 5.0, cy + 5.0, cx + 5.0, cy - 5.0, 1.0, ink);
 		}
 	}
 
-	/// Ссылка-кнопка цветом `primary_text`.
-	pub fn link(
-		&mut self,
-		id: &str,
-		x: f32,
-		y: f32,
-		label: &str,
-		icon: Option<&str>,
-		size: f32,
-	) -> f32 {
-		let p = self.p;
-		let style = self.style(size, size + 5.0, Weight::Medium, p.primary_text);
-		let (w, _) = self.c.g.measure(label, &style, 1000.0);
-		let total = w + if icon.is_some() { 20.0 } else { 0.0 };
-		let r = Rect::new(x, y, total, size + 5.0);
-		self.region(id, r, Kind::Press, true, true);
+	/// Кнопка-ссылка 13 px с иконкой слева.
+	pub fn link(&mut self, id: &str, x: f32, y: f32, label: &str, icon: &str, color: Color) {
+		let color = if self.hovered(id) {
+			self.p.foreground
+		} else {
+			color
+		};
+		let style = self.style(13.0, 18.0, Weight::Medium, color);
+		let w = self.c.g.width(label, &style).ceil();
+		let r = Rect::new(x, y, w + 20.0, 18.0);
+		self.region(id, r.inset(-3.0), Kind::Press, true, true);
+		self.c.icon(icon, x, y + 2.0, 14.0, color, 0.0);
 		self.c
-			.text(label, Rect::new(x, y, w + 2.0, size + 5.0), &style);
-		if let Some(name) = icon {
-			self.c.icon(
-				name,
-				x + w + 4.0,
-				y + (size + 5.0 - 14.0) / 2.0,
-				14.0,
-				p.primary_text,
-				0.0,
-			);
-		}
-		if self.hovered(id) {
-			self.c.line(
-				x,
-				y + size + 4.0,
-				x + w,
-				y + size + 4.0,
-				1.0,
-				p.primary_text,
-			);
-		}
+			.text(label, Rect::new(x + 20.0, y, w + 2.0, 18.0), &style);
 		if self.focused(id) {
 			self.ring(r, 4.0);
 		}
-		total
 	}
 
-	/// Блок ошибки: плитка, заголовок, текст, «Подробнее». Возвращает высоту.
+	/// Поле с путём только для чтения.
+	pub fn path_field(&self, r: Rect, path: &str, error: bool) {
+		let p = self.p;
+		self.c.fill_round(r, 10.0, p.control);
+		if error {
+			self.c.stroke_round(r, 10.0, 1.0, p.destructive);
+		}
+		let style = self.style(13.0, 18.0, Weight::Regular, p.foreground).mono();
+		let inner = Rect::new(r.x + 12.0, r.y, r.w - 24.0, r.h);
+		self.c
+			.text_mid(&self.fit_path(path, &style, inner.w), inner, &style);
+	}
+
+	pub fn fit_path(&self, path: &str, style: &TextStyle, w: f32) -> String {
+		short_path(path, |s| self.c.g.width(s, style) <= w)
+	}
+
+	/// Ошибка: заголовок, текст, «Подробнее». Возвращает, на сколько прокручиваются подробности.
 	#[allow(clippy::too_many_arguments)]
 	pub fn error_block(
 		&mut self,
@@ -468,124 +474,139 @@ impl<'a> Ui<'a> {
 		text: &str,
 		details: Option<&str>,
 		open: bool,
+		scroll: f32,
 		copied: bool,
 	) -> f32 {
 		let p = self.p;
 		self.c
-			.fill_round(Rect::new(x, y, 40.0, 40.0), 12.0, p.destructive.alpha(0.1));
-		self.c
-			.icon("octagon-x", x + 10.0, y + 10.0, 20.0, p.destructive, 0.0);
-		let mut cy = y + 56.0;
-		let h = self.c.text(
+			.icon("octagon-x", x, y + 3.0, 18.0, p.destructive, 0.0);
+		self.c.text(
 			title,
-			Rect::new(x, cy, w, 26.0),
-			&self.style(20.0, 26.0, Weight::SemiBold, p.foreground),
+			Rect::new(x + 26.0, y, w - 26.0, 24.0),
+			&self.style(16.0, 24.0, Weight::SemiBold, p.destructive),
 		);
-		cy += h + 8.0;
-		let h = self.c.text(
+		let mut cy = y + 32.0;
+		cy += self.c.text(
 			text,
-			Rect::new(x, cy, w, 200.0),
+			Rect::new(x, cy, w.min(440.0), 200.0),
 			&self
-				.style(14.0, 22.0, Weight::Regular, p.muted_foreground)
+				.style(14.0, 20.0, Weight::Regular, p.muted_foreground)
 				.wrap(),
-		);
-		cy += h + 12.0;
-		if let Some(details) = details {
-			let label = if open {
-				self.t("common.hideDetails")
-			} else {
-				self.t("common.details")
-			};
-			let lw = self.link("details", x, cy, label, Some("chevron-down"), 13.0);
-			let _ = lw;
-			cy += 26.0;
-			if open {
-				let style = self
-					.style(12.0, 18.0, Weight::Regular, p.foreground)
-					.mono()
-					.wrap();
-				let (_, th) = self.c.g.measure(details, &style, w - 24.0);
-				let box_h = th.min(90.0) + 20.0 + 24.0;
-				let r = Rect::new(x, cy, w, box_h);
-				self.c.fill_round(r, 12.0, p.muted);
-				self.c.clip(Rect::new(r.x, r.y, r.w, r.h - 28.0));
-				self.c.text(
-					details,
-					Rect::new(x + 12.0, cy + 10.0, w - 24.0, th),
-					&style,
-				);
-				self.c.unclip();
-				let copy = if copied {
-					self.t("common.copied")
-				} else {
-					self.t("common.copy")
-				};
-				self.link("copy", x + 12.0, cy + box_h - 24.0, copy, None, 13.0);
-				cy += box_h + 8.0;
-			}
+		) + 14.0;
+		let Some(details) = details else {
+			return 0.0;
+		};
+		let chevron = if open {
+			"chevron-down"
+		} else {
+			"chevron-right"
+		};
+		let label = self.t("common.details");
+		self.link("details", x, cy, label, chevron, p.muted_foreground);
+		if !open {
+			return 0.0;
 		}
-		cy - y
-	}
-
-	/// Строка проверки системы.
-	#[allow(clippy::too_many_arguments)]
-	/// Строка проверки высотой `h`; `reserve` — место справа под кнопку действия.
-	#[allow(clippy::too_many_arguments)]
-	pub fn check_row(
-		&mut self,
-		r: Rect,
-		icon: &str,
-		title: &str,
-		hint: &str,
-		status: Status,
-		reserve: f32,
-	) {
-		let p = self.p;
-		let mid = r.y + (r.h - 1.0) / 2.0;
+		cy += 26.0;
+		let style = self
+			.style(12.0, 18.0, Weight::Regular, p.foreground)
+			.mono()
+			.wrap();
+		let (_, th) = self.c.g.measure(details, &style, w - 28.0);
+		let shown = th.min(108.0);
+		let max = th - shown;
+		let scroll = scroll.min(max);
 		self.c
-			.icon(icon, r.x, mid - 10.0, 20.0, p.muted_foreground, 0.0);
-		let text_w = r.w - 64.0 - reserve;
+			.fill_round(Rect::new(x, cy, w, shown + 50.0), 14.0, p.panel);
+		let text = Rect::new(x + 14.0, cy + 12.0, w - 28.0, shown);
+		self.c.clip(text);
 		self.c.text(
-			title,
-			Rect::new(r.x + 32.0, mid - 19.0, text_w, 20.0),
-			&self.style(14.0, 20.0, Weight::Medium, p.foreground),
+			details,
+			Rect::new(text.x, text.y - scroll, text.w, th),
+			&style,
 		);
-		self.c.text(
-			hint,
-			Rect::new(r.x + 32.0, mid + 1.0, text_w, 18.0),
-			&self.style(13.0, 18.0, Weight::Regular, p.muted_foreground),
-		);
-		let sx = r.right() - 20.0;
-		let sy = mid - 10.0;
-		match status {
-			Status::Waiting => self
-				.c
-				.fill_circle(sx + 10.0, sy + 10.0, 3.0, p.control_track),
-			Status::Running => self.spinner(sx, sy, 20.0, p.primary_text),
-			Status::Ok => self.c.icon("circle-check", sx, sy, 20.0, p.success, 0.0),
-			Status::Warn => self
-				.c
-				.icon("triangle-exclamation-point", sx, sy, 20.0, p.warning, 0.0),
-			Status::Error => self.c.icon("octagon-x", sx, sy, 20.0, p.destructive, 0.0),
+		self.c.unclip();
+		if max > 0.0 {
+			let h = (shown * shown / th).max(16.0);
+			let top = text.y + (shown - h) * scroll / max;
+			self.c
+				.fill_round(Rect::new(x + w - 8.0, top, 4.0, h), 2.0, p.control_strong);
 		}
-		let line = r.bottom() - 0.5;
-		self.c.line(r.x, line, r.right(), line, 1.0, p.border);
+		let (copy, icon) = if copied {
+			(self.t("common.copied"), "check")
+		} else {
+			(self.t("common.copy"), "copy")
+		};
+		self.link(
+			"copy",
+			x + 14.0,
+			cy + 12.0 + shown + 8.0,
+			copy,
+			icon,
+			p.primary_text,
+		);
+		max
 	}
 
-	/// Подэтап: точка, спиннер или галочка и подпись.
-	pub fn phase_row(&mut self, x: f32, y: f32, label: &str, status: Status) {
+	/// Список строк в блоке. Возвращает высоту.
+	pub fn list(&mut self, x: f32, y: f32, w: f32, row_h: f32, rows: &[Row]) -> f32 {
 		let p = self.p;
-		match status {
-			Status::Waiting => self.c.fill_circle(x + 8.0, y + 10.0, 3.0, p.control_track),
-			Status::Running => self.spinner(x, y + 2.0, 16.0, p.primary_text),
-			Status::Error => self.c.icon("x", x, y + 2.0, 16.0, p.destructive, 0.0),
-			_ => self.c.icon("check", x, y + 2.0, 16.0, p.success, 0.0),
+		let height = rows.len() as f32 * row_h + 8.0;
+		self.c.fill_round(Rect::new(x, y, w, height), 14.0, p.panel);
+		let base = self.c.opacity;
+		for (i, row) in rows.iter().enumerate() {
+			let r = Rect::new(x + 14.0, y + 4.0 + i as f32 * row_h, w - 28.0, row_h);
+			if row.status == Some(Status::Waiting) {
+				self.c.opacity = base * 0.6;
+			}
+			let mid = r.y + (r.h - 18.0) / 2.0;
+			let mut left = r.x;
+			if let Some(icon) = row.icon {
+				self.c.icon(icon, left, mid, 18.0, p.muted_foreground, 0.0);
+				left += 30.0;
+			}
+			let style = self.style(14.0, 20.0, Weight::Medium, p.foreground);
+			let tw = self.c.g.width(row.title, &style).ceil() + 1.0;
+			self.c
+				.text_mid(row.title, Rect::new(left, r.y, tw, r.h), &style);
+			left += tw + 12.0;
+			let mut right = r.right();
+			let sx = right - 18.0;
+			let mark = match row.status {
+				Some(Status::Ok) => Some(("circle-check", p.success)),
+				Some(Status::Warn) => Some(("triangle-exclamation-point", p.warning)),
+				Some(Status::Error) => Some(("octagon-x", p.destructive)),
+				Some(Status::Running) => {
+					self.spinner(sx, mid, 18.0, p.primary_text);
+					right = sx - 12.0;
+					None
+				}
+				_ => None,
+			};
+			if let Some((name, color)) = mark {
+				self.c.icon(name, sx, mid, 18.0, color, 0.0);
+				right = sx - 12.0;
+			}
+			if let Some((id, label)) = row.action {
+				let bw = self.width_of(label, false, true);
+				let b = Rect::new(right - bw, r.y + (r.h - SMALL_H) / 2.0, bw, SMALL_H);
+				self.button(id, b, label, Variant::Control, true, None, false);
+				right = b.x - 12.0;
+			}
+			let color = match row.status {
+				Some(Status::Error) => p.destructive,
+				Some(Status::Warn) => p.warning,
+				_ => p.muted_foreground,
+			};
+			self.c.text_mid(
+				&row.value,
+				Rect::new(left, r.y, right - left, r.h),
+				&self
+					.style(13.0, 18.0, Weight::Regular, color)
+					.align(Align::End),
+			);
+			self.c.opacity = base;
 		}
-		self.c.text(
-			label,
-			Rect::new(x + 28.0, y, 420.0, 20.0),
-			&self.style(14.0, 20.0, Weight::Regular, p.foreground),
-		);
+		height
 	}
 }
 
@@ -598,8 +619,36 @@ pub enum Status {
 	Error,
 }
 
-/// Путь с многоточием посередине, чтобы влез в `max` символов.
-pub fn middle_ellipsis(path: &str, max: usize) -> String {
+/// Путь, который влезает по `fits`: сначала пропускаем папки в середине, потом знаки.
+pub fn short_path(path: &str, fits: impl Fn(&str) -> bool) -> String {
+	if fits(path) {
+		return path.to_owned();
+	}
+	let parts: Vec<&str> = path.split('\\').collect();
+	for (head, tail) in [(3, 2), (2, 2), (1, 2), (1, 1)] {
+		if parts.len() > head + tail {
+			let s = format!(
+				"{}\\…\\{}",
+				parts[..head].join("\\"),
+				parts[parts.len() - tail..].join("\\")
+			);
+			if fits(&s) {
+				return s;
+			}
+		}
+	}
+	let mut max = path.chars().count();
+	while max > 8 {
+		max -= 1;
+		let s = middle_ellipsis(path, max);
+		if fits(&s) {
+			return s;
+		}
+	}
+	middle_ellipsis(path, 8)
+}
+
+fn middle_ellipsis(path: &str, max: usize) -> String {
 	let chars: Vec<char> = path.chars().collect();
 	if chars.len() <= max || max < 8 {
 		return path.to_owned();
@@ -617,15 +666,24 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn shortens_paths_in_the_middle() {
-		assert_eq!(middle_ellipsis("C:\\a", 20), "C:\\a");
-		let s = middle_ellipsis(
-			"C:\\Users\\someone\\AppData\\Local\\Programs\\LeeLauncher",
-			30,
+	fn shortens_paths_by_folders() {
+		let max = |n: usize| move |s: &str| s.chars().count() <= n;
+		let path = r"C:\Users\someone\AppData\Local\Programs\LeeLauncher";
+		assert_eq!(short_path(r"C:\a", max(20)), r"C:\a");
+		assert_eq!(
+			short_path(path, max(45)),
+			r"C:\Users\someone\…\Programs\LeeLauncher"
 		);
+		assert_eq!(short_path(path, max(26)), r"C:\…\Programs\LeeLauncher");
+		assert_eq!(short_path(path, max(17)), r"C:\…\LeeLauncher");
+	}
+
+	#[test]
+	fn shortens_long_names_by_letters() {
+		let s = short_path(&format!(r"C:\{}", "x".repeat(200)), |s| {
+			s.chars().count() <= 30
+		});
 		assert_eq!(s.chars().count(), 30);
-		assert!(s.starts_with("C:\\Users"));
-		assert!(s.ends_with("LeeLauncher"));
-		assert!(s.contains('…'));
+		assert!(s.starts_with(r"C:\") && s.contains('…'));
 	}
 }

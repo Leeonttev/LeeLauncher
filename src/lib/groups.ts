@@ -46,26 +46,35 @@ export function groupErrorText(error: AppError): string {
 	return errorText(error);
 }
 
-/* Свёрнутые группы: JSON-массив ключей. */
+/* Папка, открытая на странице «Сборки» */
 
-const COLLAPSED_KEY = "instances-collapsed";
+/** `null` — все сборки, `none` — без папки. */
+export type FolderPick = `g:${string}` | "none" | null;
 
-function loadCollapsed(): ReadonlySet<string> {
-	try {
-		const value: unknown = JSON.parse(readStorage(COLLAPSED_KEY) ?? "[]");
-		return new Set(Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
-	} catch {
-		return new Set();
-	}
+const FOLDER_KEY = "instances-folder";
+writeStorage("instances-collapsed", null);
+
+function loadPick(): FolderPick {
+	const value = readStorage(FOLDER_KEY);
+	return value === "none" || value?.startsWith("g:") ? (value as FolderPick) : null;
+}
+
+export function folderPick(group: string | null): Exclude<FolderPick, null> {
+	const key = groupKey(group);
+	return key ? `g:${key}` : "none";
+}
+
+export function inFolder(instance: Instance, pick: FolderPick): boolean {
+	return pick === null || folderPick(instance.group) === pick;
 }
 
 export type GroupsUi = {
-	collapsed: ReadonlySet<string>;
-	/** Подсветка свёрнутой группы, в которую перенесли сборку. */
-	flash: string | null;
+	selected: FolderPick;
+	/** Подсветка папки, в которую перенесли сборку. */
+	flash: FolderPick;
 };
 
-let ui: GroupsUi = { collapsed: loadCollapsed(), flash: null };
+let ui: GroupsUi = { selected: loadPick(), flash: null };
 const uiListeners = new Set<() => void>();
 let flashTimer: number | undefined;
 
@@ -74,59 +83,45 @@ function setUi(next: Partial<GroupsUi>) {
 	for (const listener of uiListeners) listener();
 }
 
-function saveCollapsed(collapsed: ReadonlySet<string>) {
-	setUi({ collapsed });
-	writeStorage(COLLAPSED_KEY, collapsed.size ? JSON.stringify([...collapsed]) : null);
+export function selectFolder(selected: FolderPick) {
+	if (ui.selected === selected) return;
+	setUi({ selected });
+	writeStorage(FOLDER_KEY, selected);
 }
 
-export function setGroupCollapsed(key: string, collapsed: boolean) {
-	if (ui.collapsed.has(key) === collapsed) return;
-	const next = new Set(ui.collapsed);
-	if (collapsed) next.add(key);
-	else next.delete(key);
-	saveCollapsed(next);
-}
-
-export function setGroupsCollapsed(keys: string[], collapsed: boolean) {
-	const next = new Set(ui.collapsed);
-	for (const key of keys) {
-		if (collapsed) next.add(key);
-		else next.delete(key);
-	}
-	saveCollapsed(next);
-}
-
-/** Пока идут переименования, `pruneCollapsed` ничего не чистит. */
+/** Пока идёт переименование, папки со старым или новым именем может ещё не быть. */
 let renaming = 0;
 
-/** Свёрнутость переезжает сразу: ядро шлёт `instances-changed` раньше ответа команды. `ok = false` — вернуть как было. */
+/** Выбор переезжает сразу: ядро шлёт `instances-changed` раньше ответа команды. `ok = false` — вернуть как было. */
 export function beginGroupRename(from: string, to: string): (ok: boolean) => void {
-	const before = ui.collapsed;
+	const before = folderPick(from);
+	const after = folderPick(to);
+	const moves = ui.selected === before;
 	renaming++;
-	if (from !== to && before.has(from)) {
-		const next = new Set(before);
-		next.delete(from);
-		next.add(to);
-		saveCollapsed(next);
-	}
+	if (moves) selectFolder(after);
 	let done = false;
 	return (ok) => {
 		if (done) return;
 		done = true;
 		renaming--;
-		if (!ok) saveCollapsed(before);
+		if (!ok && moves && ui.selected === after) selectFolder(before);
 	};
 }
 
-export function pruneCollapsed(existing: ReadonlySet<string>) {
-	if (renaming > 0) return;
-	const next = [...ui.collapsed].filter((key) => existing.has(key));
-	if (next.length !== ui.collapsed.size) saveCollapsed(new Set(next));
+/** Папки не стало — показываем все сборки. */
+export function checkSelectedFolder(instances: Instance[]) {
+	const { selected } = ui;
+	if (renaming > 0 || selected === null) return;
+	const exists =
+		selected === "none"
+			? instances.some((i) => i.group)
+			: instances.some((i) => folderPick(i.group) === selected);
+	if (!exists) selectFolder(null);
 }
 
-export function flashGroup(key: string) {
+export function flashFolder(pick: FolderPick) {
 	clearTimeout(flashTimer);
-	setUi({ flash: key });
+	setUi({ flash: pick });
 	flashTimer = window.setTimeout(() => setUi({ flash: null }), 600);
 }
 
@@ -202,8 +197,12 @@ export function closeGroupDialog() {
 }
 
 export function restoreGroupDialogFocus(event: Event) {
-	const target = dialogs.returnFocus;
-	if (!target?.isConnected) return;
+	const { returnFocus } = dialogs;
+	// Переименованной или удалённой папки уже нет — фокус на открытую.
+	const target = returnFocus?.isConnected
+		? returnFocus
+		: document.querySelector<HTMLElement>('[data-folder][aria-checked="true"]');
+	if (!target) return;
 	event.preventDefault();
 	target.focus();
 }

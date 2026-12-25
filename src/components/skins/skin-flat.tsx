@@ -1,5 +1,5 @@
 import { Bookmark, Shirt } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { SkinModel } from "@/lib/api";
 import { drawCapeFront, drawSkinFigure } from "@/lib/skin-texture";
@@ -16,13 +16,15 @@ export function SkinFlat({
 	side = "front",
 	fallback,
 	className,
+	style,
 }: {
 	texture: string;
 	fallback?: string;
 	model: SkinModel;
-	scale: 4 | 8;
+	scale: 4 | 5 | 6 | 8;
 	side?: "front" | "back";
 	className?: string;
+	style?: CSSProperties;
 }) {
 	const ref = useRef<HTMLCanvasElement>(null);
 	const key = `${model}:${side}:${texture}`;
@@ -59,7 +61,11 @@ export function SkinFlat({
 	const width = WIDTH * scale;
 	const height = HEIGHT * scale;
 	return (
-		<span aria-hidden className={cn("relative block shrink-0", className)} style={{ width, height }}>
+		<span
+			aria-hidden
+			className={cn("relative block shrink-0", className)}
+			style={{ ...style, width, height }}
+		>
 			<canvas
 				ref={ref}
 				width={WIDTH}
@@ -95,7 +101,7 @@ export function CapeFlat({ texture }: { texture: string | null }) {
 
 	if (!texture || failed === texture)
 		return (
-			<span aria-hidden className="flex h-8 w-5 shrink-0 items-center justify-center">
+			<span aria-hidden className="flex h-6 w-[15px] shrink-0 items-center justify-center">
 				<Bookmark />
 			</span>
 		);
@@ -105,7 +111,7 @@ export function CapeFlat({ texture }: { texture: string | null }) {
 			aria-hidden
 			width={10}
 			height={16}
-			className="h-8 w-5 shrink-0 [image-rendering:pixelated]"
+			className="h-6 w-[15px] shrink-0 [image-rendering:pixelated]"
 		/>
 	);
 }

@@ -18,6 +18,7 @@ export function Segments({
 	options,
 	layoutId,
 	disabled,
+	fill,
 }: {
 	label: string;
 	value: string;
@@ -25,6 +26,8 @@ export function Segments({
 	options: SegmentOption[];
 	layoutId: string;
 	disabled?: boolean;
+	/** На всю ширину, пункты поровну. */
+	fill?: boolean;
 }) {
 	const group = useId() + layoutId;
 	return (
@@ -34,7 +37,7 @@ export function Segments({
 			value={value}
 			onValueChange={onChange}
 			orientation="horizontal"
-			className={segmentGroup}
+			className={cn(segmentGroup, fill && "flex w-full")}
 		>
 			{options.map((option) => {
 				const item = (
@@ -42,7 +45,7 @@ export function Segments({
 						key={option.value}
 						value={option.value}
 						aria-label={option.label}
-						className={cn(segmentItem, option.label ? "w-8" : "px-3")}
+						className={cn(segmentItem, option.label ? "w-8" : "px-3", fill && "flex-1")}
 					>
 						{option.value === value && (
 							<SlidingMarker group={group} value={value} className={segmentThumb} />

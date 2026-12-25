@@ -5,103 +5,42 @@ import {
 	FolderOpen,
 	FolderPlus,
 	Minus,
+	PackageOpen,
 	Pencil,
 	Play,
 	RefreshCcwDot,
 	Square,
+	StepForward,
 	Trash2,
 	type LucideIcon,
 } from "lucide-react";
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import {
-	ContextMenuContent,
-	ContextMenuItem,
-	ContextMenuRadioGroup,
-	ContextMenuRadioItem,
-	ContextMenuSeparator,
-	ContextMenuSub,
-	ContextMenuSubContent,
-	ContextMenuSubTrigger,
-} from "@/components/ui/context-menu";
-import {
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuRadioGroup,
-	DropdownMenuRadioItem,
-	DropdownMenuSeparator,
-	DropdownMenuSub,
-	DropdownMenuSubContent,
-	DropdownMenuSubTrigger,
-} from "@/components/ui/dropdown-menu";
+import { toast } from "@/lib/toast";
+import { MENU_PARTS, type MenuItemProps, type MenuKind, type MenuParts } from "@/components/menu-parts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import { useAccounts } from "@/lib/accounts";
 import type { Instance } from "@/lib/api";
 import { toAppError } from "@/lib/errors";
+import { openExportDialog, useExportBlock } from "@/lib/export";
 import { groupErrorText, groupKey, listGroups, openGroupDialog } from "@/lib/groups";
 import {
 	canPlayAgain,
 	copyStarting,
 	duplicateInstance,
+	installInstance,
 	isBusy,
 	launchInstance,
 	moveInstanceToGroup,
 	openInstanceDialog,
 	openInstanceFolder,
 	statusOf,
+	unfinishedWork,
 	useInstances,
 } from "@/lib/instances";
 import { instancePath, navigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
-
-type MenuKind = "dropdown" | "context";
-
-type ItemProps = {
-	className?: string;
-	disabled?: boolean;
-	variant?: "default" | "destructive";
-	"aria-disabled"?: boolean;
-	onSelect?: (event: Event) => void;
-	children: ReactNode;
-};
-
-type Parts = {
-	Item: ComponentType<ItemProps>;
-	Separator: ComponentType<{ className?: string }>;
-	Sub: ComponentType<{ children: ReactNode }>;
-	SubTrigger: ComponentType<{ className?: string; children: ReactNode }>;
-	SubContent: ComponentType<{ className?: string; children: ReactNode }>;
-	RadioGroup: ComponentType<{ value?: string; children: ReactNode }>;
-	RadioItem: ComponentType<{
-		value: string;
-		className?: string;
-		onSelect?: () => void;
-		children: ReactNode;
-	}>;
-};
-
-const ITEMS: Record<MenuKind, Parts> = {
-	dropdown: {
-		Item: DropdownMenuItem,
-		Separator: DropdownMenuSeparator,
-		Sub: DropdownMenuSub,
-		SubTrigger: DropdownMenuSubTrigger,
-		SubContent: DropdownMenuSubContent,
-		RadioGroup: DropdownMenuRadioGroup,
-		RadioItem: DropdownMenuRadioItem,
-	},
-	context: {
-		Item: ContextMenuItem,
-		Separator: ContextMenuSeparator,
-		Sub: ContextMenuSub,
-		SubTrigger: ContextMenuSubTrigger,
-		SubContent: ContextMenuSubContent,
-		RadioGroup: ContextMenuRadioGroup,
-		RadioItem: ContextMenuRadioItem,
-	},
-};
 
 type InstanceMenuProps = {
 	instance: Instance;
@@ -116,14 +55,15 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 	const status = statusOf(instance, store);
 	const busy = isBusy(status);
 	const { defer, onCloseAutoFocus } = usePendingAction();
-	const parts = ITEMS[kind];
-	const { Item, Separator } = parts;
+	const parts = MENU_PARTS[kind];
+	const { Content, Item, Separator } = parts;
 	const busyNote = busy
 		? status === "running" || status === "launching"
 			? t("instance.menu.busyRunning")
 			: t("instance.menu.busyInstalling")
 		: null;
 
+	const exportBlock = useExportBlock(instance);
 	const accounts = useAccounts();
 	// Повторяет главную кнопку «Играть ещё»: аккаунт выбирается в окне запуска.
 	const anotherCopy = canPlayAgain(instance.id, accounts, store) && (
@@ -151,6 +91,14 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 							onSelect={() => defer(() => void launchInstance(instance.id, focusTarget()))}
 						/>
 					)}
+					{status === "install_failed" && unfinishedWork(instance) && (
+						<MenuRow
+							Item={Item}
+							icon={StepForward}
+							label={t("instance.continue")}
+							onSelect={() => void installInstance(instance.id)}
+						/>
+					)}
 					{status === "running" && (
 						<MenuRow
 							Item={Item}
@@ -166,13 +114,13 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 						label={t("instance.menu.open")}
 						onSelect={() => navigate(instancePath(instance.id))}
 					/>
-					<Separator className="-mx-1.5 my-1" />
+					<Separator className="-mx-1 my-1" />
 				</>
 			)}
 			{onPage && anotherCopy && (
 				<>
 					{anotherCopy}
-					<Separator className="-mx-1.5 my-1" />
+					<Separator className="-mx-1 my-1" />
 				</>
 			)}
 			<MenuRow
@@ -197,6 +145,20 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 				disabled={busy}
 				onSelect={() => void duplicateInstance(instance.id)}
 			/>
+			<MenuRow
+				Item={Item}
+				icon={PackageOpen}
+				label={t("export.menu")}
+				note={
+					exportBlock === "installing"
+						? t("instance.menu.busyInstalling")
+						: exportBlock
+							? t("export.notInstalled")
+							: null
+				}
+				disabled={exportBlock !== null}
+				onSelect={() => defer(() => openExportDialog(instance.id, focusTarget()))}
+			/>
 			<MoveToGroup
 				instance={instance}
 				parts={parts}
@@ -214,7 +176,7 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 				disabled={busy}
 				onSelect={() => dialog("reinstall")}
 			/>
-			<Separator className="-mx-1.5 my-1" />
+			<Separator className="-mx-1 my-1" />
 			<MenuRow
 				Item={Item}
 				icon={Trash2}
@@ -227,15 +189,14 @@ export function InstanceMenuContent({ instance, kind, onPage = false, focusTarge
 		</>
 	);
 
-	const className = "w-60";
-	return kind === "dropdown" ? (
-		<DropdownMenuContent align="end" className={className} onCloseAutoFocus={onCloseAutoFocus}>
+	return (
+		<Content
+			className="w-60"
+			onCloseAutoFocus={onCloseAutoFocus}
+			{...(kind === "dropdown" && { align: "end" })}
+		>
 			{items}
-		</DropdownMenuContent>
-	) : (
-		<ContextMenuContent className={className} onCloseAutoFocus={onCloseAutoFocus}>
-			{items}
-		</ContextMenuContent>
+		</Content>
 	);
 }
 
@@ -245,7 +206,7 @@ function AnotherCopy({
 	waiting,
 	onSelect,
 }: {
-	Item: ComponentType<ItemProps>;
+	Item: ComponentType<MenuItemProps>;
 	waiting: boolean;
 	onSelect: () => void;
 }) {
@@ -280,7 +241,7 @@ function MoveToGroup({
 	openNewGroup,
 }: {
 	instance: Instance;
-	parts: Parts;
+	parts: MenuParts;
 	openNewGroup: () => void;
 }) {
 	const { t, i18n } = useTranslation();
@@ -352,7 +313,7 @@ function MenuRow({
 	destructive,
 	onSelect,
 }: {
-	Item: ComponentType<ItemProps>;
+	Item: ComponentType<MenuItemProps>;
 	icon: LucideIcon;
 	label: string;
 	note?: string | null;
@@ -362,7 +323,7 @@ function MenuRow({
 }) {
 	return (
 		<Item
-			className={cn("h-9 gap-2.5 px-2.5", destructive && "focus:bg-destructive/10")}
+			className={cn("h-9 gap-2.5 px-2.5", destructive && "focus:bg-destructive-soft")}
 			disabled={disabled}
 			variant={destructive ? "destructive" : "default"}
 			onSelect={onSelect}

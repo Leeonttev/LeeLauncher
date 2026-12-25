@@ -2,6 +2,7 @@
 
 mod app;
 mod art_data;
+mod gate;
 mod gfx;
 mod install;
 mod preview;
@@ -13,8 +14,10 @@ mod ui;
 mod window;
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use app::{App, Mode};
+use sys::Lock;
 use text::Lang;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -65,6 +68,26 @@ fn parse(args: impl IntoIterator<Item = String>) -> Args {
 	out
 }
 
+/// Единственный установщик за раз. Другой уже открыт — показывает его окно и отдаёт `None`.
+fn single(lang: Lang) -> Option<Lock> {
+	let name = Lock::name();
+	let start = Instant::now();
+	loop {
+		if let Some(lock) = Lock::take(&name) {
+			return Some(lock);
+		}
+		if sys::show_other_setup() {
+			return None;
+		}
+		// Окна нет: тот процесс ещё запускается, уже закрывается или работает молча.
+		if start.elapsed() > Duration::from_secs(5) {
+			sys::message(text::t(lang, "busy.text"));
+			return None;
+		}
+		std::thread::sleep(Duration::from_millis(100));
+	}
+}
+
 fn main() {
 	// Установщик запускают из «Загрузок», где рядом может лежать чужая DLL с тем же именем.
 	// Отложенные DLL (см. build.rs) после этого берутся только из System32.
@@ -91,14 +114,50 @@ fn main() {
 		return;
 	}
 	let lang = args.lang.unwrap_or_else(Lang::system);
+
+	if args.update {
+		// Занятость проверяет фоновая задача: окно должно появиться сразу.
+		let dir = args
+			.dir
+			.clone()
+			.or_else(sys::install_location)
+			.unwrap_or_else(sys::default_dir);
+		let _ = window::run(|spawn| {
+			let mut a = App::new(Mode::Silent, lang, Some(spawn));
+			a.dir = dir;
+			a.relaunch = args.relaunch;
+			a.relaunch_args = args.launcher_args.clone();
+			a.start_silent();
+			a
+		});
+		return;
+	}
+
+	let lock = if args.from.is_some() || args.quiet {
+		// Копию `uninstall.exe` запускает сам `uninstall.exe` и сразу выходит.
+		Lock::wait(&Lock::name(), Duration::from_secs(15))
+	} else {
+		None
+	};
+	if lock.is_none() && args.quiet {
+		std::process::exit(1);
+	}
+	let Some(_lock) = lock.or_else(|| single(lang)) else {
+		return;
+	};
 	std::thread::spawn(sys::clean_self_test_dirs);
+	if !args.uninstall
+		&& let Some(dir) = sys::install_location()
+	{
+		let _ = install::recover(&sys::User, &dir, true);
+	}
 	let existing = sys::existing_install();
 
 	if args.uninstall {
 		let dir = args
 			.from
 			.clone()
-			.or_else(|| existing.as_ref().map(|e| e.dir.clone()))
+			.or_else(sys::install_location)
 			.or_else(|| {
 				std::env::current_exe()
 					.ok()
@@ -127,11 +186,11 @@ fn main() {
 			}
 		}
 		let temp_copy = args.from.is_some();
+		let mut failed = false;
 		if args.quiet {
 			let ours = sys::install_dir_created();
-			install::remove_system(&dir);
 			let me = std::env::current_exe().ok();
-			let _ = install::remove_files(&dir, me.as_deref(), ours);
+			failed = install::uninstall(&sys::User, &dir, me.as_deref(), ours).is_err();
 		} else {
 			let _ = window::run(|spawn| {
 				let mut a = App::new(Mode::Uninstall, lang, Some(spawn));
@@ -143,23 +202,9 @@ fn main() {
 		if temp_copy && let Ok(me) = std::env::current_exe() {
 			sys::delete_after_exit(&me);
 		}
-		return;
-	}
-
-	if args.update {
-		let dir = args
-			.dir
-			.clone()
-			.or_else(|| existing.as_ref().map(|e| e.dir.clone()))
-			.unwrap_or_else(sys::default_dir);
-		let _ = window::run(|spawn| {
-			let mut a = App::new(Mode::Silent, lang, Some(spawn));
-			a.dir = dir;
-			a.relaunch = args.relaunch;
-			a.relaunch_args = args.launcher_args.clone();
-			a.start_silent();
-			a
-		});
+		if failed {
+			std::process::exit(1);
+		}
 		return;
 	}
 
@@ -167,6 +212,7 @@ fn main() {
 		let mut a = App::new(Mode::Wizard, lang, Some(spawn));
 		a.dir = args.dir.clone().unwrap_or_else(sys::default_dir);
 		a.existing = existing;
+		a.refresh_free();
 		a
 	});
 }

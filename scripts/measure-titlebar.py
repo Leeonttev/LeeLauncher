@@ -5,13 +5,13 @@ import sys
 from PIL import ImageFont
 
 base = 'node_modules/@fontsource-variable/onest/files/'
-# --mac: слева место под системные кнопки окна (92 вместо 20), справа своих кнопок окна и линии нет, отступ 12.
+# Поля полосы равны полям страницы (--page-gutter). --mac: слева место под системные кнопки окна (92), справа своих кнопок окна нет.
 MAC = '--mac' in sys.argv
 args = [int(a) for a in sys.argv[1:] if a != '--mac']
-WORDMARK, COMPACT, NICK_REMINDER, ICONS, ACCOUNTS_LABEL = args[:5] if len(args) >= 5 else ((1088, 960, 928, 888, 960) if MAC else (1152, 1032, 1000, 960, 1032))  # accountsLabel = compact
-LEFT = 92 if MAC else 20
+WORDMARK, COMPACT, NICK_REMINDER, ICONS, ACCOUNTS_LABEL = args[:5] if len(args) >= 5 else ((1096, 968, 928, 888, 968) if MAC else (1132, 1000, 964, 924, 1000))  # accountsLabel = compact
 LOCKUP = 22 * 747.42 / 116.5
 SPARK = 22 * 91.579 / 100
+CONTROLS = 3 * 32  # свои кнопки окна
 GAP = 12  # от знака до кнопок истории
 HISTORY = 32 + 2 + 32  # «Назад» и «Вперёд» по 32, зазор 2
 REMINDER = 4 + 36  # кнопка-напоминание об обновлении
@@ -31,7 +31,7 @@ def tab(label, playing, icons, cyr):
     return w
 
 
-widths = sorted({WORDMARK, WORDMARK - 1, COMPACT, COMPACT - 1, NICK_REMINDER, NICK_REMINDER - 1, ICONS, ICONS - 1, ACCOUNTS_LABEL, ACCOUNTS_LABEL - 1, 960}, reverse=True)
+widths = sorted({WORDMARK, WORDMARK - 1, COMPACT, COMPACT - 1, NICK_REMINDER, NICK_REMINDER - 1, ICONS, ICONS - 1, ACCOUNTS_LABEL, ACCOUNTS_LABEL - 1, 1100, 1099, 960}, reverse=True)
 # Подписи кнопки «Аккаунты» (2+ аккаунта): заголовок 14/500 и худшая вторая строка 12/400 (+ точка 6 и зазор 4 у «в игре»).
 ACCOUNTS = {"ru": ("Аккаунты", ["12 аккаунтов"], ["в игре: 12"]), "en": ("Accounts", ["12 accounts"], ["playing: 12"])}
 for lang, labels, add, cyr in (("ru", ["Главная", "Сборки", "Каталог", "Скины"], "Добавить аккаунт", True),
@@ -40,7 +40,9 @@ for lang, labels, add, cyr in (("ru", ["Главная", "Сборки", "Кат
         for reminder in (False, True):
             wordmark, compact, icons = width >= WORDMARK, width < COMPACT, width < ICONS
             hidden = reminder and width < NICK_REMINDER
-            brand = math.ceil(LEFT + (LOCKUP if wordmark else SPARK) + GAP)
+            gutter = 24 if width >= 1100 else 16
+            left = 92 if MAC else gutter
+            brand = math.ceil(left + (LOCKUP if wordmark else SPARK) + GAP)
             tabs = sum(tab(l, i == 1, icons, cyr) for i, l in enumerate(labels)) + 3 * 2
             nav = 8 + 6 + tabs + 6
             # Таблетка аккаунта: 4 + голова 32 + 10 + ник + 10 + шеврон 16 + 10; ник спрятан — без ника и одного зазора.
@@ -54,7 +56,7 @@ for lang, labels, add, cyr in (("ru", ["Главная", "Сборки", "Кат
             # «Добавить аккаунт»: 4 + пустая голова 32 + 10 + подпись + 10; при напоминании в узкой полосе подпись до 64.
             add_btn = 4 + 32 + 10 + min(onest(add, 14, 600, cyr), 64 if hidden else 96 if compact else 999) + 10
             # Справа «Загрузки» и «Настройки» по 36, напоминание — ещё 40.
-            right = max(acct, add_btn) + (REMINDER if reminder else 0) + 4 + 36 + 4 + 36 + (12 if MAC else 8)
-            total = brand + HISTORY + nav + right + (0 if MAC else 5 + 138)
+            right = max(acct, add_btn) + (REMINDER if reminder else 0) + 4 + 36 + 4 + 36 + (gutter if MAC else 8 + CONTROLS + gutter)
+            total = brand + HISTORY + nav + right
             mode = ("lockup" if wordmark else "spark") + (" compact" if compact else "") + (" no-nick" if hidden else "") + (" icons" if icons else "")
             print(f"{lang} {width}{' +reminder' if reminder else ''} [{mode}]: brand {brand} tabs {round(tabs)} total {math.ceil(total)} spare {math.floor(width - total)}")

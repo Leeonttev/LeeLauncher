@@ -1,5 +1,5 @@
 import { TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -23,56 +23,64 @@ function clamp(mb: number, min: number, max: number) {
 
 type MemoryFieldProps = {
 	valueMb: number;
-	onCommit: (mb: number) => void;
+	/** Показываем выбранное, пока идёт запись; не удалась — снова сохранённое. */
+	onCommit: (mb: number) => Promise<unknown> | void;
 	/** `null` — ещё неизвестен, 0 — ядро не смогло определить. */
 	totalMb: number | null;
-	hint: string;
 	labelledBy: string;
 	disabled?: boolean;
-	/** Ползунок 200 px и поле в одну строку, без подписей шкалы и подсказки: строка настроек. */
-	compact?: boolean;
+	/** Ползунок на всё место, а не 200 px, и предупреждение под ним. */
+	fluid?: boolean;
 };
 
 export function MemoryField({
 	valueMb,
 	onCommit,
 	totalMb,
-	hint,
 	labelledBy,
 	disabled,
-	compact,
+	fluid = false,
 }: MemoryFieldProps) {
 	const { t } = useTranslation();
 	const [draft, setDraft] = useState<number | null>(null);
 	const [text, setText] = useState<string | null>(null);
+	/** Последнее отправленное, пока ядро не ответило. */
+	const pending = useRef<{ mb: number } | null>(null);
 
-	if (totalMb === null) {
-		if (compact)
-			return (
-				<div className="flex items-center gap-3">
-					<Skeleton className="h-1.5 w-[200px]" />
-					<Input disabled className="h-9 w-20" aria-label={t("settings.game.memory.inputLabel")} />
-				</div>
-			);
+	const track = fluid ? "min-w-0 flex-1" : "w-[200px]";
+
+	if (totalMb === null)
 		return (
-			<div className="flex items-center gap-4">
-				<Skeleton className="h-1.5 w-full max-w-[480px]" />
+			<div className="flex items-center gap-3">
+				<div className={track}>
+					<Skeleton className="h-1.5 w-full" />
+				</div>
 				<Input disabled className="h-9 w-20" aria-label={t("settings.game.memory.inputLabel")} />
 			</div>
 		);
-	}
 
 	const { min, max } = memoryRange(totalMb);
 	const current = clamp(draft ?? valueMb, min, max);
 	const tooMuch = totalMb > 0 && current > totalMb * 0.75;
+
+	const commit = (mb: number) => {
+		if (mb === (pending.current?.mb ?? valueMb)) return;
+		const request = { mb };
+		pending.current = request;
+		setDraft(mb);
+		void Promise.resolve(onCommit(mb)).finally(() => {
+			if (pending.current !== request) return;
+			pending.current = null;
+			setDraft(null);
+		});
+	};
 
 	const commitText = () => {
 		if (text === null) return;
 		const parsed = Number.parseFloat(text.replace(",", ".").trim());
 		setText(null);
 		if (!Number.isFinite(parsed)) return;
-		const mb = clamp(parsed * 1024, min, max);
-		if (mb !== valueMb) onCommit(mb);
+		commit(clamp(parsed * 1024, min, max));
 	};
 
 	const slider = (
@@ -86,16 +94,12 @@ export function MemoryField({
 				"aria-labelledby": labelledBy,
 				"aria-valuetext": formatMemory(current),
 			}}
-			onValueChange={([mb]) => setDraft(mb)}
-			onValueCommit={([mb]) => {
-				setDraft(null);
-				if (mb !== valueMb) onCommit(mb);
-			}}
+			onValueChange={([mb]) => setDraft(mb === valueMb && !pending.current ? null : mb)}
+			onValueCommit={([mb]) => commit(mb)}
 			onKeyDown={(e) => {
 				if (e.key !== "PageUp" && e.key !== "PageDown") return;
 				e.preventDefault();
-				const mb = clamp(current + (e.key === "PageUp" ? 2048 : -2048), min, max);
-				if (mb !== valueMb) onCommit(mb);
+				commit(clamp(current + (e.key === "PageUp" ? 2048 : -2048), min, max));
 			}}
 		/>
 	);
@@ -107,13 +111,11 @@ export function MemoryField({
 			disabled={disabled}
 			aria-label={t("settings.game.memory.inputLabel")}
 			className="h-9 w-20"
-			inputClassName={compact ? "pr-1 tabular-nums" : "text-right tabular-nums"}
+			inputClassName="pr-1 tabular-nums"
 			end={
-				compact ? (
-					<span className="pointer-events-none pr-3 text-sm text-muted-foreground">
-						{t("settings.game.memory.unit")}
-					</span>
-				) : undefined
+				<span className="pointer-events-none pr-3 text-sm text-muted-foreground">
+					{t("settings.game.memory.unit")}
+				</span>
 			}
 			onChange={(e) => setText(e.target.value)}
 			onBlur={commitText}
@@ -129,37 +131,17 @@ export function MemoryField({
 		/>
 	);
 
-	if (compact) {
-		return (
-			<div className="flex items-center gap-3">
-				<div className="w-[200px]">{slider}</div>
-				{input}
-			</div>
-		);
-	}
-
 	return (
 		<div>
-			<div className="flex items-center gap-4">
-				<div className="max-w-[480px] flex-1">
-					{slider}
-					<div className="mt-2 flex justify-between text-xs/4 text-muted-foreground tabular-nums">
-						<span>{formatMemory(min)}</span>
-						<span>{formatMemory(max)}</span>
-					</div>
-				</div>
-				<div className="-mt-6 flex items-center gap-2">
-					{input}
-					<span className="text-sm text-muted-foreground">{t("settings.game.memory.unit")}</span>
-				</div>
+			<div className="flex items-center gap-3">
+				<div className={track}>{slider}</div>
+				{input}
 			</div>
-			{tooMuch ? (
-				<p className="mt-3 flex items-center gap-1.5 text-[13px]/[18px] text-warning">
-					<TriangleAlert className="shrink-0" />
+			{fluid && tooMuch && (
+				<p className="mt-1.5 flex items-start gap-1.5 text-[13px]/[18px] text-warning">
+					<TriangleAlert className="mt-px shrink-0" />
 					{t("settings.game.memory.tooMuch")}
 				</p>
-			) : (
-				<p className="mt-3 text-[13px]/[18px] text-muted-foreground">{hint}</p>
 			)}
 		</div>
 	);

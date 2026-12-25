@@ -4,15 +4,16 @@ import { useImageDeadline } from "@/hooks/use-image-deadline";
 import type { CatalogProjectType } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-export type ProjectIconSize = 24 | 32 | 40 | 48 | 64 | 96;
+export type ProjectIconSize = 32 | 40 | 48 | 52 | 64 | 68 | 80;
 
 const SIZE_CLASS: Record<ProjectIconSize, string> = {
-	24: "size-6 rounded-md",
 	32: "size-8 rounded-lg",
 	40: "size-10 rounded-lg",
 	48: "size-12 rounded-lg",
-	64: "size-16 rounded-lg",
-	96: "size-24 rounded-xl",
+	52: "size-13 rounded-xl",
+	64: "size-16 rounded-xl",
+	68: "size-17 rounded-xl",
+	80: "size-20 rounded-xl",
 };
 
 const TYPE_ICONS: Record<CatalogProjectType, LucideIcon> = {
@@ -113,7 +114,7 @@ function Fallback({
 				className,
 			)}
 		>
-			<TypeIcon className={size >= 96 ? "size-11" : size >= 64 ? "size-6" : "size-4"} />
+			<TypeIcon className={size >= 52 ? "size-6" : "size-4"} />
 		</span>
 	);
 }

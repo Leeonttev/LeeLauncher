@@ -1,26 +1,28 @@
-import { Copy, FolderOpen, Image, LoaderCircle, OctagonX, RotateCcw, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Copy, Expand, FolderOpen, Image, LoaderCircle, OctagonX, RotateCcw, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { CenteredState } from "@/components/centered-state";
 import { ImageViewer, ViewerButton, type ViewerItem } from "@/components/image-viewer";
-import { useScrollContainer } from "@/components/layout/scroll-container";
-import { PixelGrid } from "@/components/pixel-grid";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { InstancePanel, panelScroll } from "@/components/instances/instance-panel";
+import { TrashDialog } from "@/components/trash-dialog";
 import { Button } from "@/components/ui/button";
+import {
+	ContextMenu,
+	ContextMenuContent,
+	ContextMenuItem,
+	ContextMenuSeparator,
+	ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDelayedFlag } from "@/hooks/use-delayed-flag";
+import { usePendingAction } from "@/hooks/use-pending-action";
+import { useSavedScroll } from "@/hooks/use-saved-scroll";
 import { assetUrl, type Instance, type Screenshot } from "@/lib/api";
 import { errorText } from "@/lib/errors";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatNumber } from "@/lib/format";
+import { PANEL_PADDING, type InstanceLayout } from "@/lib/instance-layout";
 import { openInstanceFolder } from "@/lib/instances";
+import { isDeleteKey, isPrimaryMod } from "@/lib/platform";
 import {
 	copyScreenshot,
 	loadMoreScreenshots,
@@ -29,9 +31,11 @@ import {
 	useScreenshots,
 } from "@/lib/screenshots";
 import { cn } from "@/lib/utils";
-import { isDeleteKey, isPrimaryMod } from "@/lib/platform";
 
-export function ScreenshotsTab({ instance }: { instance: Instance }) {
+const GAP = 12;
+const MIN_COLUMN = 220;
+
+export function ScreenshotsTab({ instance, layout }: { instance: Instance; layout: InstanceLayout }) {
 	const { t } = useTranslation();
 	const shots = useScreenshots(instance.id, true);
 	const loading = !shots || shots.status === "loading";
@@ -40,7 +44,18 @@ export function ScreenshotsTab({ instance }: { instance: Instance }) {
 	const [viewer, setViewer] = useState<{ open: boolean; index: number }>({ open: false, index: 0 });
 	const [opener, setOpener] = useState<HTMLElement | null>(null);
 	const [removing, setRemoving] = useState<Screenshot | null>(null);
+	const scrollRef = useRef<HTMLDivElement>(null);
+	const panelRef = useRef<HTMLElement>(null);
+	const viewerRef = useRef<HTMLDivElement>(null);
+	const removedAt = useRef<number | null>(null);
 	const current = items[Math.min(viewer.index, items.length - 1)] ?? null;
+	const width = layout.main.width - 2 * PANEL_PADDING;
+	const columns = Math.max(1, Math.floor((width + GAP) / (MIN_COLUMN + GAP)));
+	const grid = {
+		gap: GAP,
+		gridTemplateColumns: `repeat(${columns}, ${Math.floor((width - GAP * (columns - 1)) / columns)}px)`,
+	};
+	useSavedScroll(scrollRef, instance.id, "screenshots", items.length > 0);
 
 	const viewerItems: ViewerItem[] = items.map((shot) => ({
 		src: assetUrl(shot.path),
@@ -56,7 +71,7 @@ export function ScreenshotsTab({ instance }: { instance: Instance }) {
 	// ← → и Esc обрабатывает сам просмотр.
 	useEffect(() => {
 		if (!viewer.open || !current || removing) return;
-		const onKeyDown = (event: KeyboardEvent) => {
+		const onKeyDown = (event: globalThis.KeyboardEvent) => {
 			if (event.code === "KeyC" && isPrimaryMod(event)) {
 				event.preventDefault();
 				void copyScreenshot(instance.id, current.file);
@@ -74,10 +89,48 @@ export function ScreenshotsTab({ instance }: { instance: Instance }) {
 		const left = items.length - 1;
 		if (left <= 0) setViewer({ open: false, index: 0 });
 		else if (index >= 0 && viewer.index >= left) setViewer((v) => ({ ...v, index: left - 1 }));
+		removedAt.current = Math.max(0, index);
+	};
+
+	/** Миниатюра с фокусом пропала вместе с файлом: он переходит на соседнюю. */
+	const restoreFocus = (event: Event) => {
+		const index = removedAt.current;
+		removedAt.current = null;
+		if (viewer.open) {
+			event.preventDefault();
+			viewerRef.current?.focus();
+		}
+		if (index === null) return;
+		const thumbs = scrollRef.current?.querySelectorAll<HTMLElement>("[data-shot]");
+		const next = thumbs?.[Math.min(index, thumbs.length - 1)];
+		if (viewer.open) {
+			// Просмотр закроют позже: вернуться ему будет некуда.
+			if (!opener?.isConnected) setOpener(next ?? null);
+			return;
+		}
+		event.preventDefault();
+		(next ?? panelRef.current)?.focus({ preventScroll: true });
+	};
+
+	const onArrows = (event: KeyboardEvent<HTMLDivElement>) => {
+		const thumbs = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-shot]")];
+		const at = thumbs.indexOf(event.target as HTMLElement);
+		if (at < 0) return;
+		const next = {
+			ArrowLeft: at - 1,
+			ArrowRight: at + 1,
+			ArrowUp: at - columns,
+			ArrowDown: at + columns,
+			Home: 0,
+			End: thumbs.length - 1,
+		}[event.key];
+		if (next === undefined || event.altKey) return;
+		event.preventDefault();
+		thumbs[next]?.focus();
 	};
 
 	let body: ReactNode;
-	if (shots?.status === "error") {
+	if (shots?.status === "error")
 		body = (
 			<CenteredState
 				icon={OctagonX}
@@ -93,9 +146,15 @@ export function ScreenshotsTab({ instance }: { instance: Instance }) {
 				}
 			/>
 		);
-	} else if (loading) {
-		body = showSkeleton ? <ShotsSkeleton /> : null;
-	} else if (!items.length) {
+	else if (loading)
+		body = showSkeleton && (
+			<div aria-busy className="grid pt-11" style={grid}>
+				{Array.from({ length: columns * 2 }, (_, i) => (
+					<Skeleton key={i} className="aspect-video w-full rounded-lg" />
+				))}
+			</div>
+		);
+	else if (!items.length)
 		body = (
 			<CenteredState
 				icon={Image}
@@ -104,33 +163,16 @@ export function ScreenshotsTab({ instance }: { instance: Instance }) {
 				description={t("screenshots.empty.description")}
 			/>
 		);
-	} else {
+	else
 		body = (
 			<>
-				<PixelGrid minColumn={240} className="mt-4">
-					{items.map((shot, index) => (
-						<Thumb
-							key={shot.file}
-							shot={shot}
-							onOpen={(target) => {
-								setOpener(target);
-								setViewer({ open: true, index });
-							}}
-						/>
-					))}
-				</PixelGrid>
-				<MoreSentinel instanceId={instance.id} />
-			</>
-		);
-	}
-
-	return (
-		<div className="flex flex-1 flex-col">
-			{items.length > 0 && shots && (
-				<div className="flex items-center gap-3">
-					<p className="min-w-0 flex-1 truncate text-[13px]/[18px] text-muted-foreground">
-						{t("screenshots.count", { count: shots.total })}
-					</p>
+				<div className="mb-2 flex h-9 shrink-0 items-center justify-between gap-3">
+					<h2 className="flex min-w-0 items-baseline gap-2 text-[17px]/6 font-semibold tracking-[-0.01em]">
+						<span className="truncate">{t("instance.tabs.screenshots")}</span>
+						<span className="text-sm font-normal text-muted-foreground tabular-nums">
+							{formatNumber(shots.total)}
+						</span>
+					</h2>
 					<Button
 						variant="outline"
 						onClick={() => void openInstanceFolder(instance.id, "screenshots")}
@@ -139,7 +181,34 @@ export function ScreenshotsTab({ instance }: { instance: Instance }) {
 						{t("common.openFolder")}
 					</Button>
 				</div>
-			)}
+				<div ref={scrollRef} data-no-snow className={cn(panelScroll, "pt-1 pb-1")}>
+					<div className="grid" style={grid} onKeyDown={onArrows}>
+						{items.map((shot, index) => (
+							<Thumb
+								key={shot.file}
+								instanceId={instance.id}
+								shot={shot}
+								onRemove={setRemoving}
+								onOpen={(target) => {
+									setOpener(target);
+									setViewer({ open: true, index });
+								}}
+							/>
+						))}
+					</div>
+					<MoreSentinel instanceId={instance.id} />
+				</div>
+			</>
+		);
+
+	return (
+		<InstancePanel
+			ref={panelRef}
+			tabIndex={-1}
+			className="outline-none"
+			layout={layout}
+			aria-label={t("instance.tabs.screenshots")}
+		>
 			{body}
 			<ImageViewer
 				items={viewerItems}
@@ -148,6 +217,7 @@ export function ScreenshotsTab({ instance }: { instance: Instance }) {
 				open={viewer.open && items.length > 0}
 				onOpenChange={(open) => setViewer((v) => ({ ...v, open }))}
 				returnFocus={opener}
+				contentRef={viewerRef}
 				actions={
 					current && (
 						<>
@@ -172,76 +242,128 @@ export function ScreenshotsTab({ instance }: { instance: Instance }) {
 					)
 				}
 			/>
-			<RemoveShotDialog
-				instanceId={instance.id}
-				shot={removing}
+			<TrashDialog
+				open={removing !== null}
 				onClose={() => setRemoving(null)}
-				onRemoved={afterRemove}
+				title={t("screenshots.remove.title")}
+				description={removing?.file ?? ""}
+				remove={async (allowPermanent) => {
+					if (!removing) return null;
+					const failed = await removeScreenshot(instance.id, removing.file, allowPermanent);
+					if (!failed) afterRemove(removing.file);
+					return failed;
+				}}
+				onCloseAutoFocus={restoreFocus}
 			/>
-		</div>
+		</InstancePanel>
 	);
 }
 
-function Thumb({ shot, onOpen }: { shot: Screenshot; onOpen: (target: HTMLElement) => void }) {
+function Thumb({
+	instanceId,
+	shot,
+	onOpen,
+	onRemove,
+}: {
+	instanceId: string;
+	shot: Screenshot;
+	onOpen: (target: HTMLElement) => void;
+	onRemove: (shot: Screenshot) => void;
+}) {
 	const { t } = useTranslation();
-	const [loaded, setLoaded] = useState(false);
-	const [failed, setFailed] = useState(false);
+	const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+	const ref = useRef<HTMLButtonElement>(null);
+	const { defer, onCloseAutoFocus } = usePendingAction();
 	const date = formatDateTime(shot.takenAt);
 	return (
-		<div className="min-w-0">
-			<button
-				type="button"
-				aria-label={t("screenshots.open", { date })}
-				className="relative block aspect-video w-full overflow-clip rounded-xl border border-border bg-muted transition-colors duration-(--duration-base) ease-out hover:border-border-hover"
-				onClick={(event) => onOpen(event.currentTarget)}
-			>
-				{!loaded && !failed && <span className="absolute inset-0 animate-pulse bg-foreground/10" />}
-				{failed ? (
-					<span className="absolute inset-0 flex items-center justify-center text-muted-foreground">
-						<Image className="size-6" />
-					</span>
-				) : (
-					<img
-						src={assetUrl(shot.thumbPath ?? shot.path)}
-						alt=""
-						loading="lazy"
-						decoding="async"
-						draggable={false}
-						className={cn(
-							"size-full object-cover transition-opacity duration-(--duration-base)",
-							loaded ? "opacity-100" : "opacity-0",
-						)}
-						onLoad={() => setLoaded(true)}
-						onError={() => setFailed(true)}
-					/>
-				)}
-			</button>
-			<p className="mt-2 truncate text-[13px]/[18px] text-muted-foreground">{date}</p>
-		</div>
+		<ContextMenu>
+			<ContextMenuTrigger asChild>
+				<button
+					ref={ref}
+					type="button"
+					data-shot
+					aria-label={t("screenshots.open", { date })}
+					title={date}
+					className="relative block aspect-video w-full overflow-clip rounded-lg bg-control transition-opacity duration-(--duration-base) ease-out hover:opacity-85 focus-visible:-outline-offset-2"
+					onClick={(event) => onOpen(event.currentTarget)}
+					onKeyDown={(event) => {
+						if (event.code === "KeyC" && isPrimaryMod(event)) {
+							event.preventDefault();
+							void copyScreenshot(instanceId, shot.file);
+						} else if (isDeleteKey(event)) {
+							event.preventDefault();
+							onRemove(shot);
+						}
+					}}
+				>
+					{state === "loading" && (
+						<span className="absolute inset-0 animate-pulse bg-foreground/10" />
+					)}
+					{state === "failed" ? (
+						<span className="absolute inset-0 flex items-center justify-center text-muted-foreground">
+							<Image className="size-6" />
+						</span>
+					) : (
+						<img
+							src={assetUrl(shot.thumbPath ?? shot.path)}
+							alt=""
+							loading="lazy"
+							decoding="async"
+							draggable={false}
+							className={cn(
+								"size-full object-cover transition-opacity duration-(--duration-base)",
+								state === "ready" ? "opacity-100" : "opacity-0",
+							)}
+							onLoad={() => setState("ready")}
+							onError={() => setState("failed")}
+						/>
+					)}
+				</button>
+			</ContextMenuTrigger>
+			<ContextMenuContent onCloseAutoFocus={onCloseAutoFocus}>
+				<ContextMenuItem onSelect={() => defer(() => ref.current && onOpen(ref.current))}>
+					<Expand />
+					{t("viewer.open")}
+				</ContextMenuItem>
+				<ContextMenuItem onSelect={() => void copyScreenshot(instanceId, shot.file)}>
+					<Copy />
+					{t("viewer.copy")}
+				</ContextMenuItem>
+				<ContextMenuItem
+					onSelect={() => void openInstanceFolder(instanceId, "screenshots", shot.file)}
+				>
+					<FolderOpen />
+					{t("viewer.showInFolder")}
+				</ContextMenuItem>
+				<ContextMenuSeparator />
+				<ContextMenuItem variant="destructive" onSelect={() => defer(() => onRemove(shot))}>
+					<Trash2 />
+					{t("common.remove")}
+				</ContextMenuItem>
+			</ContextMenuContent>
+		</ContextMenu>
 	);
 }
 
 function MoreSentinel({ instanceId }: { instanceId: string }) {
 	const { t } = useTranslation();
 	const shots = useScreenshots(instanceId, false);
-	const scrollRef = useScrollContainer();
 	const ref = useRef<HTMLDivElement>(null);
 	const hasMore = Boolean(shots && shots.items.length < shots.total);
 	const canLoad = hasMore && shots?.status === "ready" && !shots.loadingMore && !shots.moreError;
 
 	useEffect(() => {
 		const node = ref.current;
-		const root = scrollRef.current;
-		if (!canLoad || !node || !root) return;
+		if (!canLoad || !node) return;
 		const observer = new IntersectionObserver(
-			([entry]) => {
-				if (entry.isIntersecting) void loadMoreScreenshots(instanceId);
+			(entries) => {
+				if (entries.at(-1)?.isIntersecting) void loadMoreScreenshots(instanceId);
 			},
-			{ root, rootMargin: "0px 0px 600px 0px" },
+			{ root: node.parentElement, rootMargin: "0px 0px 600px 0px" },
 		);
 		observer.observe(node);
 		return () => observer.disconnect();
-	}, [canLoad, instanceId, scrollRef]);
+	}, [canLoad, instanceId]);
 
 	if (!hasMore) return null;
 	return (
@@ -261,72 +383,5 @@ function MoreSentinel({ instanceId }: { instanceId: string }) {
 				<LoaderCircle className="animate-spin text-muted-foreground" />
 			)}
 		</div>
-	);
-}
-
-function RemoveShotDialog({
-	instanceId,
-	shot,
-	onClose,
-	onRemoved,
-}: {
-	instanceId: string;
-	shot: Screenshot | null;
-	onClose: () => void;
-	onRemoved: (file: string) => void;
-}) {
-	const { t } = useTranslation();
-	const [busy, setBusy] = useState(false);
-
-	const confirm = async () => {
-		if (!shot || busy) return;
-		setBusy(true);
-		const file = shot.file;
-		const ok = await removeScreenshot(instanceId, file);
-		setBusy(false);
-		if (ok) {
-			onRemoved(file);
-			onClose();
-		}
-	};
-
-	return (
-		<AlertDialog
-			open={shot !== null}
-			onOpenChange={(open) => {
-				if (!open && !busy) onClose();
-			}}
-		>
-			<AlertDialogContent className="max-w-[400px] gap-6 sm:max-w-[400px] data-[size=default]:sm:max-w-[400px]">
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle>{t("screenshots.remove.title")}</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{t("screenshots.remove.description")}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus disabled={busy}>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button variant="destructive" disabled={busy} onClick={() => void confirm()}>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{t("common.remove")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
-	);
-}
-
-function ShotsSkeleton() {
-	return (
-		<PixelGrid aria-busy minColumn={240} className="mt-4">
-			{Array.from({ length: 6 }, (_, i) => (
-				<div key={i}>
-					<Skeleton className="aspect-video w-full rounded-xl" />
-					<Skeleton className="mt-2 h-3 w-24" />
-				</div>
-			))}
-		</PixelGrid>
 	);
 }

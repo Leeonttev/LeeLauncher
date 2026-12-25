@@ -1,153 +1,157 @@
-import { ArrowRight } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { ProjectCard, ProjectCardSkeleton } from "@/components/catalog/project-card";
-import { PixelGrid } from "@/components/pixel-grid";
+import { InstallButton } from "@/components/catalog/install-button";
+import { ProjectIcon } from "@/components/catalog/project-icon";
+import { blockTitle, HomeBlock } from "@/components/home/home-block";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDelayedFlag } from "@/hooks/use-delayed-flag";
-import { catalogApi, type ContentType, type Instance, type ProjectHit, type SearchParams } from "@/lib/api";
-import { DEFAULT_SOURCE, instanceLoaders, setCatalogContext, setCatalogType } from "@/lib/catalog";
-import { findProjectItem, useInstanceContent } from "@/lib/content";
+import type { ContentType, Instance, ProjectHit } from "@/lib/api";
+import { openProject, setCatalogContext, setCatalogType } from "@/lib/catalog";
+import { projectRefOf } from "@/lib/content-install";
+import { errorText } from "@/lib/errors";
+import { formatCompact, formatNumber } from "@/lib/format";
+import type { HomeLayout } from "@/lib/home";
+import type { HomePopularState } from "@/lib/home-popular";
 import { navigate } from "@/lib/router";
+import { titleIfTruncated } from "@/lib/truncate";
 
-const MAX_COLUMNS = 4;
-const MIN_COLUMN = 240;
-const GAP = 16;
-const HOUR = 60 * 60 * 1000;
-const MONTH = 30 * 24 * HOUR;
+type PopularMetrics = Pick<HomeLayout, "padding" | "projectIcon">;
 
-const cache = new Map<string, { at: number; hits: ProjectHit[] }>();
+type HomePopularProps = {
+	state: HomePopularState;
+	layout: PopularMetrics;
+	rect: NonNullable<HomeLayout["popular"]>;
+};
 
-type PopularState = { key: string; hits: ProjectHit[] | null; at: number; failed: boolean };
-
-function fromCache(key: string): PopularState {
-	const cached = cache.get(key);
-	return { key, hits: cached?.hits ?? null, at: cached?.at ?? 0, failed: false };
-}
-
-function paramsFor(hero: Instance | null): { type: ContentType; params: SearchParams } {
-	if (!hero)
-		return { type: "mod", params: { source: DEFAULT_SOURCE, type: "mod", sort: "downloads", limit: 30 } };
-	const type: ContentType = hero.loader.kind === "vanilla" ? "resourcepack" : "mod";
-	const loaders = instanceLoaders(type, hero);
-	return {
-		type,
-		params: {
-			source: DEFAULT_SOURCE,
-			type,
-			gameVersions: [hero.gameVersion],
-			loaders: loaders.length ? loaders : undefined,
-			sort: "downloads",
-			limit: 30,
-			instanceId: hero.id,
-		},
-	};
-}
-
-export function HomePopular({ hero }: { hero: Instance | null }) {
+export function HomePopular({ state, layout, rect }: HomePopularProps) {
 	const { t } = useTranslation();
-	const { type, params } = paramsFor(hero);
-	const key = JSON.stringify(params);
-	const [state, setState] = useState<PopularState>(() => fromCache(key));
-	const content = useInstanceContent(hero?.id ?? null);
-	const [columns, setColumns] = useState(MAX_COLUMNS);
-	const observerRef = useRef<ResizeObserver | null>(null);
-
-	// Сменилась сборка баннера — начинаем заново прямо в рендере.
-	if (state.key !== key) setState(fromCache(key));
-
-	useEffect(() => {
-		const cached = cache.get(key);
-		if (cached && Date.now() - cached.at < HOUR) return;
-		let alive = true;
-		catalogApi
-			.search(JSON.parse(key) as SearchParams)
-			.then((result) => {
-				const at = Date.now();
-				if (!result.offline) cache.set(key, { at, hits: result.hits });
-				if (alive) setState({ key, hits: result.hits, at, failed: false });
-			})
-			.catch((err: unknown) => {
-				console.error("catalog_search (Главная)", err);
-				if (alive) setState((prev) => (prev.hits ? prev : { key, hits: null, at: 0, failed: true }));
-			});
-		return () => {
-			alive = false;
-		};
-	}, [key]);
-
-	const measure = useCallback((node: HTMLDivElement | null) => {
-		observerRef.current?.disconnect();
-		observerRef.current = null;
-		if (!node) return;
-		const observer = new ResizeObserver(([entry]) => {
-			const width = entry.contentRect.width;
-			setColumns(Math.max(1, Math.min(MAX_COLUMNS, Math.floor((width + GAP) / (MIN_COLUMN + GAP)))));
-		});
-		observer.observe(node);
-		observerRef.current = observer;
-	}, []);
-
-	const loading = state.hits === null && !state.failed;
-	const showSkeleton = useDelayedFlag(loading, 150);
-	if (state.failed) return null;
-
-	const fits = (hit: ProjectHit) =>
-		(!hit.install || hit.install.kind === "none") && !findProjectItem(content, hit.id);
-	const candidates = (state.hits ?? []).filter(fits);
-	const fresh = candidates.filter((h) => h.updatedAt > 0 && state.at - h.updatedAt < MONTH);
-	const rest = candidates.filter((h) => !fresh.includes(h));
-	const hits = [...fresh, ...rest].slice(0, columns);
-	if (!loading && hits.length === 0) return null;
-
-	const title = !hero
+	const { status, instance, type } = state;
+	const showSkeleton = useDelayedFlag(status === "loading", 150);
+	const count = rect.rows * rect.columns;
+	const title = !instance
 		? t("home.popular.titleAll")
 		: type === "resourcepack"
-			? t("home.popular.titleResourcepacks", { name: hero.name })
-			: t("home.popular.title", { name: hero.name });
+			? t("home.popular.titleResourcepacks", { name: instance.name })
+			: t("home.popular.title", { name: instance.name });
 
 	return (
-		<section aria-labelledby="home-popular">
-			<div className="flex items-center justify-between gap-4">
-				<h2
-					id="home-popular"
-					className="min-w-0 truncate text-xl/[26px] font-semibold tracking-[-0.015em]"
-				>
+		<HomeBlock rect={rect} layout={layout} aria-labelledby="home-popular">
+			<div className="flex h-6 items-center justify-between gap-3">
+				<h2 id="home-popular" className={blockTitle} onPointerEnter={titleIfTruncated}>
 					{title}
 				</h2>
-				<Button
-					variant="ghost"
-					size="sm"
-					className="shrink-0 font-semibold text-primary-text"
-					onClick={() => {
-						if (hero) setCatalogContext(hero.id);
-						setCatalogType(type);
-						navigate("/catalog");
+				<Tooltip>
+					<TooltipTrigger asChild>
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							aria-label={t("home.popular.open")}
+							className="-mr-1.5 shrink-0"
+							onClick={() => {
+								if (instance) setCatalogContext(instance.id);
+								setCatalogType(type);
+								navigate("/catalog");
+							}}
+						>
+							<ChevronRight />
+						</Button>
+					</TooltipTrigger>
+					<TooltipContent>{t("home.popular.open")}</TooltipContent>
+				</Tooltip>
+			</div>
+			{status === "failed" || status === "empty" ? (
+				<p role="status" className="mt-2 text-[13px]/[18px] text-muted-foreground">
+					{state.error ? errorText(state.error) : t("content.notFound")}
+				</p>
+			) : (
+				<div
+					aria-busy={status === "loading" || undefined}
+					className="mt-2 grid gap-x-8"
+					style={{
+						gridTemplateColumns: `repeat(${rect.columns}, minmax(0, 1fr))`,
+						gridAutoRows: rect.rowHeight,
 					}}
 				>
-					{t("home.popular.open")}
-					<ArrowRight />
-				</Button>
-			</div>
-			<div ref={measure} className="mt-4">
-				{loading ? (
-					showSkeleton ? (
-						<PixelGrid aria-busy columns={columns}>
-							{Array.from({ length: columns }, (_, i) => (
-								<ProjectCardSkeleton key={i} />
+					{status === "ready"
+						? state.hits
+								.slice(0, count)
+								.map((hit) => (
+									<PopularRow
+										key={`${hit.source}:${hit.id}`}
+										hit={hit}
+										type={type}
+										instance={instance}
+										layout={layout}
+									/>
+								))
+						: showSkeleton &&
+							Array.from({ length: count }, (_, i) => (
+								<div key={i} className="flex items-center gap-3">
+									<Skeleton
+										className="shrink-0 rounded-lg"
+										style={{ width: layout.projectIcon, height: layout.projectIcon }}
+									/>
+									<div className="flex flex-1 flex-col gap-1.5">
+										<Skeleton className="h-3 w-28" />
+										<Skeleton className="h-2.5 w-20" />
+									</div>
+								</div>
 							))}
-						</PixelGrid>
-					) : (
-						<div className="h-[196px]" />
-					)
-				) : (
-					<PixelGrid columns={columns}>
-						{hits.map((hit) => (
-							<ProjectCard key={hit.id} hit={hit} type={type} instance={hero} />
-						))}
-					</PixelGrid>
-				)}
+				</div>
+			)}
+		</HomeBlock>
+	);
+}
+
+function PopularRow({
+	hit,
+	type,
+	instance,
+	layout,
+}: {
+	hit: ProjectHit;
+	type: ContentType;
+	instance: Instance | null;
+	layout: PopularMetrics;
+}) {
+	const { t } = useTranslation();
+	const open = () => openProject(hit, type);
+	const count = formatCompact(hit.downloads);
+	const described = layout.projectIcon === 40 && hit.description;
+	return (
+		<div className="flex min-w-0 items-center gap-3">
+			<ProjectIcon url={hit.iconUrl} type={hit.type} size={layout.projectIcon} />
+			<div className="min-w-0 flex-1">
+				<button
+					type="button"
+					className="block max-w-full truncate rounded-sm text-left text-sm/5 font-medium hover:underline hover:underline-offset-4 focus-visible:-outline-offset-2"
+					onClick={open}
+					onPointerEnter={titleIfTruncated}
+				>
+					{hit.title}
+				</button>
+				<span className="flex text-xs/4 text-muted-foreground">
+					{described && (
+						<span className="truncate" onPointerEnter={titleIfTruncated}>
+							{hit.description}
+						</span>
+					)}
+					<span aria-hidden className="shrink-0 whitespace-pre">
+						{described ? ` · ${count}` : t("home.popular.downloads", { count })}
+					</span>
+					<span className="sr-only">
+						{t("catalog.meta.downloadsAria", { count: formatNumber(hit.downloads) })}
+					</span>
+				</span>
 			</div>
-		</section>
+			<InstallButton
+				compact
+				project={projectRefOf(hit, type)}
+				instance={instance}
+				onIncompatibleClick={open}
+			/>
+		</div>
 	);
 }

@@ -17,14 +17,14 @@ export function UpdateReminderButton() {
 					type="button"
 					aria-label={label}
 					onClick={reopenUpdate}
-					className="group/up relative flex size-9 items-center justify-center rounded-full text-muted-foreground transition-[color,background-color,scale] duration-(--duration-fast) ease-out hover:bg-sidebar-accent hover:text-foreground active:scale-[0.98]"
+					className="group/up relative flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-[color,background-color,scale] duration-(--duration-fast) ease-out hover:bg-sidebar-accent hover:text-foreground active:scale-[0.98]"
 				>
 					<CircleArrowUp />
 					<span
 						aria-hidden
-						className="absolute top-[3px] right-[3px] flex size-3 items-center justify-center rounded-full bg-sidebar group-hover/up:bg-sidebar-accent"
+						className="absolute top-[3px] right-[3px] flex size-3 items-center justify-center rounded-[5px] bg-sidebar group-hover/up:bg-sidebar-accent"
 					>
-						<span className="size-2 rounded-full bg-warning" />
+						<span className="size-2 rounded-[3px] bg-warning" />
 					</span>
 				</button>
 			</TooltipTrigger>

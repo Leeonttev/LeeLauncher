@@ -145,7 +145,8 @@ impl ManualFile {
 	}
 
 	fn same(&self, other: &Self) -> bool {
-		self.source == other.source && self.file_id == other.file_id
+		// Один датапак могут ждать два мира.
+		self.source == other.source && self.file_id == other.file_id && self.world == other.world
 	}
 }
 
@@ -222,13 +223,29 @@ pub fn add_waiting(instance_dir: &Path, new: &[ManualFile]) -> Result<Vec<Manual
 	Ok(files)
 }
 
-/// Убирает из ждущих файлы, которые уже лежат в сборке (их положили руками): по sha1 из индекса.
-/// `true` — список изменился. Вызывать под замком контента сборки.
-pub fn reconcile(instance_dir: &Path, present: &HashSet<String>) -> Result<bool, AppError> {
+/// Что лежит в сборке: папка и sha1.
+pub fn present(index: &installed::Index) -> HashSet<(String, String)> {
+	index
+		.files
+		.iter()
+		.filter_map(|(key, e)| Some((key.rsplit_once('/')?.0.to_owned(), e.sha1.clone())))
+		.collect()
+}
+
+/// Убирает из ждущих файлы, которые уже лежат в сборке (их положили руками): по папке и
+/// sha1 из индекса. `true` — список изменился. Вызывать под замком контента сборки.
+pub fn reconcile(
+	instance_dir: &Path,
+	present: &HashSet<(String, String)>,
+) -> Result<bool, AppError> {
 	let files = load(instance_dir);
 	let left: Vec<ManualFile> = files
 		.iter()
-		.filter(|f| !present.contains(&f.sha1.to_ascii_lowercase()))
+		.filter(|f| {
+			let key = f.dest_key().unwrap_or_default();
+			let folder = key.rsplit_once('/').map_or("", |(folder, _)| folder);
+			!present.contains(&(folder.to_owned(), f.sha1.to_ascii_lowercase()))
+		})
 		.cloned()
 		.collect();
 	if left.len() == files.len() {
@@ -270,8 +287,8 @@ fn is_candidate(path: &Path) -> bool {
 #[derive(Default)]
 struct Session {
 	files: Vec<ManualFile>,
-	/// Сейчас кладутся в сборку (`fileId`).
-	placing: HashSet<String>,
+	/// Сейчас кладутся в сборку: каталог, файл, мир.
+	placing: HashSet<(SourceKind, String, Option<String>)>,
 	/// Держит слежение за «Загрузками», пока жив сеанс.
 	_watcher: Option<notify::RecommendedWatcher>,
 	/// Какие файлы «Загрузок» уже смотрели (путь → размер): повторное событие того же файла
@@ -331,7 +348,7 @@ fn join_error(err: tokio::task::JoinError) -> AppError {
 async fn waiting(l: &Launcher, id: &str) -> Result<Vec<ManualFile>, AppError> {
 	let _guard = l.content_locks.lock(id).await;
 	let (index, _) = super::commands::sync_index(l, id).await?;
-	let present: HashSet<String> = index.files.values().map(|e| e.sha1.clone()).collect();
+	let present = present(&index);
 	let dir = l.layout.instance_dir(id);
 	if reconcile(&dir, &present)? && load(&dir).is_empty() {
 		l.downloads.clear_manual(id);
@@ -613,26 +630,16 @@ async fn check(app: &AppHandle, l: &Arc<Launcher>, id: &str, path: &Path, explic
 		.filter(|f| f.state != ManualState::Added)
 		.collect();
 	// Уже добавленные тоже сверяются: тот же файл ещё раз — не «не подошёл».
-	let same_size: Vec<&ManualFile> = files.iter().filter(|f| f.size == size).collect();
-	let found = if same_size.is_empty() {
-		None
-	} else {
+	let fitting = if files.iter().any(|f| f.size == size) {
 		let p = path.to_path_buf();
 		match tokio::task::spawn_blocking(move || installed::sha1_file(&p)).await {
-			Ok(Ok(sha1)) => same_size
-				.iter()
-				.find(|f| f.sha1.eq_ignore_ascii_case(&sha1))
-				.map(|f| (*f).clone()),
-			_ => None,
+			Ok(Ok(sha1)) => fitting(&files, size, &sha1),
+			_ => Vec::new(),
 		}
+	} else {
+		Vec::new()
 	};
-	if found
-		.as_ref()
-		.is_some_and(|f| f.state == ManualState::Added)
-	{
-		return true;
-	}
-	let Some(file) = found else {
+	if fitting.is_empty() {
 		// Не тот файл, но похож по имени — «скачан другой файл».
 		let wanted = stem(&name);
 		let similar = open
@@ -657,21 +664,47 @@ async fn check(app: &AppHandle, l: &Arc<Launcher>, id: &str, path: &Path, explic
 			});
 		}
 		return false;
-	};
+	}
+	let mut fitted = true;
+	for file in fitting.iter().filter(|f| f.state != ManualState::Added) {
+		fitted &= place_one(app, l, id, file, path, &name).await;
+	}
+	fitted
+}
+
+/// Все места, которые ждут файл с этим sha1: один датапак могут ждать несколько миров.
+fn fitting(files: &[ManualFile], size: u64, sha1: &str) -> Vec<ManualFile> {
+	files
+		.iter()
+		.filter(|f| f.size == size && f.sha1.eq_ignore_ascii_case(sha1))
+		.cloned()
+		.collect()
+}
+
+/// `false` — файл оказался не тем (подменили после проверки).
+async fn place_one(
+	app: &AppHandle,
+	l: &Arc<Launcher>,
+	id: &str,
+	file: &ManualFile,
+	path: &Path,
+	name: &str,
+) -> bool {
+	let slot = (file.source, file.file_id.clone(), file.world.clone());
 	let started = l
 		.manual
-		.with(id, |s| s.placing.insert(file.file_id.clone()))
+		.with(id, |s| s.placing.insert(slot.clone()))
 		.unwrap_or(false);
 	if !started {
 		return true;
 	}
-	let result = place(l, id, &file, path).await;
-	l.manual.with(id, |s| s.placing.remove(&file.file_id));
+	let result = place(l, id, file, path).await;
+	l.manual.with(id, |s| s.placing.remove(&slot));
 	let mut fitted = true;
 	match result {
 		Ok(()) => {
 			log::info!("сборка {id}: добавлен скачанный вручную {}", file.file);
-			update(app, l, id, &file, |x| {
+			update(app, l, id, file, |x| {
 				x.state = ManualState::Added;
 				x.got = None;
 				x.error = None;
@@ -685,10 +718,10 @@ async fn check(app: &AppHandle, l: &Arc<Launcher>, id: &str, path: &Path, explic
 			log::warn!("сборка {id}: {} не добавлен: {:?}", file.file, err.code);
 			let wrong = err.code == ErrorCode::FingerprintMismatch;
 			fitted = !wrong;
-			update(app, l, id, &file, |x| {
+			update(app, l, id, file, |x| {
 				if wrong {
 					x.state = ManualState::Wrong;
-					x.got = Some(name.clone());
+					x.got = Some(name.to_owned());
 				} else {
 					x.state = ManualState::Failed;
 				}
@@ -766,24 +799,13 @@ pub async fn place(l: &Launcher, id: &str, file: &ManualFile, src: &Path) -> Res
 	} else {
 		let key = file.dest_key()?;
 		tokio::task::spawn_blocking(move || -> Result<(), AppError> {
-			let dest = installed::disk_path(&game, &key, true)?;
-			let mut disabled = installed::import_file_checked(&from, &dest, Some(&f.sha1))?;
-			if let Some(old) = f.replaces.as_ref().filter(|o| **o != key) {
-				let on = installed::disk_path(&game, old, true)?;
-				let off = installed::disk_path(&game, old, false)?;
-				let old_disabled = off.exists() && !on.exists();
-				for p in [on, off] {
-					if p.exists() {
-						crate::trash::delete(&p).map_err(|e| installed::io_error(&p, &e))?;
-					}
-				}
-				if old_disabled && !disabled {
-					let off = installed::disk_path(&game, &key, false)?;
-					std::fs::rename(&dest, &off).map_err(|e| installed::io_error(&dest, &e))?;
-					disabled = true;
-				}
-			}
-			let _ = disabled;
+			let import = installed::Import {
+				src: &from,
+				key: &key,
+				replaces: f.replaces.as_deref(),
+				sha1: Some(&f.sha1),
+			};
+			installed::import_file(&game, &import, &crate::trash::delete)?;
 			Ok(())
 		})
 		.await
@@ -879,7 +901,10 @@ mod tests {
 		add_waiting(dir.path(), &[bad]).unwrap();
 		assert_eq!(load(dir.path()).len(), 2);
 
-		let present = HashSet::from(["a9993e364706816aba3e25717850c26c9cd0d89d".to_owned()]);
+		let sha1 = "a9993e364706816aba3e25717850c26c9cd0d89d";
+		let elsewhere = HashSet::from([("datapacks".to_owned(), sha1.to_owned())]);
+		assert!(!reconcile(dir.path(), &elsewhere).unwrap());
+		let present = HashSet::from([("mods".to_owned(), sha1.to_owned())]);
 		assert!(reconcile(dir.path(), &present).unwrap());
 		assert!(load(dir.path()).is_empty());
 		assert!(!state_path(dir.path()).exists());
@@ -888,6 +913,63 @@ mod tests {
 		assert_eq!(json["type"], "mod");
 		assert_eq!(json["state"], "waiting");
 		assert!(json.get("error").is_none());
+	}
+
+	#[test]
+	fn same_datapack_waits_for_two_worlds() {
+		let dir = tempfile::tempdir().unwrap();
+		let pack = |world: &str| ManualFile {
+			project_type: ProjectType::Datapack,
+			world: Some(world.into()),
+			..file("10", "p.zip")
+		};
+		let list = add_waiting(dir.path(), &[pack("A"), pack("B")]).unwrap();
+		assert_eq!(list.len(), 2);
+		let in_a = HashSet::from([("saves/A/datapacks".to_owned(), file("1", "a").sha1)]);
+		assert!(reconcile(dir.path(), &in_a).unwrap());
+		assert_eq!(load(dir.path())[0].world.as_deref(), Some("B"));
+	}
+
+	#[tokio::test]
+	async fn one_download_fits_every_waiting_world() {
+		let dir = tempfile::tempdir().unwrap();
+		let l = Launcher::new(crate::paths::Layout::new(dir.path().join("data"))).unwrap();
+		let loader = crate::instances::Loader {
+			kind: crate::meta::LoaderKind::Vanilla,
+			version: None,
+		};
+		let id = l
+			.instances
+			.create("a", "1.20.1", loader, None, None)
+			.await
+			.unwrap()
+			.id;
+		let pack = |world: &str| ManualFile {
+			project_type: ProjectType::Datapack,
+			world: Some(world.into()),
+			..file("10", "p.zip")
+		};
+		let game = l.layout.game_dir(&id);
+		for world in ["A", "B"] {
+			std::fs::create_dir_all(game.join("saves").join(world)).unwrap();
+		}
+		let instance_dir = l.layout.instance_dir(&id);
+		let mut other = pack("C");
+		other.sha1 = "0".repeat(40);
+		let waiting = add_waiting(&instance_dir, &[pack("A"), pack("B"), other]).unwrap();
+		let src = dir.path().join("p.zip");
+		std::fs::write(&src, b"abc").unwrap();
+
+		let fits = fitting(&waiting, 3, &pack("A").sha1.to_uppercase());
+		assert_eq!(fits.len(), 2);
+		for file in &fits {
+			place(&l, &id, file, &src).await.unwrap();
+		}
+		for world in ["A", "B"] {
+			let placed = game.join("saves").join(world).join("datapacks/p.zip");
+			assert_eq!(std::fs::read(placed).unwrap(), b"abc");
+		}
+		assert_eq!(load(&instance_dir).len(), 1);
 	}
 
 	#[test]

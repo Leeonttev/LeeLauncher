@@ -11,6 +11,7 @@ mod live_tests;
 pub mod manual;
 pub mod modrinth;
 pub mod search_all;
+pub mod swap;
 pub mod worlds;
 
 use std::collections::HashMap;

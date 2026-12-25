@@ -1,87 +1,114 @@
-import { Ellipsis } from "lucide-react";
+import { Folder } from "lucide-react";
 import { useRef } from "react";
-import { useTranslation } from "react-i18next";
-import { linkFocusRing, onLinkKeyDown, stretchedLink } from "@/components/instances/instance-link";
-import { InstanceThumb } from "@/components/instances/instance-cover";
+import { InstanceActions } from "@/components/instances/instance-actions";
+import { SquareCover } from "@/components/instances/instance-cover";
 import { InstanceMenuContent } from "@/components/instances/instance-menu";
-import { InstanceMeta } from "@/components/instances/instance-meta";
+import { InstanceState } from "@/components/instances/instance-state";
+import { InstanceTitle } from "@/components/instances/instance-title";
 import { VulnBadge } from "@/components/instances/vuln-badge";
-import { PlayButton } from "@/components/instances/play-button";
-import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { Instance } from "@/lib/api";
 import { coverArt } from "@/lib/covers";
-import { statusOf, useInstances } from "@/lib/instances";
+import type { InstancesLayout } from "@/lib/instances-layout";
 import { versionLabel } from "@/lib/loaders";
 import { instancePath, navigate } from "@/lib/router";
+import { titleIfTruncated } from "@/lib/truncate";
 import { cn } from "@/lib/utils";
-import { ariaDeleteKey } from "@/lib/platform";
 
-export function InstanceRow({ instance }: { instance: Instance }) {
-	const { t } = useTranslation();
-	const store = useInstances();
-	const status = statusOf(instance, store);
+/** Плашка выступает за текст; справа меньше — там полоса прокрутки. */
+const rowClass = "row-plate -mr-1.5 -ml-2.5 flex items-center gap-4 pr-1.5 pl-2.5 [--row-radius:12px]";
+
+export function InstanceRow({
+	instance,
+	layout,
+	folders,
+}: {
+	instance: Instance;
+	layout: InstancesLayout;
+	/** Показывать папку: открыты все сборки. */
+	folders: boolean;
+}) {
+	const { row, cover, state, folderColumn } = layout.list;
 	const titleRef = useRef<HTMLButtonElement>(null);
-	const moreRef = useRef<HTMLButtonElement>(null);
-	const actionsLabel = t("instances.card.actions", { name: instance.name });
+	const group = folders && instance.group;
+	const ownLine = Boolean(group) && !folderColumn && row >= 112;
+	const small = row < 80 || layout.size === "s";
 
 	return (
 		<ContextMenu>
 			<ContextMenuTrigger asChild>
-				<div
-					className={cn(
-						"group relative flex h-16 items-center gap-4 rounded-lg border border-transparent px-3 hover:bg-accent",
-						linkFocusRing,
-					)}
-				>
-					<InstanceThumb art={coverArt(instance)} size={48} />
+				<div className={rowClass} style={{ height: row }}>
+					<SquareCover
+						art={coverArt(instance)}
+						size={cover}
+						scale={cover > 72 ? 4 : 2}
+						className="rounded-lg"
+					/>
 					<div className="min-w-0 flex-1">
-						<button
-							ref={titleRef}
-							type="button"
-							data-link
-							aria-keyshortcuts={ariaDeleteKey}
-							className={cn("block max-w-full truncate text-sm/5 font-semibold", stretchedLink)}
-							onClick={() => navigate(instancePath(instance.id))}
-							onKeyDown={onLinkKeyDown(instance, status)}
-						>
-							{instance.name}
-						</button>
-						<p className="flex min-w-0 items-center gap-1 text-[13px]/[18px] text-muted-foreground">
-							<span className="truncate">{versionLabel(instance)}</span>
-							<VulnBadge instance={instance} />
-						</p>
-					</div>
-					<InstanceMeta instance={instance} variant="row" className="w-52 shrink-0" />
-					<PlayButton instance={instance} size="row" />
-					<DropdownMenu>
-						<Tooltip>
-							<TooltipTrigger asChild>
-								<DropdownMenuTrigger asChild>
-									<Button
-										ref={moreRef}
-										variant="ghost"
-										size="icon-sm"
-										aria-label={actionsLabel}
-										className="relative z-10 text-muted-foreground group-hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
-									>
-										<Ellipsis />
-									</Button>
-								</DropdownMenuTrigger>
-							</TooltipTrigger>
-							<TooltipContent>{actionsLabel}</TooltipContent>
-						</Tooltip>
-						<InstanceMenuContent
+						<InstanceTitle
 							instance={instance}
-							kind="dropdown"
-							focusTarget={() => moreRef.current}
+							ref={titleRef}
+							className={row < 80 ? "text-[15px]/5" : "text-base/5"}
 						/>
-					</DropdownMenu>
+						<div className="mt-0.5 flex min-w-0 items-center gap-1 text-[13px]/[18px] text-muted-foreground">
+							<span className="shrink-0">{versionLabel(instance)}</span>
+							<VulnBadge instance={instance} />
+							{group && !folderColumn && !ownLine && (
+								<>
+									<span aria-hidden>·</span>
+									<FolderName id={instance.id} name={group} />
+								</>
+							)}
+						</div>
+						{group && ownLine && <FolderName id={instance.id} name={group} className="mt-0.5" />}
+					</div>
+					{folders && folderColumn && (
+						<div className="w-[150px] shrink-0">
+							{group && <FolderName id={instance.id} name={group} />}
+						</div>
+					)}
+					<InstanceState instance={instance} width={state} className="shrink-0" />
+					<InstanceActions
+						instance={instance}
+						size={small ? "row-sm" : "row"}
+						className="w-[188px] shrink-0"
+					/>
 				</div>
 			</ContextMenuTrigger>
 			<InstanceMenuContent instance={instance} kind="context" focusTarget={() => titleRef.current} />
 		</ContextMenu>
+	);
+}
+
+/** Поверх растянутой ссылки ради подсказки, щелчок тоже открывает сборку. */
+function FolderName({ id, name, className }: { id: string; name: string; className?: string }) {
+	return (
+		<span
+			onClick={() => navigate(instancePath(id))}
+			className={cn(
+				"relative z-10 flex min-w-0 cursor-pointer items-center gap-1.5 text-[13px]/[18px] text-muted-foreground",
+				className,
+			)}
+		>
+			<Folder className="size-3.5 shrink-0" />
+			<span className="truncate" onPointerEnter={titleIfTruncated}>
+				{name}
+			</span>
+		</span>
+	);
+}
+
+export function InstanceRowSkeleton({ layout }: { layout: InstancesLayout }) {
+	const { row, cover } = layout.list;
+	return (
+		<div className="flex items-center gap-4" style={{ height: row }}>
+			<Skeleton className="shrink-0 rounded-lg" style={{ width: cover, height: cover }} />
+			<div className="flex-1">
+				<Skeleton className="h-3.5 w-36" />
+				<Skeleton className="mt-2 h-3 w-24" />
+			</div>
+			<Skeleton className="h-8 w-26 rounded-lg" />
+		</div>
 	);
 }

@@ -3,8 +3,9 @@
 mod exe;
 pub mod runtime;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -551,15 +552,97 @@ pub async fn detect_all(managed_root: PathBuf) -> Vec<JavaInstall> {
 				found.push(java);
 			}
 		}
-		found.sort_by(|a, b| {
-			b.major
-				.cmp(&a.major)
-				.then_with(|| version_key(&b.version).cmp(&version_key(&a.version)))
-		});
+		newest_first(&mut found);
 		found
 	})
 	.await
 	.unwrap_or_default()
+}
+
+/// Сколько `java_list` ждёт проверку выбранных вручную Java, на все вместе.
+pub const CHOSEN_WAIT: Duration = Duration::from_secs(3);
+
+type Check = fn(&Path, &Path) -> Result<JavaInstall, AppError>;
+/// Размер и время файла: не менялись — прошлая проверка в силе.
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+#[derive(Default)]
+struct Chosen {
+	checked: HashMap<String, (Stamp, JavaInstall)>,
+	running: HashSet<String>,
+}
+
+/// Java по выбранным вручную путям. Отдельно от [`JavaCache`], иначе такая Java начала бы
+/// подставляться другим сборкам.
+#[derive(Default, Clone)]
+pub struct ChosenJavas(Arc<std::sync::Mutex<Chosen>>);
+
+impl ChosenJavas {
+	/// Список для показа: к найденным добавляет рабочие Java по `paths`. Не уложившаяся в `wait`
+	/// проверяется дальше и попадёт в следующий список.
+	pub async fn add_to(
+		&self,
+		mut list: Vec<JavaInstall>,
+		mut paths: Vec<String>,
+		managed_root: &Path,
+		wait: Duration,
+		check: Check,
+	) -> Vec<JavaInstall> {
+		let mut seen: HashSet<String> = list.iter().map(|j| j.path.to_lowercase()).collect();
+		let mut asked = seen.clone();
+		paths.retain(|p| asked.insert(p.to_lowercase()));
+		let deadline = tokio::time::Instant::now() + wait;
+		let checks: Vec<_> = paths
+			.into_iter()
+			.map(|path| {
+				let (this, root) = (self.clone(), managed_root.to_path_buf());
+				tokio::task::spawn_blocking(move || this.check(&path, &root, check))
+			})
+			.collect();
+		for found in checks {
+			if let Ok(Ok(Some(java))) = tokio::time::timeout_at(deadline, found).await
+				&& seen.insert(java.path.to_lowercase())
+			{
+				list.push(java);
+			}
+		}
+		newest_first(&mut list);
+		list
+	}
+
+	fn check(&self, path: &str, managed_root: &Path, check: Check) -> Option<JavaInstall> {
+		let meta = std::fs::metadata(path).ok()?;
+		let stamp: Stamp = (meta.len(), meta.modified().ok());
+		{
+			let mut chosen = self.0.lock().ok()?;
+			if let Some((_, java)) = chosen.checked.get(path).filter(|(s, _)| *s == stamp) {
+				return Some(java.clone());
+			}
+			// Прошлая проверка ещё идёт: вторую JVM не запускаем.
+			if !chosen.running.insert(path.to_owned()) {
+				return None;
+			}
+		}
+		let java = check(Path::new(path), managed_root).ok();
+		let mut chosen = self.0.lock().ok()?;
+		chosen.running.remove(path);
+		match &java {
+			Some(java) => {
+				let checked = (stamp, java.clone());
+				chosen.checked.insert(path.to_owned(), checked)
+			}
+			None => chosen.checked.remove(path),
+		};
+		java
+	}
+}
+
+fn newest_first(list: &mut [JavaInstall]) {
+	list.sort_by(|a, b| {
+		b.major
+			.cmp(&a.major)
+			.then_with(|| version_key(&b.version).cmp(&version_key(&a.version)))
+	});
 }
 
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
@@ -985,6 +1068,70 @@ OS_ARCH=\"amd64\"
 		std::fs::write(bin.join(JAVA_BIN), b"").unwrap();
 		assert_eq!(bin_dir(&runtime).as_deref(), Some(bin.as_path()));
 		assert!(bin_dir(&dir.path().join("nothing")).is_none());
+	}
+
+	#[tokio::test]
+	async fn chosen_java_is_listed_but_not_picked() {
+		let dir = tempfile::tempdir().unwrap();
+		let managed = dir.path().join("managed");
+		let found = check_blocking(&fake_java(dir.path(), "found", "97.0.1"), &managed).unwrap();
+		let home = fake_java(dir.path(), "chosen", "98.0.1");
+		let exe = home.join("bin").join(JAVA_BIN);
+		let path = |p: &Path| p.to_string_lossy().into_owned();
+		let paths = vec![
+			path(&exe),
+			path(&home),
+			found.path.clone(),
+			path(&dir.path().join("gone").join(JAVA_BIN)),
+		];
+		let cache = JavaCache::default();
+		*cache.0.lock().await = Some(vec![found.clone()]);
+
+		let list = ChosenJavas::default()
+			.add_to(
+				cache.get(&managed).await,
+				paths,
+				&managed,
+				CHOSEN_WAIT,
+				check_blocking,
+			)
+			.await;
+		let versions: Vec<&str> = list.iter().map(|j| j.version.as_str()).collect();
+		assert_eq!(versions, ["98.0.1", "97.0.1"]);
+
+		assert_eq!(cache.get(&managed).await, [found]);
+		let other = select(None, None, 98, None, &managed, &cache).await;
+		assert!(other.unwrap().is_none());
+	}
+
+	#[tokio::test]
+	async fn slow_chosen_java_does_not_hold_the_list() {
+		fn slow(path: &Path, root: &Path) -> Result<JavaInstall, AppError> {
+			if path.to_string_lossy().contains("slow") {
+				std::thread::sleep(Duration::from_millis(1500));
+			}
+			check_blocking(path, root)
+		}
+		fn never(path: &Path, _: &Path) -> Result<JavaInstall, AppError> {
+			panic!("{}", path.display())
+		}
+		let dir = tempfile::tempdir().unwrap();
+		let managed = dir.path().join("managed");
+		let paths: Vec<String> = [("slow", "98.0.1"), ("quick", "97.0.1")]
+			.map(|(name, version)| fake_java(dir.path(), name, version))
+			.map(|p| p.to_string_lossy().into_owned())
+			.into();
+		let chosen = ChosenJavas::default();
+		let ask = |wait: u64, check: Check| {
+			let wait = Duration::from_millis(wait);
+			chosen.add_to(Vec::new(), paths.clone(), &managed, wait, check)
+		};
+		let list = ask(500, slow).await;
+		assert_eq!(list.len(), 1);
+		assert_eq!(list[0].version, "97.0.1");
+		// Медленная проверяется в фоне; дальше обе — из памяти.
+		tokio::time::sleep(Duration::from_millis(2000)).await;
+		assert_eq!(ask(5000, never).await.len(), 2);
 	}
 
 	#[tokio::test]

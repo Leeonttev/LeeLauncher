@@ -5,6 +5,7 @@ mod covers;
 mod download;
 mod downloads;
 mod error;
+mod feedback;
 mod fs_util;
 mod game;
 mod gamedata;
@@ -17,6 +18,7 @@ mod launcher;
 mod meta;
 mod migrate;
 mod modpacks;
+mod news;
 mod paths;
 mod presence;
 mod secure;
@@ -105,6 +107,7 @@ pub fn run() {
 			accounts::commands::account_login_microsoft_cancel,
 			accounts::commands::account_set_active,
 			accounts::commands::account_remove,
+			skins::heads::account_heads,
 			instances::commands::minecraft_versions,
 			instances::commands::loader_game_versions,
 			instances::commands::loader_versions,
@@ -133,6 +136,7 @@ pub fn run() {
 			instances::commands::download_retry,
 			instances::commands::downloads_clear,
 			instances::commands::download_dismiss,
+			instances::commands::download_reveal,
 			game::commands::instance_launch,
 			game::commands::instance_kill,
 			game::commands::instance_log,
@@ -207,6 +211,9 @@ pub fn run() {
 			app::app_set_lang,
 			presence::discord_status,
 			tray::app_quit,
+			news::commands::news_list,
+			feedback::commands::feedback_preview,
+			feedback::commands::feedback_send,
 		])
 		.setup(move |app| {
 			let data_dir = paths::data_dir();
@@ -219,7 +226,9 @@ pub fn run() {
 			app.manage(accounts::Accounts::load(&data_dir, http));
 			let layout = paths::Layout::new(data_dir.clone());
 			updates::manage(app, &layout);
-			app.manage(skins::Skins::load(layout.skins_dir())?);
+			let skins = skins::Skins::load(layout.skins_dir())?;
+			app.manage(skins::heads::Heads::load(&layout.cache_dir(), &skins)?);
+			app.manage(skins);
 			let launcher = launcher::Launcher::new(layout)?;
 			let handle = app.handle().clone();
 			tauri::async_runtime::spawn(launcher.downloads.clone().run_emitter(move |item| {
@@ -263,6 +272,7 @@ pub fn run() {
 			}
 			app.manage(presence::Presence::start(launcher.clone()));
 			app.manage(tray::Tray::default());
+			app.manage(feedback::Feedback::new()?);
 			app.manage(launcher);
 
 			let config = app

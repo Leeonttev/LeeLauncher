@@ -1,16 +1,19 @@
 import type { CSSProperties } from "react";
 import { cn } from "@/lib/utils";
 import { APP_NAME } from "@/lib/app-info";
+import { Snowflake } from "@/components/brand/snowflake";
 import { ICON_MARK, ICON_TILE, LOCKUP, SPARK } from "@/components/brand/identity-data";
 
-/** Часть [0] с `accent` красится в `--brand`, остальное — `currentColor`. */
+/** Часть [0] с `accent` красится в `--brand`, остальное — `currentColor`. `winter` — снежинка вместо искры. */
 export function Spark({
 	accent = false,
+	winter = false,
 	size = 22,
 	className,
 	style,
 }: {
 	accent?: boolean;
+	winter?: boolean;
 	size?: number;
 	className?: string;
 	style?: CSSProperties;
@@ -25,19 +28,25 @@ export function Spark({
 			className={cn("shrink-0", className)}
 			style={style}
 		>
-			{SPARK.paths.map((d, i) => (
-				<path key={i} d={d} fill={i === 0 && accent ? "var(--brand)" : undefined} />
-			))}
+			{winter ? (
+				<Snowflake />
+			) : (
+				SPARK.paths.map((d, i) => (
+					<path key={i} d={d} fill={i === 0 && accent ? "var(--brand)" : undefined} />
+				))
+			)}
 		</svg>
 	);
 }
 
 /** «Искра + leelauncher» в кривых, без шрифта. `size` — высота. */
 export function Lockup({
+	winter = false,
 	size = 22,
 	className,
 	style,
 }: {
+	winter?: boolean;
 	size?: number;
 	className?: string;
 	style?: CSSProperties;
@@ -53,9 +62,13 @@ export function Lockup({
 			className={cn("shrink-0", className)}
 			style={style}
 		>
-			{LOCKUP.spark.map((d, i) => (
-				<path key={`s${i}`} d={d} fill={i === 0 ? "var(--brand)" : undefined} />
-			))}
+			{winter ? (
+				<Snowflake scale={LOCKUP.height / SPARK.height} />
+			) : (
+				LOCKUP.spark.map((d, i) => (
+					<path key={`s${i}`} d={d} fill={i === 0 ? "var(--brand)" : undefined} />
+				))
+			)}
 			{LOCKUP.word.map((d, i) => (
 				<path key={`w${i}`} d={d} fill={i === 1 ? "var(--brand)" : undefined} />
 			))}

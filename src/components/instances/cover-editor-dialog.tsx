@@ -1,4 +1,4 @@
-import { CircleAlert, CircleX, FolderOpen, LoaderCircle, ZoomIn, ZoomOut } from "lucide-react";
+import { FolderOpen, Info, LoaderCircle, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import {
 	useEffect,
@@ -11,11 +11,13 @@ import {
 	type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { CoverImage } from "@/components/instances/instance-cover";
+import { CancelButton, FieldLabel, MainButton, Note, QuietButton } from "@/components/dialog-parts";
+import { SplitContent, SplitMain, SplitSide } from "@/components/dialog-split";
+import { CoverImage, SquareCover } from "@/components/instances/instance-cover";
 import { segmentGroup, segmentItem, segmentThumb } from "@/components/segment";
 import { SlidingMarker } from "@/components/sliding-marker";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -38,19 +40,11 @@ import { formatPercent } from "@/lib/format";
 import { noModifiers } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 
-const STAGE = { width: 472, height: 266 };
+const STAGE = { width: 448, height: 296 };
 const ZOOM_MIN = 1;
 const ZOOM_MAX = 3;
 const ZOOM_STEP = 0.25;
-const FRAMES = [
-	{ key: "card", ratio: 5 / 2, dashed: false },
-	{ key: "banner", ratio: 6, dashed: true },
-	{ key: "square", ratio: 1, dashed: true },
-] as const;
-const PREVIEWS = [
-	{ key: "card", className: "h-16 w-40 rounded-lg", icon: 40 },
-	{ key: "banner", className: "h-10 w-60 rounded-lg", icon: 24 },
-] as const;
+const GRID_RATIO = 3 / 2;
 
 function clamp(value: number, min: number, max: number) {
 	return Math.min(max, Math.max(min, value));
@@ -79,8 +73,7 @@ export function CoverEditorDialog() {
 				if (!next && !busy) closeCoverEditor();
 			}}
 		>
-			<DialogContent
-				className="w-[520px] gap-0 sm:max-w-[520px]"
+			<SplitContent
 				// Точки ещё нет, пока грузится картинка: фокус на окне, на точку его переносит само окно.
 				onOpenAutoFocus={(event) => {
 					event.preventDefault();
@@ -100,7 +93,7 @@ export function CoverEditorDialog() {
 						onBusyChange={(value) => setBusySession(value ? session : null)}
 					/>
 				)}
-			</DialogContent>
+			</SplitContent>
 		</Dialog>
 	);
 }
@@ -121,7 +114,7 @@ function EditorBody({
 	const [saveError, setSaveError] = useState<AppError | null>(null);
 	const { picture, view, focus, zoom } = frame;
 	const icon = view === "icon";
-	const stageSrc = icon ? picture.blurPath : picture.imagePath;
+	const stageSrc = icon ? picture.iconPath : picture.imagePath;
 	const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
 	const loading = Boolean(stageSrc) && loadedSrc !== stageSrc;
 	const showSkeleton = useDelayedFlag(loading, 150);
@@ -206,83 +199,68 @@ function EditorBody({
 	const changed = focus.x !== CENTER.x || focus.y !== CENTER.y || zoom !== 1;
 	const art = frameArt(frame, "meadow");
 
+	const reasonText = fileError && errorText(fileError);
 	return (
-		<div ref={bodyRef} onKeyDown={onKeyDown}>
-			<DialogTitle className="pr-10">{t("coverEditor.title")}</DialogTitle>
-			{square && (
-				<ViewSegments view={view} canImage={picture.canImage} onChange={setView} className="mt-4" />
-			)}
-			<DialogDescription id={descriptionId} className="mt-1 text-[13px]/[18px] text-muted-foreground">
-				{icon ? t("coverEditor.iconDescription") : t("coverEditor.description")}
-			</DialogDescription>
-
-			<div className="relative mt-4 h-[266px] w-[472px] overflow-clip rounded-xl bg-muted select-none">
-				{stageSrc && (
-					<img
-						key={stageSrc}
-						src={assetUrl(stageSrc)}
-						alt=""
-						draggable={false}
-						onLoad={() => setLoadedSrc(stageSrc)}
-						onError={() => setLoadedSrc(stageSrc)}
-						className={cn(
-							"pointer-events-none absolute inset-0 size-full select-none",
-							icon ? "object-cover" : "object-contain",
-							loading && "invisible",
-						)}
-					/>
-				)}
-				{showSkeleton && loading && <Skeleton className="absolute inset-0 rounded-none" />}
-				{icon && picture.iconPath && !loading && (
-					<span className="absolute inset-0 flex items-center justify-center">
-						<img
-							src={assetUrl(picture.iconPath)}
-							alt=""
-							draggable={false}
-							className="pointer-events-none size-32 rounded-[28px] object-cover"
+		<div ref={bodyRef} className="contents" onKeyDown={onKeyDown}>
+			<SplitSide inert={saving || undefined} className={cn("w-[496px] p-6", saving && "opacity-45")}>
+				<div className="flex min-h-6 items-center justify-between gap-3">
+					<DialogTitle>{t("coverEditor.title")}</DialogTitle>
+					{square && (
+						<ViewSegments
+							view={view}
+							canImage={picture.canImage}
+							onChange={setView}
+							className="-my-1"
 						/>
-					</span>
-				)}
-				{!icon && !loading && (
-					<FocusStage
-						picture={picture}
-						focus={focus}
-						zoom={zoom}
-						pointRef={pointRef}
-						describedBy={descriptionId}
-						onFocusChange={setFocus}
-						onZoomChange={setZoom}
-					/>
-				)}
-			</div>
-
-			{(picture.lowRes || picture.animated || fileError) && (
-				<div className="mt-3 flex flex-col gap-1 text-[13px]/[18px]">
-					{fileError && (
-						<p role="alert" className="flex items-start gap-1.5 text-destructive">
-							<CircleX className="mt-px shrink-0" />
-							<span className="min-w-0">{errorText(fileError)}</span>
-						</p>
-					)}
-					{picture.lowRes && !icon && (
-						<p className="flex items-start gap-1.5">
-							<CircleAlert className="mt-px shrink-0 text-warning" />
-							<span className="min-w-0">
-								{t("coverEditor.lowRes", { width: picture.width, height: picture.height })}
-							</span>
-						</p>
-					)}
-					{picture.animated && (
-						<p className="flex items-start gap-1.5">
-							<CircleAlert className="mt-px shrink-0 text-warning" />
-							<span className="min-w-0">{t("coverEditor.animated")}</span>
-						</p>
 					)}
 				</div>
-			)}
+				<DialogDescription id={descriptionId} className="mt-1 text-[13px]/[18px]">
+					{icon ? t("coverEditor.iconDescription") : t("coverEditor.description")}
+				</DialogDescription>
 
-			{!icon && (
-				<div className="mt-4 flex items-center gap-2">
+				<div className="relative mt-4 h-[296px] w-[448px] shrink-0 overflow-clip rounded-lg bg-control select-none">
+					{stageSrc && (
+						<img
+							key={stageSrc}
+							src={assetUrl(stageSrc)}
+							alt=""
+							draggable={false}
+							onLoad={() => setLoadedSrc(stageSrc)}
+							onError={() => setLoadedSrc(stageSrc)}
+							className={cn(
+								"pointer-events-none absolute object-contain select-none",
+								icon ? "inset-5 h-64 w-[408px]" : "inset-0 size-full",
+								loading && "invisible",
+							)}
+						/>
+					)}
+					{showSkeleton && loading && <Skeleton className="absolute inset-0 rounded-none" />}
+					{!icon && !loading && (
+						<FocusStage
+							picture={picture}
+							focus={focus}
+							zoom={zoom}
+							pointRef={pointRef}
+							describedBy={descriptionId}
+							onFocusChange={setFocus}
+							onZoomChange={setZoom}
+						/>
+					)}
+					{reading && (
+						<span
+							role="status"
+							aria-label={t("covers.custom.reading")}
+							className="absolute inset-0 flex items-center justify-center bg-cover-scrim/50 text-on-cover"
+						>
+							<LoaderCircle className="size-6 animate-spin" />
+						</span>
+					)}
+				</div>
+
+				<div
+					inert={icon || undefined}
+					className={cn("mt-4 flex shrink-0 items-center gap-2", icon && "opacity-45")}
+				>
 					<ZoomButton
 						label={t("coverEditor.zoomOut")}
 						onClick={() => setZoom(zoom - ZOOM_STEP)}
@@ -309,91 +287,103 @@ function EditorBody({
 					<span className="w-11 shrink-0 text-right text-[13px]/[18px] text-muted-foreground tabular-nums">
 						{formatPercent(zoom * 100)}
 					</span>
-					<Button
-						type="button"
-						variant="ghost"
-						size="xs"
+				</div>
+
+				<div className="mt-2 -mb-1 flex shrink-0 items-center justify-between">
+					<QuietButton
 						data-no-enter
-						tabIndex={changed ? undefined : -1}
-						aria-hidden={changed ? undefined : true}
-						className={cn(!changed && "invisible")}
+						aria-disabled={reading || undefined}
+						className="-ml-2"
+						onClick={() => void otherFile()}
+					>
+						<FolderOpen />
+						{t("coverEditor.otherFile")}
+					</QuietButton>
+					<QuietButton
+						data-no-enter
+						aria-disabled={icon || !changed || undefined}
+						className="-mr-2 aria-disabled:opacity-45"
 						onClick={() => {
+							if (icon || !changed) return;
 							setFrame((f) => ({ ...f, focus: CENTER, zoom: 1 }));
 							pointRef.current?.focus();
 						}}
 					>
+						<RotateCcw />
 						{t("coverEditor.reset")}
-					</Button>
+					</QuietButton>
 				</div>
-			)}
+			</SplitSide>
 
-			<p className="mt-4 text-[13px]/[18px] font-medium">{t("coverEditor.preview")}</p>
-			<div className="mt-2 flex items-end gap-4">
-				{PREVIEWS.map((preview) => (
-					<div key={preview.key} className="flex flex-col gap-1">
-						<span className="text-xs/4 text-muted-foreground">
-							{t(`coverEditor.frame.${preview.key}`)}
-						</span>
+			<SplitMain busy={saving}>
+				<FieldLabel>{t("coverEditor.preview")}</FieldLabel>
+				<Preview label={t("coverEditor.frame.home")}>
+					{loading ? (
+						<Skeleton className="size-40 rounded-xl" />
+					) : (
+						<SquareCover art={art} size={160} className="rounded-xl" />
+					)}
+				</Preview>
+				<div className="mt-4 flex items-end gap-4">
+					<Preview label={t("coverEditor.frame.grid")}>
 						{loading ? (
-							<Skeleton className={preview.className} />
+							<Skeleton className="h-20 w-30" />
 						) : (
-							<CoverImage
-								art={art}
-								icon={preview.icon}
-								variant={preview.key === "banner" ? "wide" : "card"}
-								className={preview.className}
-							/>
+							<CoverImage art={art} icon={56} className="h-20 w-30 rounded-lg" />
 						)}
-					</div>
-				))}
-				<div className="ml-auto flex flex-col gap-1">
-					<span className="text-xs/4 text-muted-foreground">{t("coverEditor.frame.square")}</span>
-					{loading ? <Skeleton className="size-10 rounded-md" /> : <PreviewSquare frame={frame} />}
+					</Preview>
+					<Preview label={t("coverEditor.frame.list")}>
+						{loading ? (
+							<Skeleton className="size-10" />
+						) : (
+							<SquareCover art={art} size={40} scale={2} className="rounded-md" />
+						)}
+					</Preview>
 				</div>
-			</div>
 
-			{saveError && (
-				<p role="alert" className="mt-4 flex items-start gap-1.5 text-[13px]/[18px] text-destructive">
-					<CircleX className="mt-px shrink-0" />
-					<span className="min-w-0">{errorText(saveError)}</span>
-				</p>
-			)}
+				<div className="mt-auto flex flex-col gap-1.5 pt-3">
+					{saveError ? (
+						<Note tone="destructive" role="alert">
+							{errorText(saveError)}
+						</Note>
+					) : (
+						reasonText && (
+							<Note tone="destructive" role="alert">
+								{t("coverEditor.keptOld", { reason: reasonText })}
+							</Note>
+						)
+					)}
+					{picture.lowRes && !icon && !fileError && (
+						<Note tone="warning">
+							{t("coverEditor.lowRes", { width: picture.width, height: picture.height })}
+						</Note>
+					)}
+					{picture.animated && !fileError && <Note icon={Info}>{t("coverEditor.animated")}</Note>}
+				</div>
+				<DialogFooter className="pt-3">
+					<CancelButton data-no-enter blocked={saving} onClick={closeCoverEditor}>
+						{t("common.cancel")}
+					</CancelButton>
+					<MainButton
+						ref={doneRef}
+						data-no-enter
+						busy={saving}
+						blocked={reading || loading}
+						onClick={() => void done()}
+					>
+						{t("coverEditor.done")}
+					</MainButton>
+				</DialogFooter>
+			</SplitMain>
+		</div>
+	);
+}
 
-			<div className="mt-6 flex items-center gap-2">
-				<Button
-					type="button"
-					variant="ghost"
-					data-no-enter
-					aria-disabled={reading || saving || undefined}
-					className="text-muted-foreground"
-					onClick={() => void otherFile()}
-				>
-					{reading ? <LoaderCircle className="animate-spin" /> : <FolderOpen />}
-					{t("coverEditor.otherFile")}
-				</Button>
-				<span className="flex-1" />
-				<Button
-					type="button"
-					variant="ghost"
-					data-no-enter
-					aria-disabled={saving || undefined}
-					onClick={() => {
-						if (!saving) closeCoverEditor();
-					}}
-				>
-					{t("common.cancel")}
-				</Button>
-				<Button
-					ref={doneRef}
-					type="button"
-					data-no-enter
-					aria-disabled={saving || reading || loading || undefined}
-					onClick={() => void done()}
-				>
-					{saving && <LoaderCircle className="animate-spin" />}
-					{t("coverEditor.done")}
-				</Button>
-			</div>
+function Preview({ label, children }: { label: string; children: ReactNode }) {
+	return (
+		<div className="flex flex-col gap-1">
+			{children}
+			<span className="text-xs/4 text-muted-foreground">{label}</span>
 		</div>
 	);
 }
@@ -416,6 +406,7 @@ function ZoomButton({
 					type="button"
 					variant="ghost"
 					size="icon-xs"
+					data-no-enter
 					aria-label={label}
 					aria-disabled={disabled || undefined}
 					onClick={() => {
@@ -428,20 +419,6 @@ function ZoomButton({
 			<TooltipContent>{label}</TooltipContent>
 		</Tooltip>
 	);
-}
-
-function PreviewSquare({ frame }: { frame: CoverFrame }) {
-	const art = frameArt(frame, "meadow");
-	if (art.kind === "icon")
-		return (
-			<img
-				src={art.icon}
-				alt=""
-				draggable={false}
-				className="pointer-events-none size-10 rounded-md object-cover"
-			/>
-		);
-	return <CoverImage art={art} className="size-10 rounded-md" />;
 }
 
 function ViewSegments({
@@ -492,7 +469,19 @@ function ViewSegments({
 	);
 }
 
-/** Картинка вписана в сцену целиком; рамки — то, что увидят карточка, баннер и значок. */
+type Box = { left: number; top: number; width: number; height: number };
+
+/** Доли картинки — в пиксели поля. */
+function box(rect: { x: number; y: number; w: number; h: number }, image: Box): Box {
+	return {
+		left: image.left + rect.x * image.width,
+		top: image.top + rect.y * image.height,
+		width: rect.w * image.width,
+		height: rect.h * image.height,
+	};
+}
+
+/** Картинка вписана в сцену целиком; рамки — квадрат Главной и карточка сетки. */
 function FocusStage({
 	picture,
 	focus,
@@ -618,29 +607,31 @@ function FocusStage({
 			onPointerUp={endDrag}
 			onPointerCancel={endDrag}
 		>
-			{FRAMES.map((item) => {
-				const rect = visibleFrame(picture, item.ratio, focus, zoom);
-				return (
-					<div
-						key={item.key}
-						aria-hidden
-						className={cn(
-							"pointer-events-none absolute rounded-[4px] border-2 border-on-cover",
-							item.dashed && "border-dashed",
-						)}
-						style={{
-							left: image.left + rect.x * image.width,
-							top: image.top + rect.y * image.height,
-							width: rect.w * image.width,
-							height: rect.h * image.height,
-						}}
-					>
-						<span className="absolute top-1 left-1 rounded-[5px] bg-on-cover px-1.5 text-[11px]/4 font-semibold text-cover-scrim">
-							{t(`coverEditor.frame.${item.key}`)}
-						</span>
-					</div>
-				);
-			})}
+			{/* Всё, что не попадёт в квадрат, темнее; за край картинки тень не выходит. */}
+			<div
+				aria-hidden
+				className="pointer-events-none absolute overflow-clip"
+				style={{ left: image.left, top: image.top, width: image.width, height: image.height }}
+			>
+				<div
+					className="absolute rounded-sm shadow-[0_0_0_9999px_color-mix(in_srgb,var(--cover-scrim)_45%,transparent)]"
+					style={box(visibleFrame(picture, 1, focus, zoom), { ...image, left: 0, top: 0 })}
+				/>
+			</div>
+			<div
+				aria-hidden
+				className="pointer-events-none absolute rounded-sm border-2 border-dashed border-on-cover/80"
+				style={box(visibleFrame(picture, GRID_RATIO, focus, zoom), image)}
+			>
+				<span className="absolute top-1 left-1 rounded-sm bg-cover-scrim/45 px-1.5 text-xs/4 text-on-cover">
+					{t("coverEditor.frame.grid")}
+				</span>
+			</div>
+			<div
+				aria-hidden
+				className="pointer-events-none absolute rounded-sm border-2 border-on-cover"
+				style={box(visibleFrame(picture, 1, focus, zoom), image)}
+			/>
 			<button
 				ref={pointRef}
 				type="button"
@@ -648,8 +639,8 @@ function FocusStage({
 				aria-describedby={describedBy}
 				onKeyDown={onPointKeyDown}
 				className={cn(
-					"absolute -mt-3.5 -ml-3.5 size-7 rounded-full border-2 border-on-cover bg-cover-scrim/20 outline-1 outline-cover-scrim/45",
-					"after:absolute after:top-1/2 after:left-1/2 after:size-1.5 after:-translate-1/2 after:rounded-full after:bg-on-cover",
+					"absolute -mt-3.5 -ml-3.5 size-7 rounded-md border-2 border-on-cover bg-cover-scrim/20 outline-1 outline-cover-scrim/45",
+					"after:absolute after:top-1/2 after:left-1/2 after:size-1.5 after:-translate-1/2 after:rounded-[2px] after:bg-on-cover",
 					"focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
 					dragging ? "cursor-grabbing" : "cursor-grab",
 				)}

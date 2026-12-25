@@ -65,7 +65,7 @@ export function CenteredState({
 							art ? "size-24" : "size-14",
 							tone === "primary"
 								? "bg-primary-soft text-primary-text"
-								: "bg-destructive/10 text-destructive",
+								: "bg-destructive-soft text-destructive",
 						)}
 					>
 						{art ?? (Icon && <Icon className="size-6" />)}

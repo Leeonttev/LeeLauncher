@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { contentApi, type ContentItem, type FailedSource, type FileRef } from "@/lib/api";
 import { errorText, toAppError, type AppError } from "@/lib/errors";
 
@@ -221,15 +221,18 @@ export function fileRef(item: ContentItem): FileRef {
 		: { file: item.file, type: item.type };
 }
 
-/** Ошибку показывает тостом. */
-export async function removeContent(id: string, items: ContentItem[]): Promise<boolean> {
+/** Ошибку отдаёт: её показывает окно удаления. */
+export async function removeContent(
+	id: string,
+	items: ContentItem[],
+	allowPermanent: boolean,
+): Promise<AppError | null> {
 	try {
-		await contentApi.remove(id, items.map(fileRef));
+		await contentApi.remove(id, items.map(fileRef), allowPermanent);
 		void loadContent(id);
-		return true;
+		return null;
 	} catch (err) {
-		toast.error(errorText(toAppError(err)));
-		return false;
+		return toAppError(err);
 	}
 }
 

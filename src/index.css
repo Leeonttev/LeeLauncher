@@ -18,16 +18,16 @@
 	--ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
-/* Скругления целыми пикселями. Теней нет. */
+/* Скругления целыми пикселями; у вложенного — внешний радиус минус отступ. Тень есть только у меню (`menu-surface`). */
 @theme {
 	--radius-xs: 4px;
 	--radius-sm: 6px;
 	--radius-md: 8px;
-	--radius-lg: 12px;
-	--radius-xl: 16px;
-	--radius-2xl: 22px;
-	--radius-3xl: 28px;
-	--radius-4xl: 32px;
+	--radius-lg: 10px;
+	--radius-xl: 12px;
+	--radius-2xl: 14px;
+	--radius-3xl: 16px;
+	--radius-4xl: 18px;
 	--shadow-2xs: none;
 	--shadow-xs: none;
 	--shadow-sm: none;
@@ -40,17 +40,22 @@
 @theme inline {
 	--color-background: var(--background);
 	--color-foreground: var(--foreground);
-	--color-card: var(--card);
-	--color-card-foreground: var(--card-foreground);
+	--color-panel: var(--panel);
+	--color-dialog: var(--dialog);
+	--color-control: var(--control);
+	--color-control-hover: var(--control-hover);
+	--color-control-press: var(--control-press);
+	--color-control-strong: var(--control-strong);
+	--color-field-hover: var(--field-hover);
+	--color-segment-on: var(--segment-on);
 	--color-popover: var(--popover);
 	--color-popover-foreground: var(--popover-foreground);
-	--color-popover-border: var(--popover-border);
 	--color-primary: var(--primary);
+	--color-primary-hover: var(--primary-hover);
+	--color-primary-press: var(--primary-press);
 	--color-primary-foreground: var(--primary-foreground);
 	--color-primary-text: var(--primary-text);
 	--color-primary-soft: var(--primary-soft);
-	--color-secondary: var(--secondary);
-	--color-secondary-foreground: var(--secondary-foreground);
 	--color-muted: var(--muted);
 	--color-muted-foreground: var(--muted-foreground);
 	--color-accent: var(--accent);
@@ -58,11 +63,12 @@
 	--color-destructive: var(--destructive);
 	--color-warning: var(--warning);
 	--color-success: var(--success);
+	--color-info: var(--info);
+	--color-destructive-soft: var(--destructive-soft);
+	--color-warning-soft: var(--warning-soft);
+	--color-success-soft: var(--success-soft);
+	--color-info-soft: var(--info-soft);
 	--color-border: var(--border);
-	--color-input: var(--input);
-	--color-control-track: var(--control-track);
-	--color-border-hover: var(--border-hover);
-	--color-field: var(--field);
 	--color-ring: var(--ring);
 	--color-sidebar: var(--sidebar);
 	--color-sidebar-foreground: var(--sidebar-foreground);
@@ -75,41 +81,58 @@
 	--color-brand-icon: var(--brand-icon);
 	--color-brand-tile: var(--brand-tile);
 	--color-brand-mark: var(--brand-mark);
+	/* Поля страницы и полосы заголовка. `page-end` — справа внутри прокрутки: место под её полосу уже занято. */
+	--spacing-page: var(--page-gutter);
+	--spacing-page-end: calc(var(--page-gutter) - var(--scrollbar-width));
 }
 
-/* Тёмная тема графитовая, не чёрная. Голубой в светлой теме темнее, чтобы держать контраст с белым. */
+/* Тёмная тема графитовая, не чёрная. Полоса заголовка — цвета холста. Голубой в светлой теме темнее, чтобы держать контраст с белым. */
 :root,
 .light {
 	--background: #ffffff;
-	--foreground: #1d1d1f;
-	--card: #ffffff;
-	--card-foreground: #1d1d1f;
-	--popover: #ffffff;
-	--popover-foreground: #1d1d1f;
-	/* Теней нет: меню и поповеры на белом держатся на рамке. */
-	--popover-border: #d2d2d7;
-	--primary: #028ecc;
-	--primary-foreground: #1d1d1f;
+	--foreground: #242426;
+	--panel: #f5f5f7;
+	--dialog: #ffffff;
+	--popover: #e8e8ec;
+	--popover-hover: #ffffff;
+	--popover-row: rgb(255 255 255 / 0.45);
+	--popover-row-on: rgb(255 255 255 / 0.7);
+	--popover-foreground: #242426;
+	--menu-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+	/* Кнопки, поля, группы сегментов: полупрозрачные, поэтому годятся на любом фоне. */
+	--control: rgb(0 0 0 / 0.05);
+	--control-hover: rgb(0 0 0 / 0.09);
+	--control-press: rgb(0 0 0 / 0.03);
+	/* Строка под курсором заметно тише выбранной; `on` — курсор на выбранной. */
+	--row-hover: rgb(0 0 0 / 0.025);
+	--row-hover-on: var(--control-hover);
+	--field-hover: var(--control);
+	--segment-on: #ffffff;
+	/* Невыбранные флажок и радио, выключенный переключатель: не ниже 3:1 к фону. */
+	--control-strong: #828287;
+	--primary: #0077b3;
+	--primary-hover: #006ba1;
+	--primary-press: #005f8f;
+	--primary-foreground: #ffffff;
 	--primary-text: #016799;
-	--secondary: #f5f5f7;
-	--secondary-foreground: #1d1d1f;
-	--muted: #f5f5f7;
 	--muted-foreground: #68686d;
-	--accent: #ececf0;
-	--accent-foreground: #1d1d1f;
-	--destructive: #c4261d;
-	--warning: #8a5806;
-	--success: #177534;
-	--border: #e8e8ed;
-	--input: #8e8e93;
-	/* Дорожка выключенного переключателя, ползунок прокрутки, рамка ручки ползунка. */
+	--accent-foreground: #242426;
+	--destructive: #b8231a;
+	--warning: #7a4c00;
+	--success: #116b2e;
+	--info: #0a5ab4;
+	--success-soft: color-mix(in srgb, #34c759 24%, transparent);
+	--warning-soft: color-mix(in srgb, #ff9f0a 26%, transparent);
+	--info-soft: color-mix(in srgb, #0a84ff 18%, transparent);
+	--destructive-soft: color-mix(in srgb, #ff3b30 18%, transparent);
+	--border: rgb(0 0 0 / 0.09);
+	/* Ползунок прокрутки. */
 	--control-track: #c7c7cc;
 	--control-track-hover: #8e8e93;
-	--field: #ffffff;
-	--sidebar: #f5f5f7;
-	--sidebar-foreground: #1d1d1f;
-	--sidebar-accent: #e8e8ed;
-	--sidebar-accent-foreground: #1d1d1f;
+	--sidebar: #ffffff;
+	--sidebar-foreground: #242426;
+	--sidebar-accent: #ececf0;
+	--sidebar-accent-foreground: #242426;
 	--titlebar-close: #c42b1c;
 	--soft-mix: 15%;
 	--brand: #028ecc;
@@ -117,39 +140,60 @@
 }
 
 :root {
+	--page-gutter: 16px;
+	/* Ширина своей полосы прокрутки (ниже); на Mac она системная, её измеряет main.tsx. */
+	--scrollbar-width: 10px;
 	--duration-fast: 120ms;
 	--duration-base: 200ms;
 	--duration-slow: 320ms;
 }
 
+@media (width >= 1100px) {
+	:root {
+		--page-gutter: 24px;
+	}
+}
+
 .dark {
-	--background: #18181b;
+	--background: #121214;
 	--foreground: #f5f5f7;
-	--card: #222225;
-	--card-foreground: #f5f5f7;
-	--popover: #29292d;
+	--panel: #1d1d20;
+	--dialog: #202023;
+	--popover: #2a2a2e;
+	--popover-hover: rgb(255 255 255 / 0.06);
+	--popover-row: rgb(255 255 255 / 0.03);
+	--popover-row-on: rgb(255 255 255 / 0.1);
 	--popover-foreground: #f5f5f7;
-	--popover-border: #3e3e43;
+	--menu-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+	--control: rgb(255 255 255 / 0.07);
+	--control-hover: rgb(255 255 255 / 0.12);
+	--control-press: rgb(255 255 255 / 0.04);
+	--row-hover: rgb(255 255 255 / 0.03);
+	--row-hover-on: var(--control-hover);
+	--field-hover: rgb(255 255 255 / 0.1);
+	--segment-on: rgb(255 255 255 / 0.13);
+	--control-strong: #737378;
 	--primary: #32ade6;
+	--primary-hover: color-mix(in srgb, var(--primary) 90%, transparent);
+	--primary-press: var(--primary-hover);
 	--primary-foreground: #1d1d1f;
 	--primary-text: #32ade6;
-	--secondary: #222225;
-	--secondary-foreground: #f5f5f7;
-	--muted: #222225;
 	--muted-foreground: #a1a1a6;
-	--accent: #313135;
 	--accent-foreground: #f5f5f7;
 	--destructive: #ff6b62;
 	--warning: #e0b04a;
 	--success: #3fb950;
-	--border: #323236;
-	--input: #737378;
+	--info: #5eaaff;
+	--success-soft: color-mix(in srgb, #3fb950 14%, transparent);
+	--warning-soft: color-mix(in srgb, #e0b04a 14%, transparent);
+	--info-soft: color-mix(in srgb, #5eaaff 14%, transparent);
+	--destructive-soft: color-mix(in srgb, #ff6b62 14%, transparent);
+	--border: rgb(255 255 255 / 0.09);
 	--control-track: #5a5a5f;
 	--control-track-hover: #8e8e93;
-	--field: #1f1f22;
-	--sidebar: #111113;
+	--sidebar: #121214;
 	--sidebar-foreground: #f5f5f7;
-	--sidebar-accent: #28282c;
+	--sidebar-accent: #28282b;
 	--sidebar-accent-foreground: #f5f5f7;
 	--titlebar-close: #c42b1c;
 	--soft-mix: 16%;
@@ -162,7 +206,8 @@
 .light,
 .dark {
 	--ring: var(--primary-text);
-	--border-hover: color-mix(in srgb, var(--border) 50%, var(--input));
+	--muted: var(--control);
+	--accent: var(--control);
 	--primary-soft: color-mix(in srgb, var(--primary) var(--soft-mix), var(--background));
 	/* Обложка одинаково тёмная в обеих темах. */
 	--on-cover: #ffffff;
@@ -170,6 +215,87 @@
 	--brand-icon: #32ade6;
 	--brand-tile: #1d1d1f;
 	--brand-mark: #ffffff;
+}
+
+/* Меню, поповеры и списки — единственное место с тенью. Прозрачная рамка видна в режиме контраста Windows. */
+@utility menu-surface {
+	--accent: var(--popover-hover);
+	--row-hover: var(--popover-row);
+	--row-hover-on: var(--popover-row-on);
+	border: 1px solid transparent;
+	color: var(--popover-foreground);
+	background-color: var(--popover);
+	box-shadow: var(--menu-shadow);
+}
+
+/* Строка списка с выбранной: плашка на 4 px ниже шага, соседние не слипаются, а щелчок ловит вся строка. */
+@utility row-plate {
+	position: relative;
+	isolation: isolate;
+	outline: none;
+	&::before {
+		content: "";
+		position: absolute;
+		inset: var(--row-gap, 2px) 0;
+		z-index: -1;
+		border-radius: var(--row-radius, 10px);
+		transition: background-color var(--duration-fast);
+	}
+	&:hover::before {
+		background-color: var(--row-hover);
+	}
+	&:is([aria-checked="true"], [aria-current], [data-picked])::before {
+		background-color: var(--accent);
+	}
+	&:is([aria-checked="true"], [aria-current], [data-picked]):hover::before {
+		background-color: var(--row-hover-on);
+	}
+	&:is(:focus-visible, :has([data-link]:focus-visible))::before {
+		outline: 2px solid var(--ring);
+		outline-offset: -2px;
+	}
+	&:is([aria-checked="true"], [aria-current], [data-picked]):is(
+			:focus-visible,
+			:has([data-link]:focus-visible)
+		)::before {
+		outline-color: var(--foreground);
+	}
+}
+
+/* Край прокрутки растворяется с той стороны, где есть ещё; ширины задаёт список. */
+@utility folder-fade {
+	mask-image: linear-gradient(
+		to bottom,
+		transparent,
+		#000 var(--fade-top, 0px),
+		#000 calc(100% - var(--fade-bottom, 0px)),
+		transparent
+	);
+	scrollbar-width: none;
+	&::-webkit-scrollbar {
+		display: none;
+	}
+}
+
+/* Режим контраста Windows убирает заливки: возвращаем границы и отметку пункта под курсором. */
+@media (forced-colors: active) {
+	[data-slot="checkbox"],
+	[data-slot="radio-group-item"],
+	[data-slot="switch"],
+	[data-slot="slider"],
+	[data-slot="progress"] {
+		forced-color-adjust: none;
+	}
+	[data-slot="tooltip-content"],
+	[data-sonner-toast] [data-button] {
+		outline: 1px solid ButtonBorder;
+	}
+	[data-highlighted],
+	[cmdk-item][data-selected="true"],
+	.row-plate:is([aria-checked="true"], [aria-current], [data-picked])::before {
+		outline: 2px solid Highlight !important;
+		outline-offset: -2px !important;
+	}
 }
 
 html[data-reduce-motion] {
@@ -300,50 +426,152 @@ html[data-reduce-motion] .progress-indeterminate {
 	animation: none !important;
 }
 
-/* Стили sonner не в слое и сильнее утилит Tailwind, поэтому переопределяем здесь. */
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
-	box-shadow: none;
-	border-radius: var(--radius-xl);
+/* Шкала из делений: 4 px деление, 3 px просвет. Ширина — целое число делений, иначе справа обрезок. */
+.progress-ticks {
+	width: calc(round(down, 100% + 3px, 7px) - 3px);
+	mask-image: repeating-linear-gradient(to right, #000 0 4px, transparent 4px 7px);
 }
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"]:focus-visible {
+
+/* Блик по залитой части: работа продолжается. */
+.progress-shine {
+	background: linear-gradient(
+		100deg,
+		transparent,
+		color-mix(in srgb, var(--background) 45%, transparent),
+		transparent
+	);
+	animation: progress-shine 2.2s linear infinite;
+}
+@keyframes progress-shine {
+	from {
+		transform: translateX(-100%);
+	}
+	to {
+		transform: translateX(250%);
+	}
+}
+html[data-reduce-motion] .progress-shine {
+	display: none;
+}
+
+/* Значок тоста один раз «выпрыгивает», полоска внизу показывает оставшееся время. */
+.toast-mark {
+	animation: toast-mark 450ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes toast-mark {
+	from {
+		opacity: 0;
+		transform: scale(0.5);
+	}
+}
+.toast-timer {
+	animation: toast-timer linear forwards;
+}
+@keyframes toast-timer {
+	to {
+		transform: scaleX(0);
+	}
+}
+/* sonner останавливает закрытие, пока стопка раскрыта, её держат или окно скрыто, — полоска стоит вместе с ним. */
+[data-sonner-toast][data-expanded="true"] .toast-timer,
+[data-sonner-toaster]:active .toast-timer,
+[data-sonner-toaster].toasts-hidden .toast-timer {
+	animation-play-state: paused;
+}
+html[data-reduce-motion] .toast-mark {
+	animation: none !important;
+}
+html[data-reduce-motion] .toast-timer {
+	display: none;
+}
+
+/* Стили sonner не в слое, добавляются позже наших и сильнее утилит Tailwind: переопределяем здесь, с запасом по специфичности. */
+[data-sonner-toaster][data-sonner-theme] {
+	font-family: inherit;
+	/* Модальный диалог выключает нажатия на всём `body`. */
+	pointer-events: auto;
+}
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] {
+	gap: 12px;
+	padding: 14px;
+	border-radius: var(--radius-xl);
+	box-shadow: none;
+	font-size: 14px;
+	line-height: 20px;
+}
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"]:focus-visible,
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] button:focus-visible {
 	box-shadow: none;
 	outline: 2px solid var(--ring);
 	outline-offset: 2px;
 }
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button] {
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] [data-icon] {
+	/* Полоска времени внутри значка ложится по низу всего тоста. */
+	position: static;
+	width: 40px;
+	height: 40px;
+	margin: 0;
+}
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] [data-icon] svg {
+	margin: 0;
+}
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] [data-content] {
+	flex: 1;
+	min-width: 0;
+	gap: 0;
+	overflow-wrap: anywhere;
+}
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] [data-title] {
+	line-height: 20px;
+}
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] [data-description] {
+	line-height: 20px;
+	color: var(--muted-foreground);
+}
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] [data-button] {
 	height: 32px;
 	padding: 0 12px;
-	border-radius: 9999px;
-	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
 	font-family: inherit;
 	font-size: 13px;
 	line-height: 18px;
-	font-weight: 500;
-	color: var(--foreground);
-	background: var(--card);
+	color: var(--popover-foreground);
+	background: var(--control);
 	transition:
 		background-color var(--duration-fast) var(--ease-out),
 		scale var(--duration-fast) var(--ease-out);
 }
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button]:hover {
-	background: var(--accent);
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] [data-button]:hover {
+	background: var(--control-hover);
 }
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button]:active {
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] [data-button]:active {
 	scale: 0.98;
 }
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button]:focus-visible {
-	box-shadow: none;
-	outline: 2px solid var(--ring);
-	outline-offset: 2px;
-}
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-cancel] {
-	border-color: transparent;
+[data-sonner-toaster][data-sonner-theme] [data-sonner-toast][data-styled="true"] [data-close-button] {
+	position: relative;
+	inset: auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	flex-shrink: 0;
+	width: 28px;
+	height: 28px;
+	margin-left: -4px;
+	border: 0;
+	border-radius: var(--radius-md);
+	transform: none;
 	color: var(--muted-foreground);
 	background: transparent;
+	transition:
+		color var(--duration-fast) var(--ease-out),
+		background-color var(--duration-fast) var(--ease-out);
 }
-[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-cancel]:hover {
+[data-sonner-toaster][data-sonner-theme]
+	[data-sonner-toast][data-styled="true"]
+	[data-close-button][data-close-button]:hover {
 	color: var(--foreground);
-	background: var(--accent);
+	background: var(--control);
 }
 
 ::view-transition-old(root),
@@ -379,7 +607,8 @@ html[data-reduce-motion] .progress-indeterminate {
 	[role="menuitem"],
 	[role="menuitemradio"],
 	[role="menuitemcheckbox"],
-	[data-sonner-toast] [data-button] {
+	[data-sonner-toast] [data-button],
+	[data-sonner-toast] [data-close-button] {
 		cursor: pointer;
 	}
 	:disabled,
@@ -418,7 +647,7 @@ html[data-reduce-motion] .progress-indeterminate {
 	}
 	:root:not([data-os="mac"]) ::-webkit-scrollbar-thumb {
 		border: 3px solid transparent;
-		border-radius: 9999px;
+		border-radius: 5px;
 		background-color: var(--control-track);
 		background-clip: content-box;
 	}

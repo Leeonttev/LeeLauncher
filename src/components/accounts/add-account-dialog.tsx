@@ -1,6 +1,6 @@
-import { ArrowLeft, ChevronRight, User, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, User } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { MicrosoftError, MicrosoftProgress, MicrosoftSuccess } from "@/components/accounts/microsoft-screens";
 import { MicrosoftLogo } from "@/components/accounts/microsoft-logo";
@@ -8,19 +8,18 @@ import { OfflineForm } from "@/components/accounts/offline-form";
 import { PixelBanner, type PixelEffect } from "@/components/accounts/pixel/pixel-banner";
 import { ScreenHeader } from "@/components/accounts/screen-header";
 import { AutoHeight } from "@/components/auto-height";
-import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogCloseButton, DialogContent } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useMicrosoftLogin } from "@/hooks/use-microsoft-login";
 import {
 	applyAddedAccount,
 	closeAddAccountDialog,
 	getAccountDialogs,
-	getAccounts,
 	restoreDialogFocus,
 	useAccountDialogs,
 } from "@/lib/accounts";
-import { accountsApi, LOGIN_STEPS, type Account, type LoginStep } from "@/lib/api";
-import { toAppError, type AppError } from "@/lib/errors";
-import { i18n } from "@/lib/i18n";
+import type { Account } from "@/lib/api";
+import type { AppError } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 type Screen =
@@ -33,13 +32,9 @@ type Screen =
 const easeOut = [0.22, 1, 0.36, 1] as const;
 
 const screenVariants = {
-	enter: (direction: number) => ({ opacity: 0, x: 12 * direction }),
-	center: { opacity: 1, x: 0, transition: { duration: 0.18, ease: easeOut } },
-	exit: (direction: number) => ({
-		opacity: 0,
-		x: -12 * direction,
-		transition: { duration: 0.12, ease: easeOut },
-	}),
+	enter: { opacity: 0 },
+	center: { opacity: 1, transition: { duration: 0.18, ease: easeOut } },
+	exit: { opacity: 0, transition: { duration: 0.12, ease: easeOut } },
 };
 
 export function AddAccountDialog() {
@@ -66,114 +61,64 @@ function AddAccountFlow({
 	const [screen, setScreen] = useState<Screen>(
 		relogin || microsoft ? { name: "microsoft" } : { name: "choose" },
 	);
-	const [direction, setDirection] = useState(1);
-	const [step, setStep] = useState<LoginStep>("waiting_browser");
-	const [cancelling, setCancelling] = useState(false);
+	/** Шаг, который на экране сейчас: кнопки уходящего шага ещё нажимаются, но действовать не должны. */
+	const currentRef = useRef(screen.name);
 	const [offlineBusy, setOfflineBusy] = useState(false);
 	const contentRef = useRef<HTMLDivElement>(null);
-	/** Номер текущей попытки входа: ответы прошлых попыток игнорируются. */
-	const attemptRef = useRef(0);
-	const runningRef = useRef(false);
 	/** Отмену запросили крестиком или Esc: после `cancelled` закрыть диалог. */
 	const closeAfterCancelRef = useRef(false);
 
-	const go = (next: Screen, dir: 1 | -1) => {
-		setDirection(dir);
+	const go = (next: Screen) => {
+		currentRef.current = next.name;
 		setScreen(next);
 	};
 
-	const startLogin = async () => {
-		const attempt = ++attemptRef.current;
-		closeAfterCancelRef.current = false;
-		setCancelling(false);
-		setStep("waiting_browser");
-		go({ name: "microsoft" }, 1);
-		const known = new Set(getAccounts().accounts.map((a) => a.id));
-
-		const unlisten = await accountsApi
-			.onLoginProgress((next) => {
-				if (attemptRef.current !== attempt) return;
-				setStep((prev) => (LOGIN_STEPS.indexOf(next) > LOGIN_STEPS.indexOf(prev) ? next : prev));
-			})
-			.catch(() => null);
-		if (attemptRef.current !== attempt) {
-			unlisten?.();
-			return;
-		}
-
-		runningRef.current = true;
-		try {
-			const lang = i18n.language === "en" ? "en" : "ru";
-			const account = await accountsApi.loginMicrosoft(lang);
-			if (attemptRef.current !== attempt) return;
-			applyAddedAccount(account);
-			const refreshed = relogin ? account.id === relogin.id : known.has(account.id);
-			go({ name: "success", account, refreshed }, 1);
-		} catch (err) {
-			if (attemptRef.current !== attempt) return;
-			const error = toAppError(err);
-			if (error.code === "cancelled") {
-				if (closeAfterCancelRef.current || relogin) closeAddAccountDialog();
-				else go({ name: "choose" }, -1);
-			} else {
-				go({ name: "error", error }, 1);
-			}
-		} finally {
-			if (attemptRef.current === attempt) runningRef.current = false;
-			setCancelling(false);
-			unlisten?.();
-		}
-	};
-
-	const cancelLogin = () => {
-		if (cancelling) return;
-		if (!runningRef.current) {
-			attemptRef.current++;
+	const login = useMicrosoftLogin({
+		onSuccess: (account, known) =>
+			go({ name: "success", account, refreshed: relogin ? account.id === relogin.id : known }),
+		onCancelled: () => {
 			if (closeAfterCancelRef.current || relogin) closeAddAccountDialog();
-			else go({ name: "choose" }, -1);
-			return;
-		}
-		setCancelling(true);
-		void accountsApi.cancelMicrosoftLogin().catch(() => {});
+			else go({ name: "choose" });
+		},
+		onError: (error) => go({ name: "error", error }),
+		// Новое открытие с «Войти снова» само отменит прошлый вход в ядре.
+		replaced: () => {
+			const next = getAccountDialogs().add;
+			return next.open && next.mode !== "add";
+		},
+	});
+	const { cancelling } = login;
+
+	const startLogin = () => {
+		if (currentRef.current === "microsoft") return;
+		closeAfterCancelRef.current = false;
+		go({ name: "microsoft" });
+		void login.start();
 	};
 
-	const startLoginRef = useRef(startLogin);
-	useLayoutEffect(() => {
-		startLoginRef.current = startLogin;
-	});
-
+	const { start } = login;
 	useEffect(() => {
-		const attempts = attemptRef;
-		const running = runningRef;
-		if (relogin || microsoft) void startLoginRef.current();
-		// Новое открытие с «Войти снова» само отменит прошлый вход в ядре; поздняя отмена отсюда оборвала бы уже новый.
-		return () => {
-			attempts.current++;
-			if (!running.current) return;
-			running.current = false;
-			const next = getAccountDialogs().add;
-			if (next.open && next.mode !== "add") return;
-			void accountsApi.cancelMicrosoftLogin().catch(() => {});
-		};
-	}, [relogin, microsoft]);
+		if (relogin || microsoft) void start();
+	}, [relogin, microsoft, start]);
 
 	const requestClose = () => {
 		if (screen.name === "microsoft") {
 			closeAfterCancelRef.current = true;
-			cancelLogin();
+			login.cancel();
 			return;
 		}
 		closeAddAccountDialog();
 	};
 
 	const backFromError = () => {
+		if (currentRef.current !== "error") return;
 		if (relogin) closeAddAccountDialog();
-		else go({ name: "choose" }, -1);
+		else go({ name: "choose" });
 	};
 
 	const goBack = () => {
-		if (screen.name === "microsoft") cancelLogin();
-		else go({ name: "choose" }, -1);
+		if (currentRef.current === "microsoft") login.cancel();
+		else go({ name: "choose" });
 	};
 
 	let body: ReactNode;
@@ -184,10 +129,11 @@ function AddAccountFlow({
 		case "choose":
 			body = (
 				<ChooseMethod
-					onMicrosoft={() => void startLogin()}
+					onMicrosoft={startLogin}
 					onOffline={() => {
+						if (currentRef.current !== "choose") return;
 						setOfflineBusy(false);
-						go({ name: "offline" }, 1);
+						go({ name: "offline" });
 					}}
 				/>
 			);
@@ -211,10 +157,10 @@ function AddAccountFlow({
 			backDisabled = cancelling;
 			body = (
 				<MicrosoftProgress
-					step={step}
+					step={login.step}
 					cancelling={cancelling}
 					relogin={relogin}
-					onCancel={cancelLogin}
+					onCancel={login.cancel}
 				/>
 			);
 			break;
@@ -231,13 +177,7 @@ function AddAccountFlow({
 			break;
 		case "error":
 			effect = "storm";
-			body = (
-				<MicrosoftError
-					error={screen.error}
-					onBack={backFromError}
-					onRetry={() => void startLogin()}
-				/>
-			);
+			body = <MicrosoftError error={screen.error} onBack={backFromError} onRetry={startLogin} />;
 			break;
 	}
 
@@ -248,15 +188,14 @@ function AddAccountFlow({
 				if (!next) requestClose();
 			}}
 		>
+			{/* Ровно 440: сцена 110×42 при ×4 входит целиком. */}
 			<DialogContent
 				ref={contentRef}
+				size={440}
 				showCloseButton={false}
 				zoom={false}
-				className="w-[442px] max-w-[calc(100vw-2rem)] gap-0 overflow-clip p-0 sm:max-w-[442px]"
+				className="gap-0 overflow-clip p-0"
 				onCloseAutoFocus={restoreDialogFocus}
-				onInteractOutside={(e) => {
-					if (screen.name === "microsoft") e.preventDefault();
-				}}
 			>
 				<PixelBanner sprite={screen.name} effect={effect} />
 				<AnimatePresence initial={false}>
@@ -273,31 +212,29 @@ function AddAccountFlow({
 						</motion.div>
 					)}
 				</AnimatePresence>
-				<AutoHeight className="px-6 pt-5 pb-6">
-					<AnimatePresence mode="wait" initial={false} custom={direction}>
-						<motion.div
-							key={screen.name}
-							custom={direction}
-							variants={screenVariants}
-							initial="enter"
-							animate="center"
-							exit="exit"
-						>
-							{body}
-						</motion.div>
-					</AnimatePresence>
-				</AutoHeight>
-				<CloseButton />
+				<div className="min-h-0 overflow-y-auto">
+					<AutoHeight className="px-6 pt-5 pb-6">
+						<AnimatePresence mode="wait" initial={false}>
+							<motion.div
+								key={screen.name}
+								variants={screenVariants}
+								initial="enter"
+								animate="center"
+								exit="exit"
+							>
+								{body}
+							</motion.div>
+						</AnimatePresence>
+					</AutoHeight>
+				</div>
+				<DialogCloseButton className={cn(overBanner, "top-4 right-4")} />
 			</DialogContent>
 		</Dialog>
 	);
 }
 
-const overBannerButton = cn(
-	"relative inline-flex size-8 items-center justify-center rounded-full bg-popover/80 text-foreground backdrop-blur-md transition-[background-color,scale] duration-(--duration-fast) hover:bg-popover active:scale-[0.98]",
-	"transition-[background-color] duration-(--duration-fast) ease-out hover:bg-popover",
-	"disabled:pointer-events-none disabled:opacity-50",
-);
+/** Кнопки поверх сцены: подложка непрозрачная, иначе значок теряется на рисунке. */
+const overBanner = "bg-dialog text-foreground hover:bg-control";
 
 function BackButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
 	const { t } = useTranslation();
@@ -306,10 +243,15 @@ function BackButton({ disabled, onClick }: { disabled: boolean; onClick: () => v
 			<TooltipTrigger asChild>
 				<button
 					type="button"
-					className={overBannerButton}
+					className={cn(
+						"inline-flex size-7 items-center justify-center rounded-md transition-[background-color,scale] duration-(--duration-fast) active:scale-[0.98] aria-disabled:text-muted-foreground",
+						overBanner,
+					)}
 					aria-label={t("common.back")}
-					disabled={disabled}
-					onClick={onClick}
+					aria-disabled={disabled || undefined}
+					onClick={() => {
+						if (!disabled) onClick();
+					}}
 				>
 					<ArrowLeft />
 				</button>
@@ -319,22 +261,12 @@ function BackButton({ disabled, onClick }: { disabled: boolean; onClick: () => v
 	);
 }
 
-function CloseButton() {
-	const { t } = useTranslation();
-	return (
-		<DialogClose className={cn(overBannerButton, "absolute top-4 right-4")}>
-			<X />
-			<span className="sr-only">{t("common.close")}</span>
-		</DialogClose>
-	);
-}
-
 function ChooseMethod({ onMicrosoft, onOffline }: { onMicrosoft: () => void; onOffline: () => void }) {
 	const { t } = useTranslation();
 	return (
-		<div>
-			<ScreenHeader title={t("accounts.add.title")} description={t("accounts.add.description")} />
-			<div className="-mx-3 flex flex-col gap-1">
+		<div className="flex flex-col gap-4">
+			<ScreenHeader title={t("accounts.add.title")} description={t("accounts.add.description")} quiet />
+			<div className="flex flex-col gap-2">
 				<MethodButton
 					autoFocus
 					icon={<MicrosoftLogo className="size-[18px]" />}
@@ -371,20 +303,14 @@ function MethodButton({
 			type="button"
 			autoFocus={autoFocus}
 			onClick={onClick}
-			className={cn(
-				"group relative flex w-full items-center gap-4 rounded-xl px-3 py-3 text-left",
-				"transition-[background-color] duration-(--duration-fast) ease-out",
-				"hover:bg-accent active:scale-[0.98]",
-			)}
+			className="flex w-full items-center gap-3 rounded-lg bg-control p-3 text-left transition-[background-color,scale] duration-(--duration-fast) ease-out hover:bg-control-hover active:scale-[0.98] active:bg-control-press"
 		>
-			<span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary-text [&_svg]:size-5">
-				{icon}
-			</span>
+			<span className="flex w-6 shrink-0 justify-center [&_svg]:size-[18px]">{icon}</span>
 			<span className="flex min-w-0 flex-1 flex-col">
 				<span className="text-sm/5 font-medium">{title}</span>
 				<span className="text-[13px]/[18px] text-muted-foreground">{description}</span>
 			</span>
-			<ChevronRight className="shrink-0 text-muted-foreground transition-[translate,color] duration-(--duration-fast) ease-out group-hover:translate-x-0.5 group-hover:text-foreground" />
+			<ChevronRight className="shrink-0 text-muted-foreground" />
 		</button>
 	);
 }

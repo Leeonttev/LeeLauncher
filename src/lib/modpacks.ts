@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
 	downloadsApi,
 	modpackApi,
@@ -13,12 +13,29 @@ import {
 } from "@/lib/api";
 import { overlayOpen, typingTarget } from "@/hooks/use-create-shortcut";
 import { isSourceEnabled, LOADER_FILTER_NAMES, searchModpacks } from "@/lib/catalog";
-import { addDownload, getDownloads, isDone, subscribeDownloads, type DownloadsStore } from "@/lib/downloads";
-import { errorText, toAppError, type AppError } from "@/lib/errors";
+import {
+	addDownload,
+	getDownloads,
+	isDone,
+	onTaskGone,
+	subscribeDownloads,
+	type DownloadsStore,
+} from "@/lib/downloads";
+import { errorText, isNothingToRetry, toAppError, type AppError } from "@/lib/errors";
 import { i18n } from "@/lib/i18n";
-import { getInstances, statusOf, upsertInstance, type InstancesStore } from "@/lib/instances";
+import {
+	getInstances,
+	installInstance,
+	showRetryError,
+	statusOf,
+	upsertInstance,
+	type InstancesStore,
+} from "@/lib/instances";
+import { lastPageFocus } from "@/lib/last-focus";
 import { compareGameVersions, LOADER_NAMES } from "@/lib/loaders";
+import { inspectFile } from "@/lib/modpack-file";
 import { loadManual, openManualDialog } from "@/lib/manual";
+import { finishOnboarding } from "@/lib/onboarding";
 import { instancePath, navigate } from "@/lib/router";
 import { readStorage, writeStorage } from "@/lib/storage";
 import { isPrimaryMod } from "@/lib/platform";
@@ -88,7 +105,9 @@ function lang(): "ru" | "en" {
 }
 
 export function restoreModpackFocus(key: keyof ModpackDialogs, event: Event) {
-	const target = state.dialogs[key].returnFocus;
+	const { returnFocus } = state.dialogs[key];
+	// Кнопка в «Загрузках» исчезла вместе с панелью.
+	const target = returnFocus?.isConnected ? returnFocus : lastPageFocus();
 	if (!target?.isConnected) return;
 	event.preventDefault();
 	target.focus();
@@ -166,46 +185,23 @@ export function showCurseforgeToast(name: string) {
 		action: trimmed
 			? {
 					label: i18n.t("modpack.curseforge.find", { name: trimmed }),
-					onClick: () => searchModpacks(trimmed),
+					onClick: () => finishOnboarding(() => searchModpacks(trimmed)),
 				}
 			: undefined,
 	});
 }
 
-export function inspectRequestId(): string {
-	return `inspect-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
-
-/** Ошибку отмены не показываем: ответ самого чтения станет `cancelled`. */
-export function cancelInspect(requestId: string) {
-	modpackApi.inspectCancel(requestId).catch(() => {});
-}
-
 /** `null` — чтение прервали или не удалось (ошибку уже показали). */
 async function readModpackFile(path: string, notModpack?: string): Promise<ModpackPreview | null> {
-	const requestId = inspectRequestId();
-	let cancelled = false;
 	set({ readingFile: true });
-	const loading = toast.loading(i18n.t("modpack.dialog.reading"), {
-		action: {
-			label: i18n.t("common.cancel"),
-			onClick: () => {
-				cancelled = true;
-				cancelInspect(requestId);
-			},
-		},
-	});
 	try {
-		const preview = await modpackApi.inspect({ requestId, path });
-		return cancelled ? null : preview;
+		return await inspectFile(path);
 	} catch (err) {
 		const error = toAppError(err);
-		if (cancelled || error.code === "cancelled") return null;
 		if (notModpack && error.code === "modpack_invalid") toast.error(notModpack);
 		else showFileError(error);
 		return null;
 	} finally {
-		toast.dismiss(loading);
 		set({ readingFile: false });
 	}
 }
@@ -226,16 +222,25 @@ export async function openModpackFile(path: string, returnFocus?: HTMLElement | 
 	if (preview) openInstallModpack({ kind: "file", path, preview }, focus);
 }
 
-export async function pickModpackFile(returnFocus?: HTMLElement | null) {
-	if (state.readingFile) return;
-	const focus = focusTarget(returnFocus);
-	let path: string | null;
+let picking = false;
+
+/** Системное окно выбора файла; пока одно открыто, второе не открываем. */
+async function pickFile(): Promise<string | null> {
+	if (state.readingFile || picking) return null;
+	picking = true;
 	try {
-		path = await modpackApi.pickFile(lang());
+		return await modpackApi.pickFile(lang());
 	} catch (err) {
 		toast.error(errorText(toAppError(err)));
-		return;
+		return null;
+	} finally {
+		picking = false;
 	}
+}
+
+export async function pickModpackFile(returnFocus?: HTMLElement | null) {
+	const focus = focusTarget(returnFocus);
+	const path = await pickFile();
 	if (path) await openModpackFile(path, focus);
 }
 
@@ -285,10 +290,17 @@ export function modpackButtonState(
 		);
 		return {
 			kind: "error",
-			error: task?.error ?? instances.installErrors[failed.id] ?? toAppError(null),
+			error:
+				task?.error ??
+				instances.installErrors[failed.id] ??
+				(failed.unfinished
+					? { code: "not_installed", message: "", details: "modpack_pending" }
+					: toAppError(null)),
 			retry: task
 				? () => void retryModpackTask(task.id)
-				: () => openInstallModpack({ kind: "catalog", project }),
+				: failed.unfinished
+					? () => void installInstance(failed.id)
+					: () => openInstallModpack({ kind: "catalog", project }),
 		};
 	}
 	if (linked.length) return { kind: "installed", instances: linked };
@@ -356,15 +368,8 @@ export function openUpdateModpack(
 }
 
 export async function updateModpackFromFile(instanceId: string, returnFocus?: HTMLElement | null) {
-	if (state.readingFile) return;
 	const focus = focusTarget(returnFocus);
-	let path: string | null;
-	try {
-		path = await modpackApi.pickFile(lang());
-	} catch (err) {
-		toast.error(errorText(toAppError(err)));
-		return;
-	}
+	const path = await pickFile();
 	if (!path) return;
 	const preview = await readModpackFile(path);
 	if (preview) openUpdateModpack(instanceId, { kind: "file", preview }, focus);
@@ -409,6 +414,7 @@ function showManualAfter(download: Download, info: Tracked) {
 		return true;
 	}
 	toast.warning(i18n.t("modpack.toast.manual", { name: info.name, count: manual.length }), {
+		key: toastKey(info.instanceId),
 		action: {
 			label: i18n.t("downloads.manualAction"),
 			onClick: () => void openManualDialog(info.instanceId, undefined, null),
@@ -425,21 +431,29 @@ function onUpdateDone(download: Download, info: Tracked) {
 	// Версия модпака могла смениться: проверить заново, мимо кэша.
 	void checkModpackUpdate(info.instanceId, true);
 	if (download.state === "failed") {
-		toast.error(errorText(download.error ?? toAppError(null)), {
+		const shown = toast.error(errorText(download.error ?? toAppError(null)), {
+			key: toastKey(info.instanceId),
+			sticky: true,
 			action: {
 				label: i18n.t("common.retry"),
 				onClick: () => void retryModpackTask(download.id, info),
 			},
 		});
+		onTaskGone(download.id, () => toast.clear(toastKey(info.instanceId), shown));
 		return;
 	}
 	if (!showManualAfter(download, info))
 		toast.success(i18n.t("modpack.update.done", { version: info.version }));
 }
 
-function track(download: Download, info: Tracked) {
+function toastKey(instanceId: string) {
+	return `modpack:${instanceId}`;
+}
+
+function track(download: Download, info: Tracked, replaces?: string) {
+	toast.clear(toastKey(info.instanceId));
 	ensureTracking();
-	addDownload(download);
+	addDownload(download, replaces);
 	const current = getDownloads().items.find((d) => d.id === download.id);
 	if (current && isDone(current)) onUpdateDone(current, info);
 	else tracked.set(download.id, info);
@@ -463,15 +477,17 @@ export async function runModpackUpdate(args: {
 	closeModpackDialog("update");
 }
 
+/** `false` — не вышло, но попробовать ещё раз можно. */
 export async function retryModpackTask(id: string, info?: Tracked) {
+	const instanceId = getDownloads().items.find((d) => d.id === id)?.instanceId;
 	try {
 		const next = await downloadsApi.retry(id);
-		if (info) track(next, info);
-		else addDownload(next);
+		if (info) track(next, info, id);
+		else addDownload(next, id);
 		return true;
 	} catch (err) {
-		toast.error(errorText(toAppError(err)));
-		return false;
+		showRetryError(id, instanceId, err);
+		return isNothingToRetry(toAppError(err));
 	}
 }
 

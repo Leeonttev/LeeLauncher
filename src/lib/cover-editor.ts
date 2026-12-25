@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
 	assetUrl,
 	coverApi,
@@ -250,6 +250,8 @@ export type StudioCover = {
 	pick: (returnFocus?: FocusTarget) => void;
 	drop: (path: string, returnFocus?: FocusTarget) => void;
 	edit: (returnFocus?: FocusTarget) => void;
+	/** Окно выбора закрыли: поздний ответ ядра редактор не откроет. */
+	cancel: () => void;
 	choice: () => CoverChoice;
 };
 
@@ -333,6 +335,12 @@ export function useCoverStudio(initial: InstanceCover, modpackIcon: string | nul
 		},
 		[editFrame],
 	);
+	useEffect(
+		() => () => {
+			attempt.current++;
+		},
+		[],
+	);
 
 	return {
 		value,
@@ -351,6 +359,10 @@ export function useCoverStudio(initial: InstanceCover, modpackIcon: string | nul
 		drop: (path, returnFocus) => void load(path, returnFocus),
 		edit: (returnFocus) => {
 			if (custom) editFrame(custom, returnFocus);
+		},
+		cancel: () => {
+			attempt.current++;
+			setReading(false);
 		},
 		choice: () => {
 			if (value === "custom" && custom) return frameChoice(custom);

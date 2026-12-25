@@ -1,14 +1,15 @@
 import { ArrowLeft, Check, Globe, LoaderCircle, OctagonX, Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { InstanceThumb } from "@/components/instances/instance-cover";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { catalogApi, contentApi, LOADER_KINDS, type Instance, type LoaderKind, type World } from "@/lib/api";
-import { ensureContent, findProjectItem, useContentCache } from "@/lib/content";
+import { ensureContent, useContentCache, useInstanceContent } from "@/lib/content";
 import {
 	incompatibilityOf,
 	installProject,
+	projectItems,
 	type Incompatibility,
 	type ProjectRef,
 } from "@/lib/content-install";
@@ -22,16 +23,18 @@ import { cn } from "@/lib/utils";
 type Row = { instance: Instance; installed: boolean; problem: Incompatibility | null };
 
 const row =
-	"rounded-md flex w-full items-center gap-3 px-2.5 py-2 text-left outline-none transition-colors duration-(--duration-fast) ease-out hover:bg-accent focus-visible:bg-accent";
+	"rounded-[7px] flex w-full items-center gap-3 px-2.5 py-2 text-left outline-none transition-colors duration-(--duration-fast) ease-out hover:bg-accent focus-visible:bg-accent";
 
 /** Сборки: подходящие по последнему запуску, потом установленные, потом неподходящие. У датапака второй шаг — мир. */
 export function InstallTargetContent({
 	project,
 	instanceId,
+	versionId,
 	onPick,
 }: {
 	project: ProjectRef;
 	instanceId?: string;
+	versionId?: string;
 	onPick: (instanceId: string, world?: string) => void;
 }) {
 	const [worldsFor, setWorldsFor] = useState<string | null>(instanceId ?? null);
@@ -40,7 +43,9 @@ export function InstallTargetContent({
 	if (datapack && worldsFor) {
 		return (
 			<WorldStep
+				project={project}
 				instanceId={worldsFor}
+				versionId={versionId}
 				onBack={instanceId ? undefined : () => setWorldsFor(null)}
 				onPick={(world) => onPick(worldsFor, world)}
 			/>
@@ -53,6 +58,7 @@ function InstanceStep({ project, onPick }: { project: ProjectRef; onPick: (insta
 	const { t } = useTranslation();
 	const store = useInstances();
 	const content = useContentCache();
+	const datapack = project.type === "datapack";
 	const ids = store.instances.map((i) => i.id).join(",");
 
 	useEffect(() => {
@@ -61,10 +67,10 @@ function InstanceStep({ project, onPick }: { project: ProjectRef; onPick: (insta
 
 	const rows: Row[] = [...store.instances].sort(compareRecent).map((instance) => ({
 		instance,
-		installed: Boolean(findProjectItem(content[instance.id], project.id)),
+		installed: projectItems(content[instance.id], project).length > 0,
 		problem: incompatibilityOf(project, instance),
 	}));
-	const rank = (r: Row) => (r.installed ? 1 : r.problem ? 2 : 0);
+	const rank = (r: Row) => (r.installed && !datapack ? 1 : r.problem ? 2 : 0);
 	rows.sort((a, b) => rank(a) - rank(b));
 
 	return (
@@ -80,7 +86,8 @@ function InstanceStep({ project, onPick }: { project: ProjectRef; onPick: (insta
 			{rows.length > 0 && (
 				<div className="max-h-80 min-h-0 overflow-y-auto">
 					{rows.map(({ instance, installed, problem }) => {
-						const disabled = installed || Boolean(problem);
+						// Датапак ставят в каждый мир отдельно.
+						const disabled = (installed && !datapack) || Boolean(problem);
 						return (
 							<button
 								key={instance.id}
@@ -89,7 +96,7 @@ function InstanceStep({ project, onPick }: { project: ProjectRef; onPick: (insta
 								className={cn(
 									row,
 									disabled && "pointer-events-none",
-									problem && "opacity-55",
+									problem && "opacity-45",
 								)}
 								onClick={() => {
 									if (!disabled) onPick(instance.id);
@@ -125,8 +132,13 @@ function InstanceStep({ project, onPick }: { project: ProjectRef; onPick: (insta
 					})}
 				</div>
 			)}
-			<div className="-mx-1.5 my-1.5 h-px shrink-0 bg-border" />
-			<NewInstanceRow project={project} />
+			{/* В новой сборке ещё нет миров, датапаку там некуда встать. */}
+			{!datapack && (
+				<>
+					<div className="h-2 shrink-0" />
+					<NewInstanceRow project={project} />
+				</>
+			)}
 		</div>
 	);
 }
@@ -178,15 +190,21 @@ function NewInstanceRow({ project }: { project: ProjectRef }) {
 }
 
 function WorldStep({
+	project,
 	instanceId,
+	versionId,
 	onBack,
 	onPick,
 }: {
+	project: ProjectRef;
 	instanceId: string;
+	versionId?: string;
 	onBack?: () => void;
 	onPick: (world: string) => void;
 }) {
 	const { t } = useTranslation();
+	const listRef = useRef<HTMLDivElement>(null);
+	const placed = projectItems(useInstanceContent(instanceId), project);
 	const [state, setState] = useState<
 		{ status: "loading" } | { status: "ready"; worlds: World[] } | { status: "error"; error: AppError }
 	>({ status: "loading" });
@@ -206,13 +224,21 @@ function WorldStep({
 		};
 	}, [instanceId]);
 
+	// Пока миры читались, фокус держало само окошко: отдаём его первому доступному миру.
+	const ready = state.status === "ready";
+	useEffect(() => {
+		const list = listRef.current;
+		if (!ready || !list || document.activeElement !== list.closest("[role=dialog]")) return;
+		list.querySelector<HTMLElement>("button:not([aria-disabled])")?.focus();
+	}, [ready]);
+
 	let body;
 	if (state.status === "loading") {
 		body = (
 			<div aria-busy className="flex flex-col gap-1 px-2.5 py-1">
 				{[0, 1].map((i) => (
 					<div key={i} className="flex items-center gap-3 py-1.5">
-						<Skeleton className="size-8 rounded-lg" />
+						<Skeleton className="size-8 rounded-md" />
 						<Skeleton className="h-3.5 w-36" />
 					</div>
 				))}
@@ -235,38 +261,63 @@ function WorldStep({
 		);
 	} else {
 		body = (
-			<div className="max-h-80 min-h-0 overflow-y-auto">
-				{state.worlds.map((world) => (
-					<button
-						key={world.folder}
-						type="button"
-						className={row}
-						onClick={() => onPick(world.folder)}
-					>
-						{world.iconUrl ? (
-							<img
-								src={world.iconUrl}
-								alt=""
-								className="size-8 shrink-0 rounded-lg bg-muted [image-rendering:pixelated]"
-							/>
-						) : (
-							<span
-								aria-hidden
-								className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
-							>
-								<Globe />
-							</span>
-						)}
-						<span className="min-w-0 flex-1">
-							<span className="block truncate text-sm/5 font-semibold">{world.name}</span>
-							{world.lastPlayedAt !== null && (
-								<span className="block truncate text-[13px]/[18px] text-muted-foreground">
-									{formatAgo(world.lastPlayedAt)}
+			<div ref={listRef} className="max-h-80 min-h-0 overflow-y-auto">
+				{state.worlds.map((world) => {
+					const here = placed.find((item) => item.world === world.folder);
+					// Файл другого каталога не заменится: рядом встал бы второй такой же.
+					const same =
+						here !== undefined &&
+						(here.project?.id !== project.id ||
+							(versionId === undefined
+								? here.update === null
+								: here.project.versionId === versionId));
+					return (
+						<button
+							key={world.folder}
+							type="button"
+							aria-disabled={same || undefined}
+							className={cn(row, same && "cursor-default hover:bg-transparent")}
+							onClick={() => {
+								if (!same) onPick(world.folder);
+							}}
+						>
+							{world.iconUrl ? (
+								<img
+									src={world.iconUrl}
+									alt=""
+									className="size-8 shrink-0 rounded-md bg-muted [image-rendering:pixelated]"
+								/>
+							) : (
+								<span
+									aria-hidden
+									className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+								>
+									<Globe />
 								</span>
 							)}
-						</span>
-					</button>
-				))}
+							<span className="min-w-0 flex-1">
+								<span className="block truncate text-sm/5 font-semibold">{world.name}</span>
+								{world.lastPlayedAt !== null && (
+									<span className="block truncate text-[13px]/[18px] text-muted-foreground">
+										{formatAgo(world.lastPlayedAt)}
+									</span>
+								)}
+							</span>
+							{here && (
+								<span className="flex max-w-36 shrink-0 items-center gap-1.5 text-[13px]/[18px] text-muted-foreground">
+									{same && <Check />}
+									<span className="truncate">
+										{same
+											? t("catalog.where.already")
+											: t("catalog.where.here", {
+													version: here.project?.versionNumber ?? here.file,
+												})}
+									</span>
+								</span>
+							)}
+						</button>
+					);
+				})}
 			</div>
 		);
 	}

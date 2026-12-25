@@ -255,21 +255,35 @@ pub async fn instance_change_version(
 	Ok(())
 }
 
+/// `allow_permanent` — стереть насовсем: человек согласился после `trash_unavailable`.
 #[tauri::command]
-pub async fn instance_remove(app: AppHandle, l: L<'_>, id: String) -> Result<(), AppError> {
+pub async fn instance_remove(
+	app: AppHandle,
+	l: L<'_>,
+	id: String,
+	allow_permanent: Option<bool>,
+) -> Result<(), AppError> {
+	let permanent = allow_permanent.unwrap_or(false);
 	{
 		// Под замком контента: задача контента либо уже видна, либо не найдёт сборку.
 		let _content = l.content_locks.lock(&id).await;
 		if l.downloads.has_active_content(&id) {
 			return Err(AppError::coded(ErrorCode::InstanceBusy, id));
 		}
+		if !permanent {
+			l.instances.check_bin(&id, crate::trash::room).await?;
+		}
 		l.watch.stop_if(&id);
 		l.manual.forget(&id);
-		l.instances.remove(&id).await?;
+		if permanent {
+			l.instances.remove(&id).await?;
+		} else {
+			l.instances.recycle(&id, crate::trash::recycle).await?;
+		}
 	}
 	l.games.forget(&id);
 	l.downloads.forget_instance(&id);
-	log::info!("сборка {id} удалена");
+	log::info!("сборка {id} удалена из списка, насовсем: {permanent}");
 	emit_changed(&app, &l).await;
 	Ok(())
 }
@@ -331,13 +345,19 @@ pub async fn instance_install(
 	Ok(())
 }
 
-/// Начинает установку в фоне и возвращает id задачи в списке загрузок.
+/// Начинает установку в фоне и возвращает id задачи в списке загрузок. Прерванная установка
+/// модпака, обновление или перенос продолжаются вместо установки одной игры.
 async fn start_install(
 	app: AppHandle,
 	l: Arc<Launcher>,
 	id: &str,
 	mode: InstallMode,
 ) -> Result<String, AppError> {
+	if let Some(task_id) =
+		crate::modpacks::commands::resume(app.clone(), l.clone(), id, mode).await?
+	{
+		return Ok(task_id);
+	}
 	let started = install::begin(&l, id, mode).await?;
 	Ok(spawn_install(app, l, started))
 }
@@ -407,7 +427,25 @@ pub async fn instance_open_folder(
 #[tauri::command]
 pub async fn java_list(l: L<'_>) -> Result<Vec<JavaInstall>, AppError> {
 	let java_dir = l.layout.java_dir();
-	let mut list = l.java_found.refresh(&java_dir).await;
+	let found = l.java_found.refresh(&java_dir).await;
+	let mut chosen: Vec<String> = l.settings.get().java_paths.into_values().collect();
+	chosen.extend(
+		l.instances
+			.list()
+			.await
+			.into_iter()
+			.filter_map(|i| i.java_path),
+	);
+	let mut list = l
+		.java_chosen
+		.add_to(
+			found,
+			chosen,
+			&java_dir,
+			java::CHOSEN_WAIT,
+			java::check_blocking,
+		)
+		.await;
 	for java in list.iter_mut().filter(|j| j.managed) {
 		java.update_available = java::runtime::home_of(&java.path, &java_dir)
 			.and_then(|home| java::runtime::update_cached(&l.meta, &home));
@@ -628,7 +666,11 @@ pub async fn download_cancel(l: L<'_>, id: String) -> Result<(), AppError> {
 /// Повтор завершённой задачи с теми же параметрами.
 #[tauri::command]
 pub async fn download_retry(app: AppHandle, l: L<'_>, id: String) -> Result<Download, AppError> {
-	let repair = l.downloads.get(&id).is_some_and(|t| t.warnings.is_some());
+	let failed = l
+		.downloads
+		.get(&id)
+		.and_then(|t| t.warnings)
+		.map(|w| w.failed.into_iter().map(|f| f.path).collect());
 	let target = l
 		.downloads
 		.retry_target(&id)
@@ -661,7 +703,7 @@ pub async fn download_retry(app: AppHandle, l: L<'_>, id: String) -> Result<Down
 			request,
 			..
 		} => {
-			crate::modpacks::commands::retry(app, l.inner().clone(), instance_id, request, repair)
+			crate::modpacks::commands::retry(app, l.inner().clone(), instance_id, request, failed)
 				.await?
 				.id
 		}
@@ -692,4 +734,25 @@ pub async fn downloads_clear(l: L<'_>) -> Result<(), AppError> {
 pub async fn download_dismiss(l: L<'_>, id: String) -> Result<(), AppError> {
 	l.downloads.dismiss(&id);
 	Ok(())
+}
+
+/// Показывает готовый файл задачи (`outputPath` экспорта) в проводнике. Путь берётся только из задачи.
+#[tauri::command]
+pub async fn download_reveal(app: AppHandle, l: L<'_>, id: String) -> Result<(), AppError> {
+	use tauri_plugin_opener::OpenerExt;
+	let path = l
+		.downloads
+		.get(&id)
+		.and_then(|d| d.output_path)
+		.map(PathBuf::from)
+		.ok_or_else(|| AppError::coded(ErrorCode::FileNotFound, id))?;
+	if !path.is_file() {
+		return Err(AppError::coded(
+			ErrorCode::FileNotFound,
+			path.display().to_string(),
+		));
+	}
+	app.opener()
+		.reveal_item_in_dir(&path)
+		.map_err(|e| AppError::unknown(e.to_string()))
 }

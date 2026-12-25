@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 export type SectionPath = "/" | "/instances" | "/catalog" | "/skins" | "/settings";
 
-export const SETTINGS_SECTIONS = ["appearance", "game", "java", "security", "advanced", "about"] as const;
+export const SETTINGS_SECTIONS = ["appearance", "game", "discord", "java", "security", "folders"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export type RoutePath =
@@ -26,8 +26,6 @@ let lastMove: Move = "push";
 let targetScroll = 0;
 let readScroll: () => number = () => 0;
 let historyState: HistoryState = { canBack: false, canForward: false };
-/** Голый `/settings` открывает раздел, который смотрели последним. */
-let lastSettingsSection: SettingsSection = "appearance";
 const listeners = new Set<() => void>();
 
 function sameAdjacent(entries: Entry[]): Entry[] {
@@ -57,21 +55,20 @@ function snapshot(): Entry {
 
 function move(to: RoutePath, kind: Move, scroll = 0) {
 	current = to;
-	const section = settingsSectionOf(to);
-	if (section) lastSettingsSection = section;
 	lastMove = kind;
 	targetScroll = scroll;
 	emit();
 }
 
 export function navigate(to: RoutePath, options?: { replace?: boolean }) {
-	to = resolve(to);
 	if (to === current) return;
-	if (!options?.replace) {
+	// Настройки — один экран: «Назад» уводит из них, а не листает блоки.
+	const replace = options?.replace || (isSettings(to) && isSettings(current));
+	if (!replace) {
 		back = [...back, snapshot()];
 		forward = [];
 	}
-	move(to, options?.replace ? "replace" : "push");
+	move(to, replace ? "replace" : "push");
 }
 
 /** Без истории со страницы сборки или проекта ведёт в её раздел; `fallback` — для остальных маршрутов. */
@@ -84,7 +81,7 @@ export function goBack(fallback?: RoutePath) {
 		return;
 	}
 	const parent = parentOf(current);
-	const target = parent ?? (fallback ? resolve(fallback) : null);
+	const target = parent ?? fallback ?? null;
 	if (!target || target === current) return;
 	forward = [...forward, snapshot()];
 	move(target, "back");
@@ -124,8 +121,12 @@ export function projectPath(source: string, id: string): RoutePath {
 	return `/catalog/${encodeURIComponent(source)}/${encodeURIComponent(id)}`;
 }
 
-export function settingsPath(section: SettingsSection = lastSettingsSection): RoutePath {
-	return `/settings/${section}`;
+export function settingsPath(section?: SettingsSection): RoutePath {
+	return section ? `/settings/${section}` : "/settings";
+}
+
+function isSettings(route: RoutePath) {
+	return route.startsWith("/settings");
 }
 
 export function settingsSectionOf(route: RoutePath): SettingsSection | null {
@@ -134,20 +135,15 @@ export function settingsSectionOf(route: RoutePath): SettingsSection | null {
 	return (SETTINGS_SECTIONS as readonly string[]).includes(section) ? (section as SettingsSection) : null;
 }
 
-/** `/settings` без раздела — последний открытый раздел. */
-function resolve(route: RoutePath): RoutePath {
-	return route === "/settings" ? settingsPath() : route;
-}
-
 /** Куда ведёт «Назад» без истории: со страницы сборки — в «Сборки», из «Что нового» — в настройки. */
 function parentOf(route: RoutePath): RoutePath | null {
 	if (route.startsWith("/instances/")) return "/instances";
 	if (route.startsWith("/catalog/")) return "/catalog";
-	if (route === "/whats-new") return settingsPath();
+	if (route === "/whats-new") return "/settings";
 	return null;
 }
 
-/** Страница сборки относится к «Сборкам», проекта — к «Каталогу», разделы настроек и «Что нового» — к «Настройкам». */
+/** Страница сборки относится к «Сборкам», проекта — к «Каталогу», блоки настроек и «Что нового» — к «Настройкам». */
 export function sectionOf(route: RoutePath): SectionPath {
 	if (route.startsWith("/instances/")) return "/instances";
 	if (route.startsWith("/catalog/")) return "/catalog";

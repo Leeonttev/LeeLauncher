@@ -127,13 +127,18 @@ pub async fn skin_remove(
 	app: AppHandle,
 	skins: State<'_, Skins>,
 	id: String,
+	allow_permanent: Option<bool>,
 ) -> Result<(), AppError> {
-	with_library(&skins.library, move |library| {
-		library.remove(&id, crate::trash::delete)
+	use crate::trash;
+	let permanent = allow_permanent.unwrap_or(false);
+	let removed = with_library(&skins.library, move |library| {
+		library.remove(&id, |path| {
+			trash::remove_files(&[path.into()], permanent, trash::room, trash::recycle)
+		})
 	})
-	.await?;
+	.await;
 	emit_changed(&app);
-	Ok(())
+	removed
 }
 
 #[tauri::command]

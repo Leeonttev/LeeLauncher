@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
+use super::swap::{Discard, Swap};
 use super::{ProjectType, SourceKind, VersionChannel};
 use crate::error::{AppError, ErrorCode};
 use crate::fs_util;
@@ -595,33 +596,56 @@ pub fn detect_type(path: &Path) -> Detected {
 	}
 }
 
-/// Копирует файл в папку игры; одноимённый старый — в корзину. Возвращает, был ли он выключен.
-pub fn import_file(src: &Path, dest: &Path) -> Result<bool, AppError> {
-	import_file_checked(src, dest, None)
+/// Недокопированный файл рядом с местом назначения; игра такой не загружает.
+pub const IMPORT_TMP_SUFFIX: &str = ".import-tmp";
+
+/// Что класть на место `key`: `src` копируется, со сверкой sha1 самой копии (файл могли подменить
+/// после проверки).
+pub struct Import<'a> {
+	pub src: &'a Path,
+	pub key: &'a str,
+	/// Файл другой версии, который уходит, когда новый встал.
+	pub replaces: Option<&'a str>,
+	pub sha1: Option<&'a str>,
 }
 
-/// [`import_file`] со сверкой sha1 самой копии: файл могли подменить после проверки.
-pub fn import_file_checked(src: &Path, dest: &Path, sha1: Option<&str>) -> Result<bool, AppError> {
-	let disabled = PathBuf::from(format!("{}{DISABLED_SUFFIX}", dest.display()));
-	let dir = dest.parent().ok_or_else(|| storage(dest, "нет папки"))?;
-	std::fs::create_dir_all(dir).map_err(|e| storage(dir, e))?;
-	let tmp = PathBuf::from(format!("{}.import-tmp", dest.display()));
-	copy_checked(src, &tmp, sha1)?;
-	let was_disabled = disabled.exists() && !dest.exists();
-	for old in [dest, disabled.as_path()] {
-		if old.exists()
-			&& let Err(err) = crate::trash::delete(old)
-		{
-			let _ = std::fs::remove_file(&tmp);
-			return Err(io_error(old, &err));
-		}
+/// Временный файл рядом с `file`. Имя каждый раз новое: остатки прошлого запуска убираются в фоне,
+/// и под прежним именем уборка стёрла бы файл идущей установки.
+pub fn import_tmp(file: &Path) -> PathBuf {
+	let id = rand::random::<u32>();
+	PathBuf::from(format!("{}.{id:08x}{IMPORT_TMP_SUFFIX}", file.display()))
+}
+
+/// Копирует файл в папку игры вместо одноимённого и `replaces`. Старый был выключен — новый тоже
+/// (тогда `true`).
+pub fn import_file(game_dir: &Path, import: &Import, discard: Discard) -> Result<bool, AppError> {
+	let on = disk_path(game_dir, import.key, true)?;
+	let off = disk_path(game_dir, import.key, false)?;
+	let mut disabled = off.exists() && !on.exists();
+	let mut olds = vec![on.clone(), off.clone()];
+	if let Some(old) = import.replaces.filter(|old| *old != import.key) {
+		let (old_on, old_off) = (
+			disk_path(game_dir, old, true)?,
+			disk_path(game_dir, old, false)?,
+		);
+		disabled |= old_off.exists() && !old_on.exists();
+		olds.extend([old_on, old_off]);
 	}
-	let target = if was_disabled { &disabled } else { dest };
-	std::fs::rename(&tmp, target).map_err(|e| {
+	let dir = on.parent().ok_or_else(|| storage(&on, "нет папки"))?;
+	std::fs::create_dir_all(dir).map_err(|e| storage(dir, e))?;
+	let tmp = import_tmp(&on);
+	copy_checked(import.src, &tmp, import.sha1)?;
+	let target = if disabled { &off } else { &on };
+	let swap = Swap {
+		game_dir,
+		instance_dir: game_dir.parent().unwrap_or(game_dir),
+		discard,
+	};
+	if let Err(err) = swap.replace(&tmp, target, &olds) {
 		let _ = std::fs::remove_file(&tmp);
-		io_error(target, &e)
-	})?;
-	Ok(was_disabled)
+		return Err(err);
+	}
+	Ok(disabled)
 }
 
 /// Копирует `src` в `tmp`, считая sha1 по ходу. При ошибке `tmp` удаляется.
@@ -978,9 +1002,63 @@ mod tests {
 		assert_eq!(detect_type(&p("a.txt")), Detected::Unsupported);
 
 		let dest = p("game/mods/m.jar");
-		assert!(!import_file(&p("m.jar"), &dest).unwrap());
+		assert!(!import(&p("game"), &p("m.jar"), "mods/m.jar", None, None).unwrap());
 		assert_eq!(std::fs::read(&dest).unwrap(), b"jar");
-		assert!(!p("game/mods/m.jar.import-tmp").exists());
+		assert!(!has_import_tmp(&p("game/mods")));
+	}
+
+	fn import(
+		game: &Path,
+		src: &Path,
+		key: &str,
+		replaces: Option<&str>,
+		sha1: Option<&str>,
+	) -> Result<bool, AppError> {
+		let import = Import {
+			src,
+			key,
+			replaces,
+			sha1,
+		};
+		import_file(game, &import, &|p| std::fs::remove_file(p))
+	}
+
+	fn names(dir: &Path) -> Vec<String> {
+		let mut names: Vec<String> = std::fs::read_dir(dir)
+			.unwrap()
+			.flatten()
+			.map(|e| e.file_name().to_string_lossy().into_owned())
+			.collect();
+		names.sort();
+		names
+	}
+
+	fn has_import_tmp(dir: &Path) -> bool {
+		std::fs::read_dir(dir)
+			.unwrap()
+			.flatten()
+			.any(|e| e.file_name().to_string_lossy().ends_with(IMPORT_TMP_SUFFIX))
+	}
+
+	#[test]
+	fn import_replaces_after_placing() {
+		let dir = tempfile::tempdir().unwrap();
+		let game = dir.path().join("game");
+		let mods = game.join("mods");
+		std::fs::create_dir_all(&mods).unwrap();
+		let src = dir.path().join("src.jar");
+		std::fs::write(&src, b"new").unwrap();
+
+		// Другое имя: старая версия была выключена — новая тоже.
+		std::fs::write(mods.join("a-1.jar.disabled"), b"old").unwrap();
+		assert!(import(&game, &src, "mods/a-2.jar", Some("mods/a-1.jar"), None).unwrap());
+		assert_eq!(names(&mods), ["a-2.jar.disabled"]);
+		// То же имя.
+		std::fs::write(mods.join("b.jar"), b"old").unwrap();
+		assert!(!import(&game, &src, "mods/b.jar", None, None).unwrap());
+		assert_eq!(std::fs::read(mods.join("b.jar")).unwrap(), b"new");
+		assert_eq!(names(&mods), ["a-2.jar.disabled", "b.jar"]);
+		assert_eq!(names(dir.path()), ["game", "src.jar"]);
 	}
 
 	#[test]
@@ -990,13 +1068,16 @@ mod tests {
 		std::fs::write(&src, b"abc").unwrap();
 		let dest = dir.path().join("game/mods/abc.jar");
 		let sha1_abc = "a9993e364706816aba3e25717850c26c9cd0d89d";
-		let err = import_file_checked(&src, &dest, Some(&"0".repeat(40))).unwrap_err();
+		let game = dir.path().join("game");
+		let wrong = "0".repeat(40);
+		let err = import(&game, &src, "mods/abc.jar", None, Some(&wrong)).unwrap_err();
 		assert_eq!(err.code, ErrorCode::FingerprintMismatch);
 		assert_eq!(err.details.as_deref(), Some("abc.jar"));
 		assert!(!dest.exists());
-		assert!(!dir.path().join("game/mods/abc.jar.import-tmp").exists());
+		assert!(!has_import_tmp(&dir.path().join("game/mods")));
 		// Верный sha1 (регистр не важен) — файл на месте.
-		assert!(!import_file_checked(&src, &dest, Some(&sha1_abc.to_uppercase())).unwrap());
+		let upper = sha1_abc.to_uppercase();
+		assert!(!import(&game, &src, "mods/abc.jar", None, Some(&upper)).unwrap());
 		assert_eq!(std::fs::read(&dest).unwrap(), b"abc");
 		// Отдельная копия для мира: при несовпадении временный файл не остаётся.
 		let tmp = dir.path().join("w.zip");

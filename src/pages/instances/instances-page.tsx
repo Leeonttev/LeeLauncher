@@ -1,59 +1,52 @@
-import { FolderPlus, LayoutGrid, List, OctagonX, RotateCcw, Search, X, type LucideIcon } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import { createElement, useEffect, useId, useMemo, useRef, useState } from "react";
+import { OctagonX, RotateCcw } from "lucide-react";
+import { motion } from "motion/react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CenteredState } from "@/components/centered-state";
-import { InstanceCardSkeleton } from "@/components/instances/instance-card";
-import { GRID_CLASS, InstanceGrid } from "@/components/instances/instance-grid";
-import { InstanceRow } from "@/components/instances/instance-row";
-import { CreateInstanceButton, InstancesEmpty } from "@/components/instances/instances-empty";
-import { GroupHeader } from "@/components/instances/group-header";
-import { ImportMenu } from "@/components/instances/import-menu";
-import { PixelGrid } from "@/components/pixel-grid";
-import { Segments } from "@/components/segments";
+import { HomeBlock } from "@/components/home/home-block";
+import { InstanceRow, InstanceRowSkeleton } from "@/components/instances/instance-row";
+import { InstancesEmpty } from "@/components/instances/instances-empty";
+import { InstancesNav } from "@/components/instances/instances-nav";
+import { ModpackShelf } from "@/components/instances/modpack-shelf";
+import { SearchField } from "@/components/search-field";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { overlayOpen, typingTarget, useCreateShortcut } from "@/hooks/use-create-shortcut";
+import { useCreateShortcut } from "@/hooks/use-create-shortcut";
 import { useDelayedFlag } from "@/hooks/use-delayed-flag";
+import { useMainSize } from "@/hooks/use-main-size";
+import { ariaSearchShortcuts, useSearchShortcut } from "@/hooks/use-search-shortcut";
 import { LOADER_KINDS, type Instance, type LoaderKind } from "@/lib/api";
-import { useAppearance } from "@/lib/appearance";
+import { errorText } from "@/lib/errors";
 import {
+	checkSelectedFolder,
+	findGroup,
 	getGroupsUi,
-	groupKey,
+	inFolder,
 	listGroups,
-	openGroupDialog,
-	pruneCollapsed,
-	setGroupCollapsed,
-	setGroupsCollapsed,
+	selectFolder,
 	setGroupVisibilityProbe,
 	useGroupsUi,
+	type FolderPick,
 } from "@/lib/groups";
-import { errorText } from "@/lib/errors";
 import { compareRecent, reloadInstances, useInstances } from "@/lib/instances";
+import { COLUMN_GAP, instancesLayout, LIST_PADDING, type InstancesLayout } from "@/lib/instances-layout";
 import { compareGameVersions, LOADER_NAMES } from "@/lib/loaders";
+import { useModpackShelf } from "@/lib/modpack-shelf";
 import { useModpackFileShortcut } from "@/lib/modpacks";
 import { readStorage, writeStorage } from "@/lib/storage";
-import { ariaShortcut, isPrimaryMod, noModifiers } from "@/lib/platform";
+
+/** Пока список не пришёл, раскладка рассчитана на столько сборок. */
+const EXPECTED = 5;
 
 const SORTS = ["recent", "name", "version", "created"] as const;
 type Sort = (typeof SORTS)[number];
 const SORT_KEY = "instances-sort";
 
-const VIEWS = ["grid", "list"] as const;
-type View = (typeof VIEWS)[number];
-const VIEW_KEY = "instances-view";
-const VIEW_ICONS: Record<View, LucideIcon> = { grid: LayoutGrid, list: List };
-
-type Filter = LoaderKind | "all";
+writeStorage("instances-view", null);
 
 function loadSort(): Sort {
 	const value = readStorage(SORT_KEY);
 	return SORTS.includes(value as Sort) ? (value as Sort) : "recent";
-}
-
-function loadView(): View {
-	return readStorage(VIEW_KEY) === "list" ? "list" : "grid";
 }
 
 function sortInstances(instances: Instance[], sort: Sort, lang: string): Instance[] {
@@ -82,370 +75,344 @@ function matches(instance: Instance, query: string): boolean {
 export function InstancesPage() {
 	const { t, i18n } = useTranslation();
 	const store = useInstances();
+	const { selected } = useGroupsUi();
+	const [ref, size] = useMainSize();
 	const [query, setQuery] = useState("");
-	const [filter, setFilter] = useState<Filter>("all");
+	const [filter, setFilter] = useState<LoaderKind | null>(null);
 	const [sort, setSort] = useState<Sort>(loadSort);
-	const [view, setView] = useState<View>(loadView);
 	const searchRef = useRef<HTMLInputElement>(null);
-	const loading = store.status === "idle" || store.status === "loading";
-	const showSkeleton = useDelayedFlag(loading, 150);
-	const count = store.instances.length;
-	const toolbar = store.status === "ready" && count > 0;
-	const empty = store.status === "ready" && count === 0;
+	const emptyRef = useRef<HTMLDivElement>(null);
+	const { instances } = store;
+	const ready = store.status === "ready";
+	const failed = store.status === "error";
+	const empty = ready && instances.length === 0;
+	const showSkeleton = useDelayedFlag(!ready && !failed, 150);
+	const shelf = useModpackShelf(instances);
 
 	const loaders = useMemo(() => {
-		const present = new Set(store.instances.map((i) => i.loader.kind));
+		const present = new Set(instances.map((i) => i.loader.kind));
 		return LOADER_KINDS.filter((kind) => present.has(kind));
-	}, [store.instances]);
-	// Загрузчик пропал из списка или остался один — фильтр снова «Все».
-	if (filter !== "all" && store.status === "ready" && (loaders.length < 2 || !loaders.includes(filter)))
-		setFilter("all");
-	const activeFilter: Filter = filter !== "all" && loaders.includes(filter) ? filter : "all";
+	}, [instances]);
+	const folders = useMemo(() => listGroups(instances, i18n.language), [instances, i18n.language]);
+	// Загрузчик пропал из списка или остался один — фильтра больше нет.
+	if (filter && ready && (loaders.length < 2 || !loaders.includes(filter))) setFilter(null);
+	const loader = filter && loaders.includes(filter) ? filter : null;
+	const needle = query.trim();
 
-	useCreateShortcut(store.status === "ready");
-	useModpackFileShortcut(store.status === "ready");
+	const folderName = selected?.startsWith("g:") ? findGroup(instances, selected.slice(2)) : null;
+	const preset = folderName ? { group: folderName } : undefined;
+	useCreateShortcut(ready, preset);
+	useModpackFileShortcut(ready);
 
 	useEffect(() => {
-		if (!toolbar) return;
-		const onKeyDown = (event: KeyboardEvent) => {
-			const ctrlF = event.code === "KeyF" && isPrimaryMod(event);
-			// По `event.code`: в русской раскладке на этой клавише точка.
-			const slash =
-				(event.code === "Slash" || event.code === "NumpadDivide") &&
-				noModifiers(event) &&
-				!event.shiftKey;
-			if (!ctrlF && !slash) return;
-			if (typingTarget(event.target) || overlayOpen()) return;
-			event.preventDefault();
-			searchRef.current?.focus();
-			searchRef.current?.select();
+		if (ready) checkSelectedFolder(instances);
+	}, [ready, instances]);
+
+	useSearchShortcut(searchRef, ready);
+
+	const visible = useMemo(
+		() =>
+			sortInstances(instances, sort, i18n.language).filter(
+				(i) =>
+					inFolder(i, selected) &&
+					(!loader || i.loader.kind === loader) &&
+					(!needle || matches(i, needle)),
+			),
+		[instances, sort, i18n.language, selected, loader, needle],
+	);
+
+	// Пропала последняя видимая сборка, а с ней и список с фокусом.
+	const shownBefore = useRef(false);
+	useLayoutEffect(() => {
+		const lost = shownBefore.current && !visible.length;
+		shownBefore.current = visible.length > 0;
+		if (!lost) return;
+		const restore = () => {
+			if (document.activeElement !== document.body) return;
+			(searchRef.current ?? emptyRef.current?.querySelector("button"))?.focus();
 		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [toolbar]);
-
-	const trimmedQuery = toolbar ? query.trim() : "";
-	const filterActive: Filter = toolbar ? activeFilter : "all";
-	const filtering = trimmedQuery !== "" || filterActive !== "all";
-	const visible = useMemo(() => {
-		const sorted = sortInstances(store.instances, sort, i18n.language);
-		return sorted.filter(
-			(i) =>
-				(filterActive === "all" || i.loader.kind === filterActive) &&
-				(!trimmedQuery || matches(i, trimmedQuery)),
-		);
-	}, [store.instances, sort, trimmedQuery, filterActive, i18n.language]);
-
-	const { collapsed } = useGroupsUi();
-	/** Пока групп нет — `null`, страница без заголовков. */
-	const sections = useMemo(() => {
-		const names = listGroups(store.instances, i18n.language);
-		if (!names.length) return null;
-		const all: Array<string | null> = [...names];
-		if (store.instances.some((i) => !i.group)) all.push(null);
-		return all.map((name) => {
-			const key = groupKey(name);
-			return {
-				name,
-				key,
-				total: store.instances.filter((i) => groupKey(i.group) === key).length,
-				items: visible.filter((i) => groupKey(i.group) === key),
-			};
-		});
-	}, [store.instances, visible, i18n.language]);
-
-	useEffect(() => {
-		if (store.status !== "ready") return;
-		pruneCollapsed(new Set(store.instances.map((i) => groupKey(i.group))));
-	}, [store.status, store.instances]);
+		restore();
+		// Окно удаления закрывается позже и отпускает фокус само.
+		setTimeout(restore, 300);
+	}, [visible.length]);
 
 	// Перенос из меню проверяет, видна ли сборка на странице, иначе показывает тост.
 	useEffect(() => {
-		setGroupVisibilityProbe((instance) => {
-			const passes =
-				(filterActive === "all" || instance.loader.kind === filterActive) &&
-				(!trimmedQuery || matches(instance, trimmedQuery));
-			return passes && (filtering || !getGroupsUi().collapsed.has(groupKey(instance.group)));
-		});
+		setGroupVisibilityProbe(
+			(instance) =>
+				inFolder(instance, getGroupsUi().selected) &&
+				(!loader || instance.loader.kind === loader) &&
+				(!needle || matches(instance, needle)),
+		);
 		return () => setGroupVisibilityProbe(null);
-	}, [filterActive, trimmedQuery, filtering]);
+	}, [loader, needle]);
+
+	const layout =
+		size &&
+		instancesLayout({
+			...size,
+			count: ready ? instances.length : EXPECTED,
+			folders: folders.length,
+			loaders: loaders.length,
+			packs: !shelf.absent,
+		});
 
 	const changeSort = (value: string) => {
 		setSort(value as Sort);
 		writeStorage(SORT_KEY, value);
 	};
-
-	const changeView = (value: string) => {
-		const next: View = value === "list" ? "list" : "grid";
-		setView(next);
-		writeStorage(VIEW_KEY, next);
+	const everywhere = () => {
+		selectFolder(null);
+		setFilter(null);
+		searchRef.current?.focus();
 	};
-
 	const reset = () => {
 		setQuery("");
-		setFilter("all");
+		setFilter(null);
+		searchRef.current?.focus();
 	};
 
-	let body;
-	if (store.status === "error") {
-		body = (
-			<CenteredState
-				icon={OctagonX}
-				tone="destructive"
-				heading="h2"
-				title={t("instances.loadFailed")}
-				description={store.error ? errorText(store.error) : t("errors.fallback")}
-				action={
-					<Button variant="outline" onClick={() => void reloadInstances()}>
-						<RotateCcw />
-						{t("common.retry")}
-					</Button>
-				}
-			/>
-		);
-	} else if (loading) {
-		body = showSkeleton ? <SkeletonGrid /> : null;
-	} else if (empty) {
-		body = <InstancesEmpty />;
-	} else {
-		const listView = toolbar && view === "list";
-		body = (
-			<>
-				{toolbar && (
-					<div className="mt-6 flex flex-wrap items-center gap-3">
-						<Input
-							ref={searchRef}
-							type="search"
-							value={query}
-							placeholder={t("instances.search.placeholder")}
-							aria-label={t("instances.search.placeholder")}
-							aria-keyshortcuts={`${ariaShortcut("F")} /`}
-							spellCheck={false}
-							autoComplete="off"
-							className="h-9 w-60"
-							inputClassName="px-2 [&::-webkit-search-cancel-button]:hidden"
-							start={<Search className="pointer-events-none ml-2.5 text-muted-foreground" />}
-							end={
-								query && (
-									<Button
-										variant="ghost"
-										size="icon-xs"
-										aria-label={t("common.clear")}
-										className="mr-0.5 size-7 text-muted-foreground focus-visible:bg-accent"
-										onClick={() => {
-											setQuery("");
-											searchRef.current?.focus();
-										}}
-									>
-										<X />
-									</Button>
-								)
+	if (!layout) return <div ref={ref} className="flex flex-1" />;
+
+	const top = { left: 0, top: 0, width: layout.width, height: layout.nav.height };
+	const title = selected === null ? t("groups.all") : (folderName ?? t("groups.none"));
+	return (
+		<div
+			ref={ref}
+			className="flex flex-1 flex-col px-page select-none"
+			style={{ paddingTop: layout.top }}
+		>
+			{(failed || empty) && <h1 className="sr-only">{t("instances.title")}</h1>}
+			<div className="relative shrink-0" style={{ width: layout.width, height: layout.height }}>
+				{failed ? (
+					<HomeBlock rect={top} layout={{ padding: LIST_PADDING }} className="flex">
+						<CenteredState
+							icon={OctagonX}
+							tone="destructive"
+							heading="h2"
+							title={t("instances.loadFailed")}
+							description={store.error ? errorText(store.error) : t("errors.fallback")}
+							action={
+								<Button variant="outline" onClick={() => void reloadInstances()}>
+									<RotateCcw />
+									{t("common.retry")}
+								</Button>
 							}
-							onChange={(e) => setQuery(e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key === "Escape" && query) {
-									e.preventDefault();
-									setQuery("");
-								}
-							}}
 						/>
-						{loaders.length > 1 && (
-							<Segments
-								label={t("instances.filter.label")}
-								value={activeFilter}
-								onChange={(value) => setFilter(value as Filter)}
-								layoutId="loader-filter"
-								options={[
-									{ value: "all", content: t("instances.filter.all") },
-									...loaders.map((kind) => ({ value: kind, content: LOADER_NAMES[kind] })),
-								]}
-							/>
-						)}
-						<div className="ml-auto flex items-center gap-3">
-							<Select value={sort} onValueChange={changeSort}>
-								<SelectTrigger className="h-9 w-48" aria-label={t("instances.sort.label")}>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent position="popper" align="end">
-									{SORTS.map((option) => (
-										<SelectItem key={option} value={option}>
-											{t(`instances.sort.${option}`)}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
-							<Segments
-								label={t("instances.view.label")}
-								value={view}
-								onChange={changeView}
-								layoutId="instances-view"
-								options={VIEWS.map((option) => {
-									return {
-										value: option,
-										label: t(`instances.view.${option}`),
-										content: createElement(VIEW_ICONS[option]),
-									};
-								})}
-							/>
+					</HomeBlock>
+				) : empty ? (
+					<HomeBlock rect={top} layout={{ padding: LIST_PADDING }}>
+						<div ref={emptyRef} className="h-full">
+							<InstancesEmpty />
 						</div>
-					</div>
-				)}
-				{visible.length === 0 ? (
-					<div className="flex flex-col items-center py-16 text-center">
-						<p className="text-sm text-muted-foreground">
-							{t("instances.search.nothing", { query: query.trim() })}
-						</p>
-						<Button variant="ghost" className="mt-3" onClick={reset}>
-							{t("instances.search.reset")}
-						</Button>
-					</div>
+					</HomeBlock>
 				) : (
-					<AnimatePresence mode="wait" initial={false}>
-						<motion.div
-							key={listView ? "list" : "grid"}
-							initial={{ opacity: 0 }}
-							animate={{ opacity: 1 }}
-							exit={{ opacity: 0 }}
-							transition={{ duration: 0.15 }}
-							className={sections ? undefined : toolbar ? "mt-5" : "mt-8"}
+					<>
+						<InstancesNav
+							instances={ready ? instances : null}
+							showSkeleton={showSkeleton}
+							layout={layout}
+							folders={folders}
+							loaders={loaders}
+							loader={loader}
+							onLoader={setFilter}
+							preset={preset}
+						/>
+						<HomeBlock
+							rect={layout.list}
+							layout={{ padding: LIST_PADDING }}
+							aria-label={title}
+							aria-busy={!ready || undefined}
+							className="flex flex-col"
 						>
-							{sections ? (
-								<GroupSections
-									sections={sections}
-									collapsed={collapsed}
-									filtering={filtering}
-									listView={listView}
+							<div className="flex shrink-0 items-center gap-2">
+								<SearchField
+									inputRef={searchRef}
+									value={query}
+									onChange={setQuery}
+									placeholder={t("instances.search.placeholder")}
+									keyShortcuts={ariaSearchShortcuts}
+									className="min-w-0 flex-1"
+								/>
+								<Select value={sort} onValueChange={changeSort}>
+									<SelectTrigger
+										className="h-9 w-44 shrink-0"
+										aria-label={t("instances.sort.label")}
+									>
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent position="popper" align="end">
+										{SORTS.map((option) => (
+											<SelectItem key={option} value={option}>
+												{t(`instances.sort.${option}`)}
+											</SelectItem>
+										))}
+									</SelectContent>
+								</Select>
+							</div>
+							<span role="status" className="sr-only">
+								{ready && (needle || loader)
+									? t("instances.found", { count: visible.length })
+									: null}
+							</span>
+							{!ready ? (
+								showSkeleton && <ListSkeleton layout={layout} />
+							) : visible.length ? (
+								<InstancesList
+									key={`${selected}:${loader}`}
+									instances={visible}
+									layout={layout}
+									folders={selected === null && folders.length > 0}
+									onLost={() => searchRef.current?.focus()}
 								/>
 							) : (
-								<InstancesList instances={visible} listView={listView} />
+								<Nothing
+									query={needle}
+									loader={loader}
+									selected={selected}
+									folder={folderName}
+									onEverywhere={everywhere}
+									onReset={reset}
+									onAllLoaders={() => {
+										setFilter(null);
+										searchRef.current?.focus();
+									}}
+								/>
 							)}
-						</motion.div>
-					</AnimatePresence>
+						</HomeBlock>
+					</>
 				)}
-			</>
-		);
-	}
-
-	return (
-		<div className="flex flex-1 flex-col">
-			<div className="flex items-start gap-6">
-				<div className="min-w-0 flex-1">
-					<h1 className="text-[28px]/[34px] font-semibold tracking-[-0.025em]">
-						{t("instances.title")}
-					</h1>
-					<p className="mt-1 max-w-prose text-sm text-muted-foreground">
-						{t("instances.description")}
-					</p>
-				</div>
-				{!empty && (
-					<div className="flex shrink-0 items-center gap-2">
-						{store.status === "ready" && (
-							<Button
-								variant="outline"
-								onClick={(e) => openGroupDialog("new", { returnFocus: e.currentTarget })}
-							>
-								<FolderPlus />
-								{t("groups.newFolder")}
-							</Button>
-						)}
-						{store.status === "ready" && <ImportMenu />}
-						<CreateInstanceButton disabled={store.status !== "ready"} />
-					</div>
-				)}
+				{layout.packs && <ModpackShelf hits={shelf.hits} rect={layout.packs} />}
 			</div>
-			{body}
 		</div>
 	);
 }
 
-function InstancesList({ instances, listView }: { instances: Instance[]; listView: boolean }) {
-	return listView ? (
-		<div className="flex flex-col gap-1">
-			{instances.map((instance) => (
-				<InstanceRow key={instance.id} instance={instance} />
-			))}
-		</div>
-	) : (
-		<InstanceGrid instances={instances} />
-	);
+/** Прокручивается только список: место под полосу занято всегда. */
+const listClass =
+	"mt-4 -mr-4 -mb-4 -ml-4 min-h-0 flex-1 [scrollbar-gutter:stable] overflow-x-clip overflow-y-auto pr-[calc(16px-var(--scrollbar-width))] pb-4 pl-4";
+
+function gridStyle(layout: InstancesLayout) {
+	return {
+		gridTemplateColumns: `repeat(${layout.list.columns}, minmax(0, 1fr))`,
+		columnGap: COLUMN_GAP,
+	};
 }
 
-type Section = { name: string | null; key: string; total: number; items: Instance[] };
-
-const easeOut = [0.22, 1, 0.36, 1] as const;
-
-function GroupSections({
-	sections,
-	collapsed,
-	filtering,
-	listView,
+function InstancesList({
+	instances,
+	layout,
+	folders,
+	onLost,
 }: {
-	sections: Section[];
-	collapsed: ReadonlySet<string>;
-	filtering: boolean;
-	listView: boolean;
+	instances: Instance[];
+	layout: InstancesLayout;
+	folders: boolean;
+	onLost: () => void;
 }) {
-	const { reduceMotion } = useAppearance();
-	const baseId = useId();
-	const shown = filtering ? sections.filter((s) => s.items.length > 0) : sections;
-	const keys = shown.map((s) => s.key);
+	const ref = useRef<HTMLDivElement>(null);
+	/** Где был фокус: сборка могла пропасть вместе с ним. */
+	const focused = useRef<{ id: string; index: number } | null>(null);
+
+	useLayoutEffect(() => {
+		const last = focused.current;
+		if (!last || instances.some((i) => i.id === last.id)) return;
+		focused.current = null;
+		const next = instances[Math.min(last.index, instances.length - 1)];
+		const restore = () => {
+			if (document.activeElement !== document.body) return;
+			const link = ref.current?.querySelector<HTMLElement>(`[data-link="${CSS.escape(next.id)}"]`);
+			if (link) link.focus();
+			else onLost();
+		};
+		restore();
+		// Окно удаления закрывается позже и отпускает фокус само.
+		setTimeout(restore, 300);
+	}, [instances, onLost]);
 
 	return (
-		<div className="mt-6">
-			{shown.map((section, index) => {
-				const isCollapsed = !filtering && collapsed.has(section.key);
-				const previous = shown[index - 1];
-				const previousCollapsed = previous ? !filtering && collapsed.has(previous.key) : false;
-				const contentId = `${baseId}-group-${index}`;
-				return (
-					<section key={section.name === null ? "__none__" : `g:${section.key}`}>
-						<GroupHeader
-							name={section.name}
-							shown={section.items.length}
-							total={section.total}
-							filtered={filtering}
-							collapsed={isCollapsed}
-							contentId={contentId}
-							className={index === 0 ? undefined : previousCollapsed ? "mt-2" : "mt-8"}
-							onToggle={(all) => {
-								if (all) setGroupsCollapsed(keys, !isCollapsed);
-								else setGroupCollapsed(section.key, !isCollapsed);
-							}}
-						/>
-						<AnimatePresence initial={false}>
-							{!isCollapsed && (
-								<motion.div
-									key="content"
-									id={contentId}
-									initial={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -4 }}
-									animate={{
-										opacity: 1,
-										y: 0,
-										transition: { duration: 0.2, ease: easeOut },
-									}}
-									exit={{
-										opacity: 0,
-										transition: { duration: reduceMotion ? 0 : 0.12, ease: easeOut },
-									}}
-									className={listView ? "mt-1" : "mt-3"}
-								>
-									<InstancesList instances={section.items} listView={listView} />
-								</motion.div>
-							)}
-						</AnimatePresence>
-					</section>
-				);
-			})}
+		<motion.div
+			ref={ref}
+			initial={{ opacity: 0 }}
+			animate={{ opacity: 1 }}
+			transition={{ duration: 0.15 }}
+			className={listClass}
+			onFocus={(event) => {
+				const row = event.target.closest(".row-plate");
+				const id = row?.querySelector<HTMLElement>("[data-link]")?.dataset.link;
+				if (id) focused.current = { id, index: instances.findIndex((i) => i.id === id) };
+			}}
+			onBlur={(event) => {
+				if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node))
+					if (!(event.relatedTarget as HTMLElement).closest('[role="alertdialog"], [role="menu"]'))
+						focused.current = null;
+			}}
+		>
+			<div className="grid" style={gridStyle(layout)}>
+				{instances.map((instance) => (
+					<InstanceRow key={instance.id} instance={instance} layout={layout} folders={folders} />
+				))}
+			</div>
+		</motion.div>
+	);
+}
+
+function ListSkeleton({ layout }: { layout: InstancesLayout }) {
+	return (
+		<div className={listClass}>
+			<div className="grid" style={gridStyle(layout)}>
+				{Array.from({ length: EXPECTED }, (_, i) => (
+					<InstanceRowSkeleton key={i} layout={layout} />
+				))}
+			</div>
 		</div>
 	);
 }
 
-function SkeletonGrid() {
+function Nothing({
+	query,
+	loader,
+	selected,
+	folder,
+	onEverywhere,
+	onReset,
+	onAllLoaders,
+}: {
+	query: string;
+	loader: LoaderKind | null;
+	selected: FolderPick;
+	folder: string | null;
+	onEverywhere: () => void;
+	onReset: () => void;
+	onAllLoaders: () => void;
+}) {
+	const { t } = useTranslation();
+	let text: string;
+	let label: string;
+	let action = onReset;
+	if (query && selected !== null) {
+		text = folder
+			? t("instances.search.nothingInFolder", { name: folder })
+			: t("instances.search.nothingNoFolder");
+		label = t("instances.search.everywhere");
+		action = onEverywhere;
+	} else if (query) {
+		text = t("instances.search.nothing", { query });
+		label = t("instances.search.reset");
+	} else {
+		const name = loader ? LOADER_NAMES[loader] : "";
+		text = folder
+			? t("instances.filter.none", { loader: name })
+			: t("instances.filter.noneNoFolder", { loader: name });
+		label = t("instances.filter.reset");
+		action = onAllLoaders;
+	}
 	return (
-		<PixelGrid aria-busy className={`mt-8 ${GRID_CLASS}`}>
-			{Array.from({ length: 6 }, (_, i) => (
-				<InstanceCardSkeleton key={i} />
-			))}
-		</PixelGrid>
+		<div className="flex min-h-0 flex-1 flex-col items-center justify-center text-center">
+			<p className="max-w-full text-sm/5 [overflow-wrap:anywhere] text-muted-foreground">{text}</p>
+			<Button variant="outline" size="sm" className="mt-3" onClick={action}>
+				{label}
+			</Button>
+		</div>
 	);
 }

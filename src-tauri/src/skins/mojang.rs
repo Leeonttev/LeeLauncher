@@ -238,7 +238,7 @@ async fn details(mut response: Response, token: &str) -> String {
 	}
 }
 
-fn retry_after(headers: &HeaderMap, now: DateTime<Utc>) -> Option<Duration> {
+pub fn retry_after(headers: &HeaderMap, now: DateTime<Utc>) -> Option<Duration> {
 	let text = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
 	if let Ok(seconds) = text.parse::<u64>() {
 		return Some(Duration::from_secs(seconds));
@@ -247,7 +247,7 @@ fn retry_after(headers: &HeaderMap, now: DateTime<Utc>) -> Option<Duration> {
 	Some((at.with_timezone(&Utc) - now).to_std().unwrap_or_default())
 }
 
-fn pause_after_429(retry_after: Option<Duration>, minimum: Duration) -> Duration {
+pub fn pause_after_429(retry_after: Option<Duration>, minimum: Duration) -> Duration {
 	retry_after.unwrap_or_default().max(minimum).min(MAX_PAUSE)
 }
 

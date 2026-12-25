@@ -1,31 +1,44 @@
 import {
 	Boxes,
-	CircleCheck,
 	Coffee,
+	FileArchive,
+	FileX,
+	FolderOpen,
 	LoaderCircle,
 	OctagonX,
 	RotateCcw,
 	TriangleAlert,
 	X,
 } from "lucide-react";
-import { useState, type KeyboardEvent } from "react";
+import { useState, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ProjectIcon } from "@/components/catalog/project-icon";
 import { InstanceThumb } from "@/components/instances/instance-cover";
 import { linkFocusRing, stretchedLink } from "@/components/instances/instance-link";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Download, Instance } from "@/lib/api";
 import { coverArt } from "@/lib/covers";
-import { cancelDownload, dismissDownload, retryDownload, setDownloadsOpen } from "@/lib/downloads";
+import {
+	bytesLine,
+	cancelDownload,
+	dismissDownload,
+	downloadStage,
+	retryDownload,
+	setDownloadsOpen,
+} from "@/lib/downloads";
 import { errorText, toAppError } from "@/lib/errors";
-import { formatAgo, formatBytes, formatDuration } from "@/lib/format";
+import { exportErrorText, retryExport, revealDownload } from "@/lib/export";
+import { formatAgo } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
+import { showRetryError } from "@/lib/instances";
 import { openInstancePage } from "@/lib/instance-page";
 import { isSourceEnabled } from "@/lib/catalog";
-import { LOADER_NAMES, javaMajorFor } from "@/lib/loaders";
+import { versionLabel } from "@/lib/loaders";
 import { openManualDialog } from "@/lib/manual";
 import { openFailedFiles } from "@/lib/modpacks";
+import { titleIfTruncated } from "@/lib/truncate";
 import { cn } from "@/lib/utils";
 import { ariaDeleteKey, isDeleteKey } from "@/lib/platform";
 
@@ -41,21 +54,20 @@ type DownloadRowProps = {
 export function DownloadRow({ download, kind, instance, now }: DownloadRowProps) {
 	const { t } = useTranslation();
 	const content = download.kind === "content" ? download.content : undefined;
+	const exported = download.kind === "export";
 	const title = content
 		? contentTitle(download)
-		: instance
-			? instance.name
-			: download.kind === "java"
-				? t("downloads.java", { major: download.javaMajor ?? "" })
-				: (download.title ?? t("downloads.instanceFallback"));
-	const target =
-		content && instance ? (
-			<p className="truncate text-[13px]/[18px] text-muted-foreground">
-				{t("downloads.contentTo", { name: instance.name })}
-			</p>
-		) : null;
+		: exported && download.title
+			? download.title
+			: instance
+				? instance.name
+				: download.kind === "java"
+					? t("downloads.java", { major: download.javaMajor ?? "" })
+					: (download.title ?? t("downloads.instanceFallback"));
 	const failed = download.state === "failed";
+	const revealable = exported && kind === "done" && !failed && Boolean(download.outputPath);
 	const partial = !failed && kind === "done" ? (download.warnings?.failed.length ?? 0) : 0;
+	const unlinked = exported && !failed && kind === "done" && Boolean(download.warnings?.unlinked);
 	const manual =
 		!failed && kind === "done"
 			? (download.warnings?.manual ?? []).filter((file) => isSourceEnabled(file.source)).length
@@ -65,7 +77,12 @@ export function DownloadRow({ download, kind, instance, now }: DownloadRowProps)
 	const retry = () => {
 		if (retrying) return;
 		setRetrying(true);
-		void retryDownload(download.id).finally(() => setRetrying(false));
+		const request = exported
+			? retryExport(download.id, download.instanceId)
+			: download.kind === "modpack" || download.kind === "import"
+				? retryDownload(download.id, (err) => showRetryError(download.id, download.instanceId, err))
+				: retryDownload(download.id);
+		void request.finally(() => setRetrying(false));
 	};
 
 	const rowAction = () => {
@@ -90,12 +107,12 @@ export function DownloadRow({ download, kind, instance, now }: DownloadRowProps)
 			type="button"
 			data-link
 			aria-keyshortcuts={ariaDeleteKey}
-			className={cn("block max-w-full truncate text-sm/5 font-semibold", stretchedLink)}
+			className={cn("block max-w-full truncate text-sm/5 font-medium", stretchedLink)}
 			onClick={() => {
 				setDownloadsOpen(false);
 				openInstancePage(
 					instance.id,
-					download.kind === "content" || download.kind === "modpack" ? "content" : undefined,
+					["content", "modpack", "import"].includes(download.kind) ? "content" : undefined,
 				);
 			}}
 			onKeyDown={onKeyDown}
@@ -103,164 +120,194 @@ export function DownloadRow({ download, kind, instance, now }: DownloadRowProps)
 			{title}
 		</button>
 	) : (
-		<p className="truncate text-sm/5 font-semibold">{title}</p>
+		<p className="truncate text-sm/5 font-medium">{title}</p>
 	);
 
+	const notes = partial > 0 || unlinked || manual > 0;
+	const quietClose = kind === "done" && !failed && !notes;
 	const close = (
 		<RowIconButton
 			label={actionLabel}
+			icon={<X />}
 			onClick={rowAction}
 			className={
-				kind === "done" && !failed && !partial && !manual
+				quietClose
 					? "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100"
 					: undefined
 			}
 		/>
 	);
+	const reveal = revealable && (
+		<RowIconButton
+			label={t("export.reveal")}
+			icon={<FolderOpen />}
+			onClick={() => void revealDownload(download.id)}
+		/>
+	);
+	const showFailedFiles = () => afterClose(() => openFailedFiles(download.id));
 
 	return (
 		<div
 			className={cn(
-				"group/row relative mx-1.5 flex gap-3 rounded-md border border-transparent px-2.5",
-				kind === "active" ? "pt-2.5 pb-3" : "items-center py-2",
-				instance && "hover:bg-accent",
+				"group/row relative flex min-h-13 gap-3 rounded-lg py-2 pr-1 pl-2.5",
+				kind === "active" ? "items-start" : "items-center",
+				instance && "hover:bg-(--row-hover)",
 				instance && linkFocusRing,
+				instance && "has-[button[data-link]:focus-visible]:-outline-offset-2",
 			)}
 		>
 			<RowIcon download={download} instance={instance} />
 			{kind === "active" ? (
-				<div className="min-w-0 flex-1">
-					<div className="flex items-start gap-2">
-						<div className="min-w-0 flex-1">
-							{heading}
-							{target}
-						</div>
-						<span className="-my-1.5">{close}</span>
-					</div>
-					<ActiveDetails download={download} instance={instance} title={title} />
-				</div>
+				<>
+					<ActiveDetails download={download} instance={instance} title={title} heading={heading} />
+					{close}
+				</>
 			) : (
 				<>
 					<div className="min-w-0 flex-1">
 						{heading}
-						{target}
 						{kind === "queued" ? (
-							<p className="text-[13px]/[18px] text-muted-foreground">
-								{t("downloads.queued")}
+							<p className="truncate text-[13px]/[18px] text-muted-foreground">
+								{download.kind === "instance_install" && instance
+									? versionLabel(instance)
+									: t("downloads.queued")}
 							</p>
 						) : failed ? (
-							<p className="mt-0.5 flex items-start gap-1.5 text-[13px]/[18px] text-destructive">
-								<OctagonX className="mt-px shrink-0" />
-								<span className="line-clamp-2">
-									{errorText(download.error ?? toAppError(null))}
-								</span>
-							</p>
-						) : partial || manual ? (
+							<Note tone="error">
+								{(exported ? exportErrorText : errorText)(download.error ?? toAppError(null))}
+							</Note>
+						) : notes ? (
 							<>
+								{manual > 0 && <Note>{t("downloads.manual", { count: manual })}</Note>}
 								{partial > 0 && (
-									<p className="mt-0.5 flex items-start gap-1.5 text-[13px]/[18px] text-warning">
-										<TriangleAlert className="mt-px shrink-0" />
-										<span className="line-clamp-2">
-											{t("modpack.result.partial", { count: partial })}
-										</span>
-									</p>
+									<Note>
+										{t(exported ? "export.download.partial" : "downloads.partial", {
+											count: partial,
+										})}
+									</Note>
 								)}
-								{manual > 0 && (
-									<p className="mt-0.5 flex items-start gap-1.5 text-[13px]/[18px] text-warning">
-										<TriangleAlert className="mt-px shrink-0" />
-										<span className="line-clamp-2">
-											{download.kind === "modpack"
-												? t("modpack.result.manual", { count: manual })
-												: t("downloads.manual", { count: manual })}
-										</span>
-									</p>
+								{unlinked && (
+									<Note>
+										{t(
+											partial > 0
+												? "export.download.unlinkedToo"
+												: "export.download.unlinked",
+										)}
+									</Note>
 								)}
 							</>
 						) : (
-							<p className="mt-0.5 flex items-center gap-1.5 text-[13px]/[18px] text-muted-foreground">
-								<CircleCheck className="shrink-0 text-primary-text" />
-								<span className="truncate">
-									{t(
-										download.kind === "java"
-											? "downloads.javaInstalled"
-											: download.kind === "content"
-												? "downloads.contentInstalled"
-												: download.kind === "modpack" && download.mode === "update"
-													? "modpack.result.updated"
-													: "downloads.installed",
-										{
-											when: formatAgo(download.finishedAt ?? now, now),
-										},
-									)}
-								</span>
+							<p
+								className="truncate text-[13px]/[18px] text-muted-foreground"
+								onPointerEnter={titleIfTruncated}
+							>
+								{doneText(download, instance, now)}
 							</p>
 						)}
 					</div>
-					{manual > 0 && download.instanceId && (
-						<Button
-							variant="outline"
-							size="sm"
-							className="relative z-10"
-							onClick={() => {
-								const id = download.instanceId;
-								if (!id) return;
-								// Сначала закрыть панель, иначе поповер и диалог спорят за фокус.
-								setDownloadsOpen(false);
-								requestAnimationFrame(() => void openManualDialog(id, undefined, null));
-							}}
-						>
-							{t("downloads.manualAction")}
-						</Button>
-					)}
-					{partial > 0 && (
-						<Button
-							variant="outline"
-							size="sm"
-							className="relative z-10"
-							onClick={() => {
-								// Сначала закрыть панель, иначе поповер и диалог спорят за фокус.
-								setDownloadsOpen(false);
-								requestAnimationFrame(() => openFailedFiles(download.id));
-							}}
-						>
-							{t("common.details")}
-						</Button>
-					)}
-					{failed && (
-						<Button
-							variant="outline"
-							size="sm"
-							className="relative z-10 aria-disabled:opacity-50"
-							aria-disabled={retrying || undefined}
-							onClick={retry}
-						>
-							{retrying ? <LoaderCircle className="animate-spin" /> : <RotateCcw />}
-							{t("downloads.retry")}
-						</Button>
-					)}
-					{close}
+					<div className="flex shrink-0 items-center gap-1">
+						{failed ? (
+							<RowButton aria-disabled={retrying || undefined} onClick={retry}>
+								{retrying ? <LoaderCircle className="animate-spin" /> : <RotateCcw />}
+								{t("downloads.retry")}
+							</RowButton>
+						) : manual > 0 && download.instanceId ? (
+							<RowButton
+								onClick={() => {
+									const id = download.instanceId;
+									if (id) afterClose(() => void openManualDialog(id, undefined, null));
+								}}
+							>
+								{t("downloads.manualAction")}
+							</RowButton>
+						) : (
+							partial > 0 && (
+								<RowButton onClick={showFailedFiles}>{t("common.details")}</RowButton>
+							)
+						)}
+						{manual > 0 && partial > 0 && (
+							<RowIconButton
+								label={t("common.details")}
+								icon={<FileX />}
+								onClick={showFailedFiles}
+							/>
+						)}
+						{/* У готового экспорта крестик скрыт: папка стоит с краю, а не перед пустым местом. */}
+						{quietClose ? (
+							<>
+								{close}
+								{reveal}
+							</>
+						) : (
+							<>
+								{reveal}
+								{close}
+							</>
+						)}
+					</div>
 				</>
 			)}
 		</div>
 	);
 }
 
+/** Сначала закрыть панель, иначе она и окно спорят за фокус. */
+function afterClose(action: () => void) {
+	setDownloadsOpen(false);
+	requestAnimationFrame(action);
+}
+
+function doneText(download: Download, instance: Instance | null, now: number): string {
+	const when = formatAgo(download.finishedAt ?? now, now);
+	if (download.kind === "content" && instance)
+		return i18n.t("downloads.contentDone", { name: instance.name, when });
+	if (download.kind === "java" || download.kind === "content")
+		return i18n.t("downloads.javaInstalled", { when });
+	if (download.kind === "export") return i18n.t("export.download.saved", { when });
+	if (download.kind === "modpack" && download.mode === "update")
+		return i18n.t("modpack.result.updated", { when });
+	return i18n.t("downloads.installed", { when });
+}
+
+function Note({ tone = "warning", children }: { tone?: "error" | "warning"; children: string }) {
+	const Icon = tone === "error" ? OctagonX : TriangleAlert;
+	return (
+		<p
+			className={cn(
+				"flex items-start gap-1.5 text-[13px]/[18px]",
+				tone === "error" ? "text-destructive" : "text-warning",
+			)}
+		>
+			<Icon className="mt-0.5 size-3.5 shrink-0" />
+			<span className="line-clamp-2" onPointerEnter={titleIfTruncated}>
+				{children}
+			</span>
+		</p>
+	);
+}
+
+function RowButton({ className, ...props }: ComponentProps<typeof Button>) {
+	return <Button variant="outline" size="sm" className={cn("relative z-10", className)} {...props} />;
+}
+
+const TILE = "flex size-9 shrink-0 items-center justify-center rounded-lg bg-control text-foreground";
+
+/** Картинка 36 во всех строках. */
 function RowIcon({ download, instance }: { download: Download; instance: Instance | null }) {
 	if (download.kind === "content") {
-		return <ProjectIcon url={download.content?.iconUrl ?? null} type="mod" size={40} />;
+		return (
+			<ProjectIcon url={download.content?.iconUrl ?? null} type="mod" size={40} className="size-9" />
+		);
 	}
 	if (download.kind === "modpack") {
-		return <ProjectIcon url={download.iconUrl ?? null} type="modpack" size={40} />;
+		return <ProjectIcon url={download.iconUrl ?? null} type="modpack" size={40} className="size-9" />;
 	}
-	if (instance) {
-		return <InstanceThumb art={coverArt(instance)} size={40} />;
+	if (download.kind !== "export" && instance) {
+		return <InstanceThumb art={coverArt(instance)} size={40} className="size-9" />;
 	}
 	return (
-		<span
-			aria-hidden
-			className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary-text"
-		>
-			{download.kind === "java" ? <Coffee /> : <Boxes />}
+		<span aria-hidden className={TILE}>
+			{download.kind === "export" ? <FileArchive /> : download.kind === "java" ? <Coffee /> : <Boxes />}
 		</span>
 	);
 }
@@ -273,10 +320,12 @@ function contentTitle(download: Download): string {
 
 function RowIconButton({
 	label,
+	icon,
 	onClick,
 	className,
 }: {
 	label: string;
+	icon: ReactNode;
 	onClick: () => void;
 	className?: string;
 }) {
@@ -287,10 +336,10 @@ function RowIconButton({
 					variant="ghost"
 					size="icon-sm"
 					aria-label={label}
-					className={cn("relative z-10 text-muted-foreground hover:text-foreground", className)}
+					className={cn("relative z-10", className)}
 					onClick={onClick}
 				>
-					<X />
+					{icon}
 				</Button>
 			</TooltipTrigger>
 			<TooltipContent>{label}</TooltipContent>
@@ -298,134 +347,58 @@ function RowIconButton({
 	);
 }
 
-function stageLabel(download: Download, instance: Instance | null): string {
-	if (download.kind === "content") {
-		const stage = i18n.t("downloads.stage.downloading");
-		return download.filesTotal
-			? i18n.t("downloads.files", { stage, done: download.filesDone ?? 0, total: download.filesTotal })
-			: stage;
-	}
-	if (download.kind === "java") return i18n.t("downloads.stage.downloading");
-	switch (download.stage) {
-		case "java": {
-			const major = instance
-				? (instance.installed?.javaMajor ?? javaMajorFor(instance.gameVersion))
-				: null;
-			return major
-				? i18n.t("install.stage.java", { version: major })
-				: i18n.t("install.stage.javaGeneric");
-		}
-		case "processors": {
-			const stage = i18n
-				.t("install.stage.loader", { loader: instance ? LOADER_NAMES[instance.loader.kind] : "" })
-				.trim();
-			return download.stepsTotal
-				? i18n.t("downloads.step", {
-						stage,
-						done: download.stepsDone ?? 0,
-						total: download.stepsTotal,
-					})
-				: stage;
-		}
-		case "modpack_files":
-			return download.filesTotal
-				? i18n.t("modpack.stage.filesProgress", {
-						done: download.filesDone ?? 0,
-						total: download.filesTotal,
-					})
-				: i18n.t("modpack.stage.files");
-		case "copying": {
-			const stage = i18n.t("install.stage.copying");
-			return download.filesTotal
-				? i18n.t("downloads.files", {
-						stage,
-						done: download.filesDone ?? 0,
-						total: download.filesTotal,
-					})
-				: stage;
-		}
-		case undefined:
-			return i18n.t("install.stage.metadata");
-		default:
-			return i18n.t(`install.stage.${download.stage}`);
-	}
-}
-
-function bytesLine(download: Download): string | null {
-	const downloading =
-		download.kind === "java" ||
-		download.kind === "content" ||
-		download.stage === "java" ||
-		download.stage === "downloading" ||
-		download.stage === "modpack_files";
-	if (!downloading) return null;
-	if (download.bytesDone <= 0 && download.bytesTotal === null) return null;
-	const parts = [
-		download.bytesTotal !== null
-			? i18n.t("downloads.bytes", {
-					done: formatBytes(download.bytesDone),
-					total: formatBytes(download.bytesTotal),
-				})
-			: formatBytes(download.bytesDone),
-	];
-	if (download.speed !== null && download.speed > 0)
-		parts.push(i18n.t("downloads.speed", { value: formatBytes(download.speed) }));
-	if (download.etaSecs !== null)
-		parts.push(
-			i18n.t("downloads.eta", {
-				// Вверх до минуты: «ещё ≈ 3 мин» не должно обещать меньше, чем осталось.
-				time:
-					download.etaSecs < 60
-						? i18n.t("downloads.etaSoon")
-						: formatDuration(Math.ceil(download.etaSecs / 60) * 60),
-			}),
-		);
-	return parts.join(" · ");
+/** У контента видно, в какую сборку он ставится. */
+function stageText(download: Download, instance: Instance | null): string {
+	const stage = downloadStage(download, instance);
+	if (download.kind !== "content" || !instance) return stage;
+	return download.filesTotal
+		? i18n.t("downloads.contentFiles", {
+				name: instance.name,
+				done: download.filesDone ?? 0,
+				total: download.filesTotal,
+			})
+		: i18n.t("downloads.contentDone", { name: instance.name, when: stage });
 }
 
 function ActiveDetails({
 	download,
 	instance,
 	title,
+	heading,
 }: {
 	download: Download;
 	instance: Instance | null;
 	title: string;
+	heading: ReactNode;
 }) {
-	const stage = stageLabel(download, instance);
+	const stage = stageText(download, instance);
 	const percent = download.percent === null ? null : Math.round(download.percent);
 	const bytes = bytesLine(download);
 	return (
-		<>
-			<div className="mt-0.5 flex items-center gap-3 text-[13px]/[18px]">
-				<span className="min-w-0 flex-1 truncate text-muted-foreground">{stage}</span>
+		<div className="min-w-0 flex-1 pr-2">
+			<div className="flex items-center gap-3">
+				<div className="min-w-0 flex-1">{heading}</div>
 				{percent !== null && (
-					<span className="shrink-0 font-medium text-foreground tabular-nums">{percent}%</span>
+					<span className="shrink-0 text-sm/5 font-semibold tabular-nums">{percent}%</span>
 				)}
 			</div>
-			<div
+			<Progress
+				value={percent === null ? null : percent / 100}
 				role="progressbar"
 				aria-label={title}
 				aria-valuemin={0}
 				aria-valuemax={100}
 				aria-valuenow={percent ?? undefined}
 				aria-valuetext={percent === null ? stage : `${stage} · ${percent}%`}
-				className="relative mt-2 h-1 overflow-clip bg-foreground/12"
+				className="my-1.5 h-2"
+			/>
+			<p
+				className="truncate text-[13px]/[18px] text-muted-foreground"
+				onPointerEnter={titleIfTruncated}
 			>
-				{percent === null ? (
-					<div className="progress-indeterminate absolute inset-y-0 left-0 w-[30%] bg-primary" />
-				) : (
-					<div
-						className="absolute inset-0 origin-left bg-primary transition-transform duration-200 ease-linear"
-						style={{ transform: `scaleX(${Math.min(1, Math.max(0, percent / 100))})` }}
-					/>
-				)}
-			</div>
-			{bytes && (
-				<p className="mt-1.5 truncate text-[13px]/[18px] text-muted-foreground tabular-nums">
-					{bytes}
-				</p>
-			)}
-		</>
+				{stage}
+			</p>
+			{bytes && <p className="truncate text-[13px]/[18px] text-muted-foreground">{bytes}</p>}
+		</div>
 	);
 }

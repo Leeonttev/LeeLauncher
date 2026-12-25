@@ -1,24 +1,35 @@
-import { Check, Copy, FolderOpen, LoaderCircle, OctagonX, Square } from "lucide-react";
+import { FolderOpen, LoaderCircle, MessageSquareText } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+	CancelButton,
+	FieldLabel,
+	LogBox,
+	MainButton,
+	Note,
+	QuietButton,
+	ResultHeader,
+} from "@/components/dialog-parts";
+import { FeedbackForm } from "@/components/feedback/feedback-form";
+import { QuestionDialog } from "@/components/question-dialog";
+import { TrashDialog } from "@/components/trash-dialog";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { AccountAvatar } from "@/components/accounts/account-avatar";
 import { GameAccount } from "@/components/instances/game-account";
 import { useShownAccount } from "@/components/instances/instance-text";
 import { useAccounts } from "@/lib/accounts";
+import { cancelFeedback, startFeedback, useFeedback } from "@/lib/feedback";
+import { i18nText } from "@/lib/feedback-text";
 import { formatDuration } from "@/lib/format";
 import {
 	allCopies,
@@ -39,6 +50,8 @@ import {
 	type ProcessInfo,
 } from "@/lib/instances";
 import { navigate } from "@/lib/router";
+import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 
 /** Один экземпляр на приложение. */
 export function InstanceDialogs() {
@@ -47,6 +60,7 @@ export function InstanceDialogs() {
 		<>
 			<RenameDialog dialogs={dialogs} />
 			<ConfirmDialog dialogs={dialogs} />
+			<RemoveInstanceDialog dialogs={dialogs} />
 			<StopManyDialog dialogs={dialogs} />
 			<StopAllDialog dialogs={dialogs} />
 			<CrashDialog dialogs={dialogs} />
@@ -62,32 +76,47 @@ function useDialogInstance(dialogs: DialogsState) {
 function RenameDialog({ dialogs }: { dialogs: DialogsState }) {
 	const { t } = useTranslation();
 	const instance = useDialogInstance(dialogs);
+	const [busy, setBusy] = useState(false);
 	const open = dialogs.open && dialogs.kind === "rename" && Boolean(instance);
 	return (
 		<Dialog
 			open={open}
 			onOpenChange={(next) => {
-				if (!next) closeInstanceDialog();
+				if (!next && !busy) closeInstanceDialog();
 			}}
 		>
-			<DialogContent
-				className="w-[400px] max-w-[calc(100vw-2rem)] gap-0 p-6 sm:max-w-[400px]"
-				onCloseAutoFocus={restoreInstanceDialogFocus}
-			>
-				<DialogTitle className="pr-10">{t("instance.renameDialog.title")}</DialogTitle>
-				<DialogDescription className="sr-only">{instance?.name}</DialogDescription>
+			<DialogContent size={400} onCloseAutoFocus={restoreInstanceDialogFocus}>
+				<DialogHeader>
+					<DialogTitle>{t("instance.renameDialog.title")}</DialogTitle>
+					<DialogDescription className="sr-only">{instance?.name}</DialogDescription>
+				</DialogHeader>
 				{instance && dialogs.kind === "rename" && (
-					<RenameForm key={dialogs.session} id={instance.id} current={instance.name} />
+					<RenameForm
+						key={dialogs.session}
+						id={instance.id}
+						current={instance.name}
+						busy={busy}
+						setBusy={setBusy}
+					/>
 				)}
 			</DialogContent>
 		</Dialog>
 	);
 }
 
-function RenameForm({ id, current }: { id: string; current: string }) {
+function RenameForm({
+	id,
+	current,
+	busy,
+	setBusy,
+}: {
+	id: string;
+	current: string;
+	busy: boolean;
+	setBusy: (busy: boolean) => void;
+}) {
 	const { t } = useTranslation();
 	const [value, setValue] = useState(current);
-	const [busy, setBusy] = useState(false);
 	const [touched, setTouched] = useState(false);
 	const trimmed = value.trim();
 	const empty = trimmed === "";
@@ -103,40 +132,39 @@ function RenameForm({ id, current }: { id: string; current: string }) {
 	};
 
 	return (
-		<form onSubmit={(e) => void submit(e)} noValidate>
-			<Input
-				autoFocus
-				value={value}
-				maxLength={64}
-				spellCheck={false}
-				autoComplete="off"
-				disabled={busy}
-				aria-label={t("instance.settings.name.title")}
-				aria-invalid={(touched && empty) || undefined}
-				aria-describedby={touched && empty ? "rename-error" : undefined}
-				className="mt-5 h-10"
-				onFocus={(e) => e.currentTarget.select()}
-				onChange={(e) => setValue(e.target.value)}
-				onBlur={() => setTouched(true)}
-			/>
-			{touched && empty && (
-				<p
-					id="rename-error"
-					className="mt-2 flex items-center gap-1.5 text-[13px]/[18px] text-destructive"
-				>
-					<OctagonX className="shrink-0" />
-					{t("createInstance.nameRequired")}
-				</p>
-			)}
-			<div className="mt-6 flex justify-end gap-2">
-				<Button type="button" variant="ghost" disabled={busy} onClick={closeInstanceDialog}>
-					{t("common.cancel")}
-				</Button>
-				<Button type="submit" disabled={busy || empty || trimmed === current}>
-					{busy && <LoaderCircle className="animate-spin" />}
-					{t("common.save")}
-				</Button>
+		<form onSubmit={(e) => void submit(e)} noValidate className="flex flex-col gap-5">
+			<div>
+				<FieldLabel htmlFor="rename-name">{t("instance.settings.name.title")}</FieldLabel>
+				<Input
+					id="rename-name"
+					autoFocus
+					value={value}
+					maxLength={64}
+					spellCheck={false}
+					autoComplete="off"
+					readOnly={busy}
+					aria-invalid={(touched && empty) || undefined}
+					aria-describedby={touched && empty ? "rename-error" : undefined}
+					onFocus={(e) => e.currentTarget.select()}
+					onChange={(e) => {
+						setValue(e.target.value);
+						setTouched(true);
+					}}
+				/>
+				{touched && empty && (
+					<Note id="rename-error" tone="destructive" className="mt-1.5">
+						{t("createInstance.nameRequired")}
+					</Note>
+				)}
 			</div>
+			<DialogFooter>
+				<CancelButton blocked={busy} onClick={closeInstanceDialog}>
+					{t("common.cancel")}
+				</CancelButton>
+				<MainButton type="submit" busy={busy} blocked={empty || trimmed === current}>
+					{t("common.save")}
+				</MainButton>
+			</DialogFooter>
 		</form>
 	);
 }
@@ -151,10 +179,7 @@ function ConfirmDialog({ dialogs }: { dialogs: DialogsState }) {
 			: null;
 	const gameAccount = useShownAccount(stopCopy?.account ?? null);
 	const [busy, setBusy] = useState(false);
-	const kind =
-		dialogs.kind === "stop" || dialogs.kind === "reinstall" || dialogs.kind === "remove"
-			? dialogs.kind
-			: null;
+	const kind = dialogs.kind === "stop" || dialogs.kind === "reinstall" ? dialogs.kind : null;
 	const open = dialogs.open && kind !== null && Boolean(instance);
 	if (!kind) return null;
 	const name = instance?.name ?? "";
@@ -172,58 +197,50 @@ function ConfirmDialog({ dialogs }: { dialogs: DialogsState }) {
 			description: t("instance.reinstallDialog.description"),
 			confirm: t("instance.reinstallDialog.confirm"),
 		},
-		remove: {
-			title: t("instance.deleteDialog.title", { name }),
-			description: t("instance.deleteDialog.description"),
-			confirm: t("instance.deleteDialog.confirm"),
-		},
 	}[kind];
 
 	const confirm = async () => {
-		if (!instance) return;
+		if (!instance || busy) return;
 		setBusy(true);
 		if (kind === "stop") await stopInstance(instance.id, dialogs.stopKey ?? undefined);
-		else if (kind === "reinstall") void installInstance(instance.id, "reinstall");
-		else if ((await removeInstance(instance.id)) && dialogs.leaveAfterRemove) {
-			navigate("/instances", { replace: true });
-		}
+		else void installInstance(instance.id, "reinstall");
 		setBusy(false);
 		closeInstanceDialog();
 	};
 
 	return (
-		<AlertDialog
+		<QuestionDialog
 			open={open}
-			onOpenChange={(next) => {
-				if (!next && !busy) closeInstanceDialog();
+			onClose={closeInstanceDialog}
+			onCloseAutoFocus={restoreInstanceDialogFocus}
+			title={text.title}
+			description={text.description}
+			confirm={text.confirm}
+			destructive={kind === "stop"}
+			busy={busy}
+			onConfirm={() => void confirm()}
+		/>
+	);
+}
+
+function RemoveInstanceDialog({ dialogs }: { dialogs: DialogsState }) {
+	const { t } = useTranslation();
+	const instance = useDialogInstance(dialogs);
+	const name = instance?.name ?? "";
+	return (
+		<TrashDialog
+			open={dialogs.open && dialogs.kind === "remove" && Boolean(instance)}
+			onClose={closeInstanceDialog}
+			title={t("instance.deleteDialog.title", { name })}
+			description={t("instance.deleteDialog.description")}
+			permanentDescription={t("instance.deleteDialog.permanentDescription", { name })}
+			inUse={t("instance.deleteDialog.inUse")}
+			remove={async (permanent) => (instance ? removeInstance(instance.id, permanent) : null)}
+			onRemoved={() => {
+				if (dialogs.leaveAfterRemove) navigate("/instances", { replace: true });
 			}}
-		>
-			<AlertDialogContent
-				className="max-w-[400px] gap-6 sm:max-w-[400px] data-[size=default]:sm:max-w-[400px]"
-				onCloseAutoFocus={restoreInstanceDialogFocus}
-				onEscapeKeyDown={(e) => busy && e.preventDefault()}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle className="break-words">{text.title}</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{text.description}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus disabled={busy}>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button
-						variant={kind === "reinstall" ? "default" : "destructive"}
-						disabled={busy}
-						onClick={() => void confirm()}
-					>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{text.confirm}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+			onCloseAutoFocus={restoreInstanceDialogFocus}
+		/>
 	);
 }
 
@@ -249,42 +266,17 @@ function StopAllDialog({ dialogs }: { dialogs: DialogsState }) {
 	};
 
 	return (
-		<AlertDialog
+		<QuestionDialog
 			open={open}
-			onOpenChange={(next) => {
-				if (!next && !busy) closeInstanceDialog();
-			}}
-		>
-			<AlertDialogContent
-				className="max-w-[400px] gap-6 sm:max-w-[400px] data-[size=default]:sm:max-w-[400px]"
-				onCloseAutoFocus={restoreInstanceDialogFocus}
-				onEscapeKeyDown={(e) => busy && e.preventDefault()}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle>{t("sessions.stopAllConfirm.title")}</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{t("sessions.stopAllConfirm.description", { count: Math.max(count, 1) })}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel
-						autoFocus
-						aria-disabled={busy || undefined}
-						onClick={(e) => busy && e.preventDefault()}
-					>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button
-						variant="destructive"
-						aria-disabled={busy || undefined}
-						onClick={() => void confirm()}
-					>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{t("sessions.stopAllConfirm.action")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+			onClose={closeInstanceDialog}
+			onCloseAutoFocus={restoreInstanceDialogFocus}
+			title={t("sessions.stopAllConfirm.title")}
+			description={t("sessions.stopAllConfirm.description", { count: Math.max(count, 1) })}
+			confirm={t("sessions.stopAllConfirm.action")}
+			destructive
+			busy={busy}
+			onConfirm={() => void confirm()}
+		/>
 	);
 }
 
@@ -334,65 +326,39 @@ function StopManyDialog({ dialogs }: { dialogs: DialogsState }) {
 	};
 
 	return (
-		<AlertDialog
+		<QuestionDialog
 			open={open}
-			onOpenChange={(next) => {
-				if (!next && !stoppingAll) closeInstanceDialog();
-			}}
+			onClose={closeInstanceDialog}
+			onCloseAutoFocus={restoreInstanceDialogFocus}
+			title={t("instance.stopMany.title", { name: instance?.name ?? "" })}
+			description={t("instance.stopMany.description", { count: Math.max(copies.length, 1) })}
+			confirm={t("instance.stopMany.stopAll")}
+			confirmRef={stopAllRef}
+			destructive
+			busy={stoppingAll}
+			onConfirm={() => void stopAll()}
 		>
-			<AlertDialogContent
-				className="max-w-[460px] gap-6 sm:max-w-[460px] data-[size=default]:sm:max-w-[460px]"
-				onCloseAutoFocus={restoreInstanceDialogFocus}
-				onEscapeKeyDown={(e) => stoppingAll && e.preventDefault()}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle className="break-words">
-						{t("instance.stopMany.title", { name: instance?.name ?? "" })}
-					</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{t("instance.stopMany.description", { count: Math.max(copies.length, 1) })}
-					</AlertDialogDescription>
-				</AlertDialogHeader>
-				<ul ref={listRef} className="-my-2 flex flex-col">
-					<AnimatePresence initial={false}>
-						{copies.map((copy) => (
-							<motion.li
-								key={copy.key}
-								exit={{ opacity: 0 }}
-								transition={{ duration: 0.12 }}
-								className="flex h-12 items-center gap-3"
-							>
-								<CopyRow
-									copy={copy}
-									now={now}
-									busy={Boolean(stopping[copy.key]) || stoppingAll}
-									onStop={(button) => void stopOne(copy, button)}
-								/>
-							</motion.li>
-						))}
-					</AnimatePresence>
-				</ul>
-				<AlertDialogFooter>
-					<AlertDialogCancel
-						autoFocus
-						aria-disabled={stoppingAll || undefined}
-						className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
-					>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button
-						ref={stopAllRef}
-						variant="destructive"
-						aria-disabled={stoppingAll || undefined}
-						className="aria-disabled:pointer-events-none"
-						onClick={() => void stopAll()}
-					>
-						{stoppingAll && <LoaderCircle className="animate-spin" />}
-						{t("instance.stopMany.stopAll")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+			<ul ref={listRef} className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
+				<AnimatePresence initial={false}>
+					{copies.map((copy) => (
+						<motion.li
+							key={copy.key}
+							exit={{ opacity: 0 }}
+							transition={{ duration: 0.12 }}
+							className="flex h-13 shrink-0 items-center gap-3"
+						>
+							<CopyRow
+								copy={copy}
+								now={now}
+								busy={Boolean(stopping[copy.key])}
+								blocked={stoppingAll}
+								onStop={(button) => void stopOne(copy, button)}
+							/>
+						</motion.li>
+					))}
+				</AnimatePresence>
+			</ul>
+		</QuestionDialog>
 	);
 }
 
@@ -400,11 +366,13 @@ function CopyRow({
 	copy,
 	now,
 	busy,
+	blocked,
 	onStop,
 }: {
 	copy: ProcessInfo;
 	now: number;
 	busy: boolean;
+	blocked: boolean;
 	onStop: (button: HTMLElement) => void;
 }) {
 	const { t } = useTranslation();
@@ -420,12 +388,17 @@ function CopyRow({
 					account={saved ?? { ...account, needsRelogin: false }}
 					size={32}
 					showStatus={false}
-					surface="popover"
+					surface="dialog"
 				/>
 			)}
 			<span className="flex min-w-0 flex-1 flex-col">
 				<span className="truncate text-sm/5 font-medium">{nick}</span>
-				<span className="truncate text-xs text-muted-foreground tabular-nums">
+				<span
+					className={cn(
+						"truncate text-[13px]/[18px]",
+						copy.phase === "running" ? "text-primary-text" : "text-muted-foreground",
+					)}
+				>
 					{copy.phase === "running"
 						? t("instance.stopMany.playing", { duration: formatDuration(seconds) })
 						: t("instance.launching")}
@@ -436,16 +409,23 @@ function CopyRow({
 				size="sm"
 				aria-label={t("instance.stopMany.stopAs", { nick })}
 				data-stop-copy
-				aria-disabled={busy || undefined}
-				className="aria-disabled:pointer-events-none"
+				aria-disabled={busy || blocked || undefined}
+				className="aria-disabled:pointer-events-none aria-disabled:opacity-45"
 				onClick={(e) => onStop(e.currentTarget)}
 			>
-				{busy ? <LoaderCircle className="animate-spin" /> : <Square />}
+				{busy && <LoaderCircle className="animate-spin" />}
 				{t("instance.stopDialog.confirm")}
 			</Button>
 		</>
 	);
 }
+
+function lineTone(line: string): string | null {
+	if (/\b(ERROR|FATAL)\b|Exception|^\s*Caused by:/.test(line)) return "text-destructive";
+	return /\bWARN(ING)?\b/.test(line) ? "text-warning" : null;
+}
+
+const CRASH_CAUSES_ID = "crash-causes";
 
 function CrashDialog({ dialogs }: { dialogs: DialogsState }) {
 	const { t } = useTranslation();
@@ -454,87 +434,130 @@ function CrashDialog({ dialogs }: { dialogs: DialogsState }) {
 	const store = useInstances();
 	const crashAccount = useShownAccount(crash?.account ?? null);
 	const crashName = store.instances.find((i) => i.id === dialogs.instanceId)?.name ?? null;
-	const [copied, setCopied] = useState(false);
 	const log = crash?.lines.join("\n") ?? "";
-
-	useEffect(() => {
-		if (!copied) return;
-		const timer = setTimeout(() => setCopied(false), 1500);
-		return () => clearTimeout(timer);
-	}, [copied]);
-
-	const copy = () => {
-		navigator.clipboard.writeText(log).then(
-			() => setCopied(true),
-			() => toast.error(t("errors.fallback")),
-		);
-	};
+	const about = [
+		crashAccount ? null : crashName,
+		crash?.exitCode != null ? t("instance.crash.exitCode", { code: crash.exitCode }) : null,
+	].filter(Boolean);
+	const instanceId = dialogs.instanceId;
+	const { sending } = useFeedback();
+	// Письмо автору заменяет окно; номер открытия — чтобы новый вылет начинался с лога.
+	const [writing, setWriting] = useState<number | null>(null);
+	const [returned, setReturned] = useState<number | null>(null);
+	const form = writing === dialogs.session;
 
 	return (
 		<Dialog
 			open={open}
 			onOpenChange={(next) => {
-				if (!next) closeInstanceDialog();
+				if (next || (form && sending)) return;
+				if (form) cancelFeedback();
+				closeInstanceDialog();
 			}}
 		>
-			<DialogContent className="w-[520px] max-w-[calc(100vw-2rem)] gap-0 p-6 sm:max-w-[520px]">
-				<DialogTitle className="pr-10">{t("instance.crash.title")}</DialogTitle>
-				{crashAccount && (
-					<p className="mt-1 flex min-w-0 items-center text-sm text-muted-foreground">
-						<GameAccount account={crashAccount} />
-						{crashName && (
-							<span aria-hidden className="min-w-0 truncate whitespace-pre">
-								{` · ${crashName}`}
-							</span>
-						)}
-						<span className="sr-only">
-							{crashName
-								? t("toasts.sessionAs", { name: crashName, nick: crashAccount.username })
-								: crashAccount.username}
-						</span>
-					</p>
-				)}
-				<DialogDescription className="mt-2 text-sm text-muted-foreground">
-					{crash?.exitCode != null
-						? t("instance.crash.description", { code: crash.exitCode })
-						: t("instance.crash.descriptionNoCode")}
-				</DialogDescription>
-				{log ? (
-					<pre className="mt-4 max-h-60 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs/[18px] break-all whitespace-pre-wrap select-text">
-						{log}
-					</pre>
+			<DialogContent
+				size={form ? 480 : 560}
+				dismissOutside={!form}
+				aria-describedby={form ? undefined : CRASH_CAUSES_ID}
+				onCloseAutoFocus={restoreInstanceDialogFocus}
+			>
+				{form ? (
+					<FeedbackForm
+						text={i18nText(t)}
+						instanceId={instanceId ?? undefined}
+						accountId={crash?.key ?? undefined}
+						back
+						onClose={() => {
+							setWriting(null);
+							setReturned(dialogs.session);
+						}}
+						onSent={() => {
+							closeInstanceDialog();
+							toast.success(t("feedback.sent"));
+						}}
+					/>
 				) : (
-					<p className="mt-4 text-[13px]/[18px] text-muted-foreground">
-						{crash?.recovered ? t("log.recovered") : t("instance.crash.emptyLog")}
-					</p>
-				)}
-				<div className="mt-6 flex items-center gap-2">
-					{log && (
-						<Button variant="ghost" onClick={copy}>
-							{copied ? <Check /> : <Copy />}
-							{copied ? t("common.copied") : t("common.copy")}
-						</Button>
-					)}
-					{dialogs.instanceId && (
-						<Button
-							variant="outline"
-							className="ml-auto"
-							onClick={() => {
-								if (dialogs.instanceId) void openInstanceFolder(dialogs.instanceId);
-							}}
+					<>
+						<ResultHeader tone="destructive" title={t("instance.crash.title")}>
+							<div className="flex min-w-0 items-center text-sm/5 text-muted-foreground">
+								{crashAccount && (
+									<>
+										{crashName && (
+											<span aria-hidden className="min-w-0 truncate whitespace-pre">
+												{`${crashName} · `}
+											</span>
+										)}
+										<GameAccount account={crashAccount} />
+										<span className="sr-only">
+											{crashName
+												? t("toasts.sessionAs", {
+														name: crashName,
+														nick: crashAccount.username,
+													})
+												: crashAccount.username}
+										</span>
+									</>
+								)}
+								{about.length > 0 && (
+									<span className="shrink-0 whitespace-pre">
+										{(crashAccount ? " · " : "") + about.join(" · ")}
+									</span>
+								)}
+							</div>
+						</ResultHeader>
+						<DialogDescription id={CRASH_CAUSES_ID} className="-mb-2 text-foreground">
+							{t("instance.crash.causes")}
+						</DialogDescription>
+						<LogBox
+							title={t("instance.crash.logTitle")}
+							tail
+							copy={log || undefined}
+							className={
+								log
+									? "h-[204px]"
+									: "h-[60px] font-sans text-[13px]/[18px] text-muted-foreground"
+							}
+							actions={
+								instanceId && (
+									<QuietButton onClick={() => void openInstanceFolder(instanceId)}>
+										<FolderOpen />
+										{t("instance.crash.logsFolder")}
+									</QuietButton>
+								)
+							}
 						>
-							<FolderOpen />
-							{t("instance.crash.logsFolder")}
-						</Button>
-					)}
-					<Button
-						autoFocus
-						className={dialogs.instanceId ? undefined : "ml-auto"}
-						onClick={closeInstanceDialog}
-					>
-						{t("common.done")}
-					</Button>
-				</div>
+							{log
+								? crash?.lines.map((line, index) => (
+										<span key={index} className={cn("block", lineTone(line))}>
+											{line || " "}
+										</span>
+									))
+								: crash?.recovered
+									? t("log.recovered")
+									: t("instance.crash.emptyLog")}
+						</LogBox>
+						<DialogFooter>
+							<Button
+								autoFocus={returned !== dialogs.session}
+								variant="secondary"
+								onClick={closeInstanceDialog}
+							>
+								{t("common.close")}
+							</Button>
+							<Button
+								autoFocus={returned === dialogs.session}
+								variant="secondary"
+								onClick={() => {
+									startFeedback();
+									setWriting(dialogs.session);
+								}}
+							>
+								<MessageSquareText />
+								{t("feedback.title")}
+							</Button>
+						</DialogFooter>
+					</>
+				)}
 			</DialogContent>
 		</Dialog>
 	);

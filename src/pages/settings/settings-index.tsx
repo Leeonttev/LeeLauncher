@@ -2,8 +2,10 @@ import type { ReactNode } from "react";
 import { i18n } from "@/lib/i18n";
 import { JAVA_MAJORS } from "@/lib/game-settings";
 import type { SettingsSection } from "@/lib/router";
-import { DataFolderRow, FolderRow } from "@/pages/settings/advanced-section";
-import { LanguageRow, ReduceMotionRow, ThemeRow } from "@/pages/settings/appearance-section";
+import { isWinterSeason } from "@/lib/winter";
+import { FOLDERS } from "@/pages/settings/folders";
+import { FolderRow } from "@/pages/settings/folders-section";
+import { LanguageRow, ReduceMotionRow, ThemeRow, WinterRow } from "@/pages/settings/appearance-section";
 import {
 	DiscordPresenceRow,
 	DiscordShowInstanceRow,
@@ -48,6 +50,19 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 		],
 	},
 	{
+		id: "winter-look",
+		section: "appearance",
+		render: () => <WinterRow />,
+		texts: () =>
+			isWinterSeason()
+				? [
+						i18n.t("settings.winter.title"),
+						i18n.t("settings.winter.description"),
+						i18n.t("settings.keywords.winter"),
+					]
+				: [],
+	},
+	{
 		id: "reduce-motion",
 		section: "appearance",
 		render: () => <ReduceMotionRow />,
@@ -63,7 +78,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 		render: () => <MemoryRow />,
 		texts: () => [
 			i18n.t("settings.game.memory.title"),
-			i18n.t("settings.game.memory.description"),
+			i18n.t("settings.game.memory.descriptionShort"),
 			i18n.t("settings.keywords.memory"),
 		],
 	},
@@ -79,7 +94,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 	},
 	{
 		id: "discord-presence",
-		section: "game",
+		section: "discord",
 		render: () => <DiscordPresenceRow />,
 		texts: () => [
 			i18n.t("settings.discord.presence.title"),
@@ -89,12 +104,12 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 	},
 	{
 		id: "discord-show-instance",
-		section: "game",
+		section: "discord",
 		render: () => <DiscordShowInstanceRow />,
 		texts: () => [
 			i18n.t("settings.discord.showInstance.title"),
 			i18n.t("settings.discord.showInstance.description"),
-			i18n.t("settings.discord.title"),
+			i18n.t("settings.sections.discord.title"),
 			i18n.t("settings.keywords.discord"),
 		],
 	},
@@ -115,6 +130,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 		texts: () => [
 			i18n.t("settings.game.java4shell.title"),
 			i18n.t("settings.game.java4shell.description"),
+			i18n.t("settings.game.java4shell.details"),
 			i18n.t("settings.keywords.java4shell"),
 		],
 	},
@@ -125,26 +141,17 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 		texts: () => [
 			i18n.t("settings.game.protectPacks.title"),
 			i18n.t("settings.game.protectPacks.description"),
+			i18n.t("settings.game.protectPacks.details"),
 			i18n.t("settings.keywords.protectPacks"),
 		],
 	},
-	{
-		id: "data-folder",
-		section: "advanced",
-		render: () => <DataFolderRow />,
-		texts: () => [
-			i18n.t("settings.advanced.data.title"),
-			i18n.t("settings.advanced.data.description"),
-			i18n.t("settings.keywords.folders"),
-		],
-	},
-	...(["logs", "instances", "java"] as const).map((kind): SettingsEntry => ({
+	...FOLDERS.map((kind): SettingsEntry => ({
 		id: `folder-${kind}`,
-		section: "advanced",
+		section: "folders",
 		render: () => <FolderRow kind={kind} />,
 		texts: () => [
-			i18n.t(`settings.advanced.${kind}.title`),
-			i18n.t(`settings.advanced.${kind}.description`),
+			i18n.t(`settings.folders.${kind}`),
+			i18n.t(`settings.folders.${kind}Hint`),
 			i18n.t("settings.keywords.folders"),
 		],
 	})),

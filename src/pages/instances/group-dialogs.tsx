@@ -1,21 +1,20 @@
-import { Info, LoaderCircle, OctagonX } from "lucide-react";
+import { Info } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { CancelButton, FieldLabel, MainButton, Note } from "@/components/dialog-parts";
+import { FadeScroll } from "@/components/fade-scroll";
 import { InstanceThumb } from "@/components/instances/instance-cover";
-import { Button } from "@/components/ui/button";
+import { QuestionDialog } from "@/components/question-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { toAppError } from "@/lib/errors";
 import {
 	closeGroupDialog,
@@ -39,7 +38,7 @@ import {
 } from "@/lib/instances";
 import { cn } from "@/lib/utils";
 
-const COUNTER_FROM = 25;
+const COUNTER_FROM = 24;
 
 export function GroupDialogs() {
 	const dialogs = useGroupDialogs();
@@ -73,23 +72,22 @@ function NameDialog({ dialogs }: { dialogs: DialogsState }) {
 			}}
 		>
 			<DialogContent
-				className="w-[448px] max-w-[calc(100vw-2rem)] gap-0 p-6 sm:max-w-[448px]"
+				size={400}
 				onCloseAutoFocus={restoreGroupDialogFocus}
 				onEscapeKeyDown={(e) => saving && e.preventDefault()}
-				onInteractOutside={(e) => saving && e.preventDefault()}
 			>
-				<DialogTitle className="pr-10">
-					{kind === "rename" ? t("groups.renameDialog.title") : t("groups.newDialog.title")}
-				</DialogTitle>
-				{kind === "new" ? (
-					<DialogDescription className="mt-2 text-sm text-muted-foreground">
-						{pick
-							? t("groups.newDialog.pickDescription")
-							: t("groups.newDialog.description", { name: instance?.name ?? "" })}
+				<DialogHeader>
+					<DialogTitle>
+						{kind === "rename" ? t("groups.renameDialog.title") : t("groups.newDialog.title")}
+					</DialogTitle>
+					<DialogDescription className={kind === "new" && !pick ? undefined : "sr-only"}>
+						{kind === "rename"
+							? dialogs.group
+							: pick
+								? t("groups.newDialog.pickDescription")
+								: t("groups.newDialog.description", { name: instance?.name ?? "" })}
 					</DialogDescription>
-				) : (
-					<DialogDescription className="sr-only">{dialogs.group}</DialogDescription>
-				)}
+				</DialogHeader>
 				{kind && (
 					<NameForm
 						key={dialogs.session}
@@ -175,53 +173,48 @@ function NameForm({
 				: t("groups.renameDialog.save");
 
 	return (
-		<form onSubmit={(e) => void submit(e)} noValidate>
-			<Label htmlFor="group-name" className="mt-5 text-[13px]/[18px] font-medium">
-				{t("groups.newDialog.label")}
-			</Label>
-			<Input
-				id="group-name"
-				autoFocus
-				value={value}
-				maxLength={GROUP_NAME_MAX}
-				spellCheck={false}
-				autoComplete="off"
-				disabled={busy}
-				placeholder={kind === "new" ? t("groups.newDialog.placeholder") : undefined}
-				aria-invalid={Boolean(error) || undefined}
-				aria-describedby={error ? "group-name-error" : undefined}
-				className="mt-2 h-10"
-				onFocus={(e) => e.currentTarget.select()}
-				onChange={(e) => {
-					setValue(e.target.value);
-					setError(null);
-				}}
-			/>
-			<div className="mt-2 flex min-h-[18px] items-start gap-3 text-[13px]/[18px]">
-				<div className="min-w-0 flex-1">
+		<form onSubmit={(e) => void submit(e)} noValidate className="flex min-h-0 flex-col gap-5">
+			<div className="shrink-0">
+				<FieldLabel
+					htmlFor="group-name"
+					end={length >= COUNTER_FROM && t("groups.newDialog.counter", { count: length })}
+				>
+					{t("groups.newDialog.label")}
+				</FieldLabel>
+				<Input
+					id="group-name"
+					autoFocus
+					value={value}
+					maxLength={GROUP_NAME_MAX}
+					spellCheck={false}
+					autoComplete="off"
+					readOnly={busy}
+					placeholder={kind === "new" ? t("groups.newDialog.placeholder") : undefined}
+					aria-invalid={Boolean(error) || undefined}
+					aria-describedby="group-name-note"
+					onFocus={(e) => e.currentTarget.select()}
+					onChange={(e) => {
+						setValue(e.target.value);
+						setError(null);
+					}}
+				/>
+				<div id="group-name-note">
 					{error ? (
-						<p id="group-name-error" className="flex items-start gap-1.5 text-destructive">
-							<OctagonX className="mt-px shrink-0" />
+						<Note tone="destructive" role="alert" className="mt-1.5">
 							{error}
-						</p>
+						</Note>
 					) : (
 						(kind === "new" ? existing : merge) && (
-							<p className="flex items-start gap-1.5 text-muted-foreground">
-								<Info className="mt-px shrink-0" />
+							<Note icon={Info} className="mt-1.5">
 								{kind === "new"
 									? pick
 										? t("groups.newDialog.existsMany")
 										: t("groups.newDialog.exists")
 									: t("groups.renameDialog.merge", { name: existing })}
-							</p>
+							</Note>
 						)
 					)}
 				</div>
-				{length >= COUNTER_FROM && (
-					<span className="shrink-0 text-muted-foreground tabular-nums">
-						{t("groups.newDialog.counter", { count: length })}
-					</span>
-				)}
 			</div>
 			{pick && (
 				<InstancePicker
@@ -237,15 +230,14 @@ function NameForm({
 					}
 				/>
 			)}
-			<div className="mt-6 flex justify-end gap-2">
-				<Button type="button" variant="ghost" disabled={busy} onClick={closeGroupDialog}>
+			<DialogFooter>
+				<CancelButton blocked={busy} onClick={closeGroupDialog}>
 					{t("common.cancel")}
-				</Button>
-				<Button type="submit" disabled={!canSubmit}>
-					{busy && <LoaderCircle className="animate-spin" />}
+				</CancelButton>
+				<MainButton type="submit" busy={busy} blocked={!busy && !canSubmit}>
 					{submitLabel}
-				</Button>
-			</div>
+				</MainButton>
+			</DialogFooter>
 		</form>
 	);
 }
@@ -265,19 +257,15 @@ function InstancePicker({
 		a.name.localeCompare(b.name, i18n.language, { numeric: true, sensitivity: "base" }),
 	);
 	return (
-		<div className="mt-4">
-			<div className="flex items-center justify-between gap-3 text-[13px]/[18px]">
-				<span id="group-pick-label" className="font-medium">
-					{t("groups.newDialog.instances")}
-				</span>
-				<span className="text-muted-foreground tabular-nums">
-					{t("groups.newDialog.selected", { count: selected.size })}
-				</span>
+		<div className="flex min-h-0 flex-col">
+			<div className="flex items-baseline justify-between gap-3 text-[13px]/[18px] text-muted-foreground">
+				<span id="group-pick-label">{t("groups.newDialog.instances")}</span>
+				<span>{t("groups.newDialog.selected", { count: selected.size })}</span>
 			</div>
-			<div
+			<FadeScroll
 				role="group"
 				aria-labelledby="group-pick-label"
-				className="-mx-2.5 mt-1.5 flex max-h-64 flex-col gap-0.5 overflow-y-auto"
+				className="-mx-3 mt-1.5 max-h-60 min-h-24"
 			>
 				{instances.map((instance) => {
 					const id = `group-pick-${instance.id}`;
@@ -286,7 +274,7 @@ function InstancePicker({
 							key={instance.id}
 							htmlFor={id}
 							className={cn(
-								"flex h-12 shrink-0 cursor-pointer items-center gap-3 rounded-md px-2.5 transition-[background-color] duration-(--duration-fast) ease-out hover:bg-accent",
+								"flex h-12 shrink-0 cursor-pointer items-center gap-3 rounded-lg px-3 transition-[background-color] duration-(--duration-fast) ease-out hover:bg-(--row-hover)",
 								disabled && "pointer-events-none opacity-50",
 							)}
 						>
@@ -308,7 +296,7 @@ function InstancePicker({
 						</label>
 					);
 				})}
-			</div>
+			</FadeScroll>
 		</div>
 	);
 }
@@ -334,41 +322,23 @@ function DeleteDialog({ dialogs }: { dialogs: DialogsState }) {
 	};
 
 	return (
-		<AlertDialog
+		<QuestionDialog
 			open={open}
-			onOpenChange={(next) => {
-				if (!next && !busy) closeGroupDialog();
-			}}
-		>
-			<AlertDialogContent
-				className="max-w-[448px] gap-6 sm:max-w-[448px] data-[size=default]:sm:max-w-[448px]"
-				onCloseAutoFocus={restoreGroupDialogFocus}
-				onEscapeKeyDown={(e) => busy && e.preventDefault()}
-			>
-				<AlertDialogHeader className="gap-2">
-					<AlertDialogTitle className="break-words">
-						{t("groups.deleteDialog.title", { name })}
-					</AlertDialogTitle>
-					<AlertDialogDescription className="text-sm text-muted-foreground">
-						{t("groups.deleteDialog.description")}
-					</AlertDialogDescription>
-					{errorText && (
-						<p className="flex items-start gap-1.5 text-[13px]/[18px] text-destructive">
-							<OctagonX className="mt-px shrink-0" />
-							{errorText}
-						</p>
-					)}
-				</AlertDialogHeader>
-				<AlertDialogFooter>
-					<AlertDialogCancel autoFocus disabled={busy}>
-						{t("common.cancel")}
-					</AlertDialogCancel>
-					<Button disabled={busy} onClick={() => void confirm()}>
-						{busy && <LoaderCircle className="animate-spin" />}
-						{t("groups.deleteDialog.confirm")}
-					</Button>
-				</AlertDialogFooter>
-			</AlertDialogContent>
-		</AlertDialog>
+			onClose={closeGroupDialog}
+			onCloseAutoFocus={restoreGroupDialogFocus}
+			title={t("groups.deleteDialog.title", { name })}
+			description={t("groups.deleteDialog.description")}
+			note={
+				errorText && (
+					<Note tone="destructive" role="alert">
+						{errorText}
+					</Note>
+				)
+			}
+			confirm={t("groups.deleteDialog.confirm")}
+			destructive
+			busy={busy}
+			onConfirm={() => void confirm()}
+		/>
 	);
 }

@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use windows::Win32::Foundation::PROPERTYKEY;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+	CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError,
+	HANDLE, HWND, LPARAM, WPARAM,
+};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{
 	CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -18,12 +21,15 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
-	OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+	CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+	QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-	EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_SHOWNORMAL, WM_CLOSE,
+	EnumWindows, FindWindowW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+	MB_ICONINFORMATION, MB_OK, MessageBoxW, PostMessageW, SW_RESTORE, SW_SHOWNORMAL,
+	SetForegroundWindow, ShowWindow, WM_CLOSE,
 };
 use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -34,6 +40,7 @@ pub const PUBLISHER: &str = "leeonttev";
 pub const APP_ID: &str = "com.leelauncher.app";
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeeLauncher";
 pub const PRODUCT_KEY: &str = r"Software\leeonttev\LeeLauncher";
+pub const PUBLISHER_KEY: &str = r"Software\leeonttev";
 const WEBVIEW2_GUID: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
 pub const WEBVIEW2_BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 pub const WEBVIEW2_ABOUT_URL: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
@@ -277,55 +284,272 @@ pub enum RegValue<'a> {
 	Dword(u32),
 }
 
-pub fn reg_write(key: &str, values: &[(&str, RegValue)]) -> Result<(), String> {
-	unsafe {
+impl RegValue<'_> {
+	fn raw(&self) -> (u32, Vec<u8>) {
+		match self {
+			RegValue::Str(s) => (
+				REG_SZ.0,
+				wide(s).into_iter().flat_map(u16::to_le_bytes).collect(),
+			),
+			RegValue::Dword(d) => (REG_DWORD.0, d.to_le_bytes().to_vec()),
+		}
+	}
+}
+
+/// Значения ключа как есть: (имя, тип, байты), по порядку имён.
+pub type RegKey = Vec<(HSTRING, u32, Vec<u8>)>;
+
+pub fn reg_text(key: &RegKey, name: &str) -> Option<String> {
+	let (_, _, data) = key
+		.iter()
+		.find(|(n, kind, _)| *n == name && *kind == REG_SZ.0)?;
+	let text: Vec<u16> = data
+		.as_chunks::<2>()
+		.0
+		.iter()
+		.map(|c| u16::from_le_bytes(*c))
+		.take_while(|&c| c != 0)
+		.collect();
+	Some(String::from_utf16_lossy(&text))
+}
+
+/// То, что установка меняет вне своей папки. Тесты подставляют своё.
+pub trait System: Send + Sync {
+	/// Ярлык ведёт на этот файл.
+	fn link_is_ours(&self, link: &Path, target: &Path) -> bool;
+	/// Номер версии из свойств файла.
+	fn file_version(&self, file: &Path) -> Option<String>;
+	fn reg_delete(&self, key: &str);
+	/// Ярлыки на рабочем столе и в меню «Пуск».
+	fn links(&self) -> [Option<PathBuf>; 2];
+	fn create_link(&self, link: &Path, target: &Path) -> Result<(), String>;
+	/// `None` — ключа нет.
+	fn reg_read(&self, key: &str) -> Result<Option<RegKey>, String>;
+	fn reg_write(&self, key: &str, values: &[(&str, RegValue)]) -> Result<(), String>;
+	/// Возвращает ключ к прочитанному раньше; `None` — ключа не было.
+	fn reg_restore(&self, key: &str, saved: Option<&RegKey>) -> Result<(), String>;
+}
+
+/// Реестр от заданного корня (адрес `HKEY`).
+pub struct Registry(pub isize);
+
+impl Registry {
+	fn root(&self) -> HKEY {
+		HKEY(self.0 as *mut _)
+	}
+
+	fn create(&self, key: &str) -> Result<HKEY, String> {
 		let mut h = HKEY::default();
-		RegCreateKeyExW(
-			HKEY_CURRENT_USER,
-			&HSTRING::from(key),
-			None,
-			PCWSTR::null(),
-			REG_OPTION_NON_VOLATILE,
-			KEY_WRITE,
-			None,
-			&mut h,
-			None,
-		)
+		// SAFETY: все указатели живут дольше вызова.
+		unsafe {
+			RegCreateKeyExW(
+				self.root(),
+				&HSTRING::from(key),
+				None,
+				PCWSTR::null(),
+				REG_OPTION_NON_VOLATILE,
+				KEY_WRITE,
+				None,
+				&mut h,
+				None,
+			)
+		}
 		.ok()
 		.map_err(|e| format!("реестр {key}: {e}"))?;
+		Ok(h)
+	}
+
+	pub fn read(&self, key: &str) -> Result<Option<RegKey>, String> {
+		let fail = |e: windows::core::Error| format!("реестр {key}: {e}");
+		let mut h = HKEY::default();
+		// SAFETY: буферы не меньше размеров, которые передаём; ключ закрываем сами.
+		unsafe {
+			let opened = RegOpenKeyExW(self.root(), &HSTRING::from(key), None, KEY_READ, &mut h);
+			if opened == ERROR_FILE_NOT_FOUND || opened == ERROR_PATH_NOT_FOUND {
+				return Ok(None);
+			}
+			opened.ok().map_err(fail)?;
+			let (mut count, mut name_len, mut data_len) = (0u32, 0u32, 0u32);
+			let mut result = RegQueryInfoKeyW(
+				h,
+				None,
+				None,
+				None,
+				None,
+				None,
+				None,
+				Some(&mut count),
+				Some(&mut name_len),
+				Some(&mut data_len),
+				None,
+				None,
+			)
+			.ok();
+			let mut values = RegKey::new();
+			for i in 0..count {
+				if result.is_err() {
+					break;
+				}
+				let mut name = vec![0u16; name_len as usize + 1];
+				let mut data = vec![0u8; data_len as usize];
+				let (mut n, mut d, mut kind) = (name_len + 1, data_len, 0u32);
+				result = RegEnumValueW(
+					h,
+					i,
+					Some(PWSTR(name.as_mut_ptr())),
+					&mut n,
+					None,
+					Some(&mut kind),
+					Some(data.as_mut_ptr()),
+					Some(&mut d),
+				)
+				.ok();
+				data.truncate(d as usize);
+				values.push((HSTRING::from_wide(&name[..n as usize]), kind, data));
+			}
+			let _ = RegCloseKey(h);
+			result.map_err(fail)?;
+			values.sort();
+			Ok(Some(values))
+		}
+	}
+
+	pub fn write(&self, key: &str, values: &[(&str, RegValue)]) -> Result<(), String> {
+		let raw: RegKey = values
+			.iter()
+			.map(|(name, v)| {
+				let (kind, data) = v.raw();
+				(HSTRING::from(*name), kind, data)
+			})
+			.collect();
+		self.set(key, &raw)
+	}
+
+	fn set(&self, key: &str, values: &RegKey) -> Result<(), String> {
+		let h = self.create(key)?;
 		let mut result = Ok(());
-		for (name, value) in values {
-			let name_w = HSTRING::from(*name);
-			let name_p = if name.is_empty() {
-				PCWSTR::null()
-			} else {
-				PCWSTR(name_w.as_ptr())
-			};
-			let err = match value {
-				RegValue::Str(s) => {
-					let data = wide(s);
-					let bytes =
-						std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 2);
-					RegSetValueExW(h, name_p, None, REG_SZ, Some(bytes))
-				}
-				RegValue::Dword(d) => {
-					RegSetValueExW(h, name_p, None, REG_DWORD, Some(&d.to_le_bytes()))
-				}
-			};
-			if let Err(e) = err.ok() {
+		for (name, kind, data) in values {
+			// SAFETY: ключ открыт, данные живут дольше вызова.
+			let set = unsafe { RegSetValueExW(h, name, None, REG_VALUE_TYPE(*kind), Some(data)) };
+			if let Err(e) = set.ok() {
 				result = Err(format!("реестр {key}\\{name}: {e}"));
 			}
 		}
-		let _ = RegCloseKey(h);
+		// SAFETY: ключ открыт в `create`.
+		unsafe {
+			let _ = RegCloseKey(h);
+		}
+		result
+	}
+
+	pub fn delete(&self, key: &str) {
+		// SAFETY: строка живёт дольше вызовов.
+		unsafe {
+			let _ = RegDeleteTreeW(self.root(), &HSTRING::from(key));
+			let _ = RegDeleteKeyW(self.root(), &HSTRING::from(key));
+		}
+	}
+
+	pub fn restore(&self, key: &str, saved: Option<&RegKey>) -> Result<(), String> {
+		let now = self.read(key)?;
+		if now.as_ref() == saved {
+			return Ok(());
+		}
+		let Some(saved) = saved else {
+			// Ключ создали мы, вложенных в нём нет. Чужие вложенные Windows удалить не даст.
+			// SAFETY: строка живёт дольше вызова.
+			return unsafe { RegDeleteKeyW(self.root(), &HSTRING::from(key)) }
+				.ok()
+				.map_err(|e| format!("реестр {key}: {e}"));
+		};
+		self.set(key, saved)?;
+		let h = self.create(key)?;
+		let mut result = Ok(());
+		for (name, ..) in now.iter().flatten() {
+			if saved.iter().any(|(n, ..)| n == name) {
+				continue;
+			}
+			// SAFETY: ключ открыт, имя живёт дольше вызова.
+			if let Err(e) = unsafe { RegDeleteValueW(h, name) }.ok() {
+				result = Err(format!("реестр {key}\\{name}: {e}"));
+			}
+		}
+		// SAFETY: ключ открыт в `create`.
+		unsafe {
+			let _ = RegCloseKey(h);
+		}
 		result
 	}
 }
 
-pub fn reg_delete(key: &str) {
+/// Настоящая система: реестр пользователя и его ярлыки.
+pub struct User;
+
+fn user() -> Registry {
+	Registry(HKEY_CURRENT_USER.0 as isize)
+}
+
+impl System for User {
+	fn links(&self) -> [Option<PathBuf>; 2] {
+		[desktop_link(), start_menu_link()]
+	}
+
+	fn create_link(&self, link: &Path, target: &Path) -> Result<(), String> {
+		create_shortcut(link, target, "").map_err(|e| format!("{}: {e}", link.display()))
+	}
+
+	fn link_is_ours(&self, link: &Path, target: &Path) -> bool {
+		shortcut_points_to(link, target)
+	}
+
+	fn file_version(&self, file: &Path) -> Option<String> {
+		file_version(file)
+	}
+
+	fn reg_delete(&self, key: &str) {
+		user().delete(key);
+	}
+
+	fn reg_read(&self, key: &str) -> Result<Option<RegKey>, String> {
+		user().read(key)
+	}
+
+	fn reg_write(&self, key: &str, values: &[(&str, RegValue)]) -> Result<(), String> {
+		user().write(key, values)
+	}
+
+	fn reg_restore(&self, key: &str, saved: Option<&RegKey>) -> Result<(), String> {
+		user().restore(key, saved)
+	}
+}
+
+/// Номер вида `1.2.3` из свойств файла.
+pub fn file_version(file: &Path) -> Option<String> {
+	use windows::Win32::Storage::FileSystem::{
+		GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+	};
+	let path = HSTRING::from(file.as_os_str());
+	// SAFETY: `data` живёт до конца чтения, `info` указывает внутрь него и проверен по размеру.
 	unsafe {
-		let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key));
-		let _ =
-			windows::Win32::System::Registry::RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(key));
+		let size = GetFileVersionInfoSizeW(&path, None);
+		if size == 0 {
+			return None;
+		}
+		let mut data = vec![0u8; size as usize];
+		GetFileVersionInfoW(&path, None, size, data.as_mut_ptr().cast()).ok()?;
+		let mut info: *mut VS_FIXEDFILEINFO = std::ptr::null_mut();
+		let mut len = 0u32;
+		let found = VerQueryValueW(
+			data.as_ptr().cast(),
+			w!(r"\"),
+			(&mut info as *mut *mut VS_FIXEDFILEINFO).cast(),
+			&mut len,
+		);
+		if !found.as_bool() || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>() {
+			return None;
+		}
+		let (hi, lo) = ((*info).dwFileVersionMS, (*info).dwFileVersionLS);
+		Some(format!("{}.{}.{}", hi >> 16, hi & 0xffff, lo >> 16))
 	}
 }
 
@@ -336,18 +560,103 @@ pub struct Existing {
 	pub version: String,
 }
 
-pub fn existing_install() -> Option<Existing> {
-	let location = reg_read_string(HKEY_CURRENT_USER, UNINSTALL_KEY, "InstallLocation")
+/// Папка установки по записи в реестре. Программы в ней может и не быть.
+pub fn install_location() -> Option<PathBuf> {
+	reg_read_string(HKEY_CURRENT_USER, UNINSTALL_KEY, "InstallLocation")
 		.map(|s| s.trim_matches('"').to_owned())
 		.filter(|s| !s.is_empty())
-		.or_else(|| reg_read_string(HKEY_CURRENT_USER, PRODUCT_KEY, ""))?;
-	let dir = PathBuf::from(location);
+		.or_else(|| reg_read_string(HKEY_CURRENT_USER, PRODUCT_KEY, ""))
+		.map(PathBuf::from)
+}
+
+pub fn existing_install() -> Option<Existing> {
+	let dir = install_location()?;
 	if !dir.join(EXE).is_file() {
 		return None;
 	}
 	let version =
 		reg_read_string(HKEY_CURRENT_USER, UNINSTALL_KEY, "DisplayVersion").unwrap_or_default();
 	Some(Existing { dir, version })
+}
+
+// --- один установщик за раз ---
+
+/// Пока жив, другой установщик этого пользователя ничего не меняет. Важно само существование
+/// объекта, а не владение: он не привязан к потоку и пропадает вместе с процессом.
+pub struct Lock(isize);
+
+impl Lock {
+	/// `None` — занято.
+	pub fn take(name: &str) -> Option<Lock> {
+		// SAFETY: строка живёт дольше вызова, дескриптор закрываем сами.
+		unsafe {
+			let h = CreateMutexW(None, false, &HSTRING::from(name));
+			let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+			let lock = Lock(h.ok()?.0 as isize);
+			(!exists).then_some(lock)
+		}
+	}
+
+	pub fn wait(name: &str, timeout: Duration) -> Option<Lock> {
+		let start = std::time::Instant::now();
+		loop {
+			if let Some(lock) = Lock::take(name) {
+				return Some(lock);
+			}
+			if start.elapsed() >= timeout {
+				return None;
+			}
+			std::thread::sleep(Duration::from_millis(100));
+		}
+	}
+
+	/// Имя общее для всех сеансов пользователя: установка у него одна.
+	pub fn name() -> String {
+		let hash = local_app_data()
+			.to_string_lossy()
+			.to_lowercase()
+			.bytes()
+			.fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+				(h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+			});
+		format!(r"Global\LeeLauncher-Setup-{hash:016x}")
+	}
+}
+
+impl Drop for Lock {
+	fn drop(&mut self) {
+		// SAFETY: дескриптор наш и закрывается один раз.
+		unsafe {
+			let _ = CloseHandle(HANDLE(self.0 as *mut _));
+		}
+	}
+}
+
+/// Выводит вперёд окно уже открытого установщика.
+pub fn show_other_setup() -> bool {
+	// SAFETY: окно чужого процесса, указателей не передаём.
+	unsafe {
+		let Ok(hwnd) = FindWindowW(w!("LeeLauncherSetup"), None) else {
+			return false;
+		};
+		if IsIconic(hwnd).as_bool() {
+			let _ = ShowWindow(hwnd, SW_RESTORE);
+		}
+		let _ = SetForegroundWindow(hwnd);
+	}
+	true
+}
+
+pub fn message(text: &str) {
+	// SAFETY: строки живут дольше вызова.
+	unsafe {
+		MessageBoxW(
+			None,
+			&HSTRING::from(text),
+			&HSTRING::from(PRODUCT),
+			MB_OK | MB_ICONINFORMATION,
+		);
+	}
 }
 
 /// Версия WebView2 Evergreen, если он установлен.
@@ -519,6 +828,29 @@ pub fn create_shortcut(link: &Path, target: &Path, args: &str) -> Result<(), Str
 	}
 }
 
+/// Ярлык ведёт на наш exe. Не прочитался — считаем, что наш (имя совпадает).
+fn shortcut_points_to(link: &Path, target: &Path) -> bool {
+	use windows::Win32::System::Com::{
+		CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
+	};
+	use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+	use windows::core::Interface;
+	unsafe {
+		let read = || -> Option<String> {
+			let shell: IShellLinkW =
+				CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+			let file: IPersistFile = shell.cast().ok()?;
+			file.Load(&windows::core::HSTRING::from(link.as_os_str()), STGM_READ)
+				.ok()?;
+			let mut buf = [0u16; 1024];
+			shell.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+			let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+			Some(String::from_utf16_lossy(&buf[..len]))
+		};
+		read().is_none_or(|p| p.eq_ignore_ascii_case(&target.to_string_lossy()))
+	}
+}
+
 // --- оболочка ---
 
 pub fn open(target: &str) {
@@ -683,5 +1015,65 @@ pub fn kill_processes(list: &[(u32, u64)]) {
 				let _ = CloseHandle(h);
 			}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn lock_is_single_and_released() {
+		let name = format!(r"Local\ll-lock-{}", std::process::id());
+		let first = Lock::take(&name).unwrap();
+		// Не зависит от потока.
+		let second = std::thread::spawn({
+			let name = name.clone();
+			move || Lock::wait(&name, Duration::from_millis(150)).is_some()
+		});
+		assert!(!second.join().unwrap());
+		drop(first);
+		assert!(Lock::take(&name).is_some());
+	}
+
+	#[test]
+	fn reads_version_of_a_program() {
+		let cmd = known_folder(&FOLDERID_System).unwrap().join("cmd.exe");
+		assert!(file_version(&cmd).unwrap().starts_with("10.0."));
+		assert_eq!(file_version(Path::new("no-such-file")), None);
+	}
+
+	const CHILD: &str = "LL_TEST_LOCK";
+
+	/// Работает только в дочернем процессе следующего теста.
+	#[test]
+	fn lock_child() {
+		if let Ok(name) = std::env::var(CHILD) {
+			let _lock = Lock::take(&name).unwrap();
+			std::thread::sleep(Duration::from_secs(30));
+		}
+	}
+
+	#[test]
+	fn killed_owner_does_not_keep_the_lock() {
+		let name = format!(r"Local\ll-lock-dead-{}", std::process::id());
+		let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+			.args(["--exact", "sys::tests::lock_child"])
+			.env(CHILD, &name)
+			.stdout(std::process::Stdio::null())
+			.spawn()
+			.unwrap();
+		let mut busy = false;
+		for _ in 0..100 {
+			std::thread::sleep(Duration::from_millis(50));
+			busy = Lock::take(&name).is_none();
+			if busy {
+				break;
+			}
+		}
+		assert!(busy);
+		child.kill().unwrap();
+		child.wait().unwrap();
+		assert!(Lock::wait(&name, Duration::from_secs(5)).is_some());
 	}
 }

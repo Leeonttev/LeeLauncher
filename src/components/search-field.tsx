@@ -37,7 +37,7 @@ export function SearchField({
 			autoComplete="off"
 			className={cn("h-9", className)}
 			inputClassName="px-2 [&::-webkit-search-cancel-button]:hidden"
-			start={<Search className="pointer-events-none ml-2.5 text-muted-foreground" />}
+			start={<Search className="pointer-events-none ml-2.5 shrink-0 text-muted-foreground" />}
 			end={
 				<>
 					{extra}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-feedback-preview"
+description = "Enables the feedback_preview command without any pre-configured scope."
+commands.allow = ["feedback_preview"]
+
+[[permission]]
+identifier = "deny-feedback-preview"
+description = "Denies the feedback_preview command without any pre-configured scope."
+commands.deny = ["feedback_preview"]

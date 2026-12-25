@@ -6,25 +6,24 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const ICONS = [
 	"check",
-	"x",
 	"circle-check",
 	"triangle-exclamation-point",
 	"octagon-x",
 	"loader-circle",
 	"download",
-	"shield-check",
+	"clock",
 	"play",
 	"external-link",
 	"chevron-down",
-	"info",
+	"chevron-right",
 	"circle-exclamation-point",
-	"folder-open",
-	"monitor",
+	"folder",
 	"hard-drive",
-	"globe",
+	"earth",
 	"app-window",
-	"rocket",
-	"wifi-off",
+	"power",
+	"rotate-cw",
+	"copy",
 ];
 
 const num = (v) => Number(v ?? 0);
@@ -88,7 +87,7 @@ const data = Function(
 	brand
 		.replace(/export const /g, "const ")
 		.replace(/ as const/g, "")
-		.concat("\nreturn { SPARK, LOCKUP, ICON_TILE, ICON_MARK };"),
+		.concat("\nreturn { SPARK, LOCKUP };"),
 )();
 
 const str = (s) => JSON.stringify(s);
@@ -103,7 +102,5 @@ out += `pub const SPARK: &[&str] = ${list(data.SPARK.paths)};\n`;
 out += `pub const LOCKUP_SIZE: (f32, f32) = (${float(data.LOCKUP.width)}, ${float(data.LOCKUP.height)});\n`;
 out += `pub const LOCKUP_SPARK: &[&str] = ${list(data.LOCKUP.spark)};\n`;
 out += `pub const LOCKUP_WORD: &[&str] = ${list(data.LOCKUP.word)};\n`;
-out += `pub const ICON_TILE: &str = ${str(data.ICON_TILE)};\n`;
-out += `pub const ICON_MARK_LARGE: f32 = ${float(data.ICON_MARK.large)};\n`;
 writeFileSync(`${root}installer/src/art_data.rs`, out);
 console.log("installer/src/art_data.rs");

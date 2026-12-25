@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "leelauncher"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2420,6 +2420,7 @@ dependencies = [
  "objc2-foundation",
  "p256",
  "rand 0.8.8",
+ "regex",
  "reqwest 0.12.28",
  "rusqlite",
  "semver",

@@ -3,28 +3,31 @@ import {
 	Check,
 	ChevronRight,
 	ExternalLink,
-	LoaderCircle,
 	type LucideIcon,
 	Minus,
-	OctagonX,
 	Plus,
 	RefreshCw,
 	RotateCcw,
-	TriangleAlert,
 } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { AutoHeight } from "@/components/auto-height";
 import { ProjectIcon } from "@/components/catalog/project-icon";
 import { ManualWarning } from "@/components/modpacks/install-modpack-dialog";
 import { ModpackVersionPicker } from "@/components/modpacks/modpack-version-picker";
+import { CancelButton, FieldLabel, MainButton, Note, QuietButton } from "@/components/dialog-parts";
+import { FadeScroll } from "@/components/fade-scroll";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
 	catalogApi,
 	modpackApi,
@@ -40,10 +43,8 @@ import { formatBytes } from "@/lib/format";
 import { statusOf, useInstances } from "@/lib/instances";
 import {
 	backupPreference,
-	cancelInspect,
 	closeModpackDialog,
 	defaultVersion,
-	inspectRequestId,
 	previewTarget,
 	restoreModpackFocus,
 	runModpackUpdate,
@@ -51,6 +52,7 @@ import {
 	useModpackDialogs,
 	type UpdateSource,
 } from "@/lib/modpacks";
+import { cancelInspect, inspectRequestId } from "@/lib/modpack-file";
 import { cn } from "@/lib/utils";
 
 const CONFIRM_ID = "update-modpack-confirm";
@@ -71,24 +73,22 @@ export function UpdateModpackDialog() {
 			}}
 		>
 			<DialogContent
-				className="w-[448px] max-w-[calc(100vw-2rem)] gap-0 p-0 sm:max-w-[448px]"
+				size={480}
 				onCloseAutoFocus={(e) => restoreModpackFocus("update", e)}
 				onOpenAutoFocus={(e) => {
 					e.preventDefault();
 					document.getElementById(CONFIRM_ID)?.focus();
 				}}
 			>
-				<div className="max-h-[calc(100vh-2rem-8px)] overflow-y-auto">
-					{instance && link && dialog.source && (
-						<UpdateForm
-							key={dialog.session}
-							instance={instance}
-							link={link}
-							source={dialog.source}
-							onBusyChange={setBusy}
-						/>
-					)}
-				</div>
+				{instance && link && dialog.source && (
+					<UpdateForm
+						key={dialog.session}
+						instance={instance}
+						link={link}
+						source={dialog.source}
+						onBusyChange={setBusy}
+					/>
+				)}
 			</DialogContent>
 		</Dialog>
 	);
@@ -268,159 +268,155 @@ function UpdateForm({
 		source.kind === "file" && otherPack ? (source.preview.project?.iconUrl ?? null) : link.iconUrl;
 	const title = otherPack ?? link.title;
 
-	const confirm = (
-		<Button
-			id={CONFIRM_ID}
-			aria-disabled={!canSubmit || undefined}
-			className="aria-disabled:opacity-50"
-			onClick={() => void submit()}
-		>
-			{busy ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-			{downgrade ? t("modpack.update.confirmDowngrade") : t("modpack.update.confirm")}
-		</Button>
-	);
-
 	return (
-		<AutoHeight className="p-6">
-			<DialogTitle className="pr-10">
-				{downgrade ? t("modpack.update.titleDowngrade") : t("modpack.update.title")}
-			</DialogTitle>
-
-			{pick && (
-				<div className="mt-5">
-					<Label id={versionLabelId} className="text-[13px]/[18px] font-medium">
-						{t("modpack.dialog.version")}
-					</Label>
-					{versionsState?.status === "error" ? (
-						<ErrorLine className="mt-2" error={versionsState.error} onRetry={retry} />
-					) : (
-						<ModpackVersionPicker
-							className="mt-2"
-							versions={versionList}
-							value={versionId}
-							labelledBy={versionLabelId}
-							loading={versionsState?.status === "loading"}
-							onChange={setPicked}
-						/>
-					)}
-				</div>
-			)}
-
-			<div className="mt-5 flex items-center gap-3">
-				<ProjectIcon url={iconUrl} type="modpack" size={40} />
-				<div className="min-w-0 flex-1">
-					<p className="truncate text-sm/5 font-semibold">{title}</p>
-					<DialogDescription asChild>
-						<p className="flex min-w-0 items-center gap-1 truncate text-[13px]/[18px] text-muted-foreground">
-							<span className="shrink-0">{link.versionNumber}</span>
-							<ArrowRight className="shrink-0" />
-							{newNumber ? (
-								<span className="shrink-0 font-semibold text-primary-text">{newNumber}</span>
-							) : (
-								<Skeleton className="h-3 w-12" />
-							)}
-							{preview.status === "ready" && (
-								<span className="truncate">{` · ${previewTarget(preview.value)}`}</span>
-							)}
-						</p>
-					</DialogDescription>
-				</div>
-			</div>
-
-			{same ? (
-				<p className="mt-5 text-[13px]/[18px] text-muted-foreground">{t("modpack.update.same")}</p>
-			) : diffState.status === "error" ? (
-				<ErrorLine className="mt-5" error={diffState.error} onRetry={retry} />
-			) : (
-				<div inert={pending || undefined} aria-busy={pending || undefined} className={cn(dim)}>
-					<DiffSummary diff={shownDiff} />
-				</div>
-			)}
-
-			{shownManual > 0 && !same && <ManualWarning className={cn("mt-4", dim)} count={shownManual} />}
-
-			{otherPack && (
-				<p className="mt-4 flex items-start gap-1.5 text-[13px]/[18px] text-warning">
-					<TriangleAlert className="mt-px shrink-0" />
-					{t("modpack.update.otherPack", { name: otherPack })}
-				</p>
-			)}
-
-			{shownDiff && !same && (
-				<label
-					inert={pending || undefined}
-					className={cn("mt-5 flex cursor-pointer items-center gap-2.5 text-sm", dim)}
-				>
-					<Checkbox
-						checked={backup}
-						onCheckedChange={(value) => {
-							const next = value === true;
-							setBackup(next);
-							setBackupPreference(next);
-						}}
-					/>
-					<span className="min-w-0 truncate">
-						{t("modpack.update.backup")}
-						<span className="text-muted-foreground">{` · ${formatBytes(shownDiff.backupBytes)}`}</span>
-					</span>
-				</label>
-			)}
-
-			{submitError && (
-				<p className="mt-5 flex items-start gap-1.5 text-[13px]/[18px] text-destructive">
-					<OctagonX className="mt-px shrink-0" />
-					{errorText(submitError)}
-				</p>
-			)}
-
-			<div className="mt-6 flex items-center gap-2">
-				{projectId && (
-					<Button
-						variant="ghost"
-						className="-ml-3"
-						onClick={() => {
-							closeModpackDialog("update");
-							openProject({ source: catalogSource ?? "modrinth", id: projectId }, "modpack", {
-								tab: "versions",
-							});
-						}}
-					>
-						<ExternalLink />
-						{t("modpack.update.changelog")}
-					</Button>
+		<>
+			<DialogHeader>
+				<DialogTitle>
+					{downgrade ? t("modpack.update.titleDowngrade") : t("modpack.update.title")}
+				</DialogTitle>
+			</DialogHeader>
+			<div
+				inert={busy || undefined}
+				className={cn("flex min-h-0 min-w-0 flex-col gap-4", busy && "opacity-45")}
+			>
+				{pick && (
+					<div className="shrink-0">
+						<FieldLabel id={versionLabelId}>{t("modpack.dialog.version")}</FieldLabel>
+						{versionsState?.status === "error" ? (
+							<ErrorLine error={versionsState.error} onRetry={retry} />
+						) : (
+							<ModpackVersionPicker
+								versions={versionList}
+								value={versionId}
+								labelledBy={versionLabelId}
+								loading={versionsState?.status === "loading"}
+								onChange={setPicked}
+							/>
+						)}
+					</div>
 				)}
-				<div className="ml-auto flex gap-2">
-					<Button variant="ghost" onClick={() => closeModpackDialog("update")}>
-						{t("common.cancel")}
-					</Button>
-					{running ? (
-						<Tooltip>
-							<TooltipTrigger asChild>{confirm}</TooltipTrigger>
-							<TooltipContent>{t("modpack.strip.gameRunning")}</TooltipContent>
-						</Tooltip>
-					) : (
-						confirm
+
+				<div className="-mr-2 flex shrink-0 items-center gap-3">
+					<ProjectIcon url={iconUrl} type="modpack" size={40} />
+					<div className="min-w-0 flex-1">
+						<p className="truncate text-sm/5 font-semibold">{title}</p>
+						<DialogDescription asChild>
+							<p className="flex min-w-0 items-center gap-1 truncate text-[13px]/[18px]">
+								<span className="shrink-0">{link.versionNumber}</span>
+								<ArrowRight className="size-3.5 shrink-0" />
+								{newNumber ? (
+									<span className="shrink-0 font-semibold text-primary-text">
+										{newNumber}
+									</span>
+								) : (
+									<Skeleton className="h-3 w-12" />
+								)}
+								{preview.status === "ready" && (
+									<span className="truncate">{` · ${previewTarget(preview.value)}`}</span>
+								)}
+							</p>
+						</DialogDescription>
+					</div>
+					{projectId && (
+						<QuietButton
+							onClick={() => {
+								closeModpackDialog("update");
+								openProject(
+									{ source: catalogSource ?? "modrinth", id: projectId },
+									"modpack",
+									{
+										tab: "versions",
+									},
+								);
+							}}
+						>
+							<ExternalLink />
+							{t("modpack.update.changelog")}
+						</QuietButton>
 					)}
 				</div>
+
+				{/* Не помещается — прокручивается только сводка: копия и кнопки всегда на виду. */}
+				<FadeScroll className="-m-1 min-h-0">
+					<div className="flex flex-col gap-4 p-1">
+						{same ? (
+							<Note>{t("modpack.update.same")}</Note>
+						) : diffState.status === "error" ? (
+							<ErrorLine error={diffState.error} onRetry={retry} />
+						) : (
+							<div
+								inert={pending || undefined}
+								aria-busy={pending || undefined}
+								className={cn("flex flex-col gap-4", dim)}
+							>
+								<DiffSummary diff={shownDiff} />
+							</div>
+						)}
+
+						{shownManual > 0 && !same && (
+							<ManualWarning className={cn(dim)} count={shownManual} />
+						)}
+						{otherPack && (
+							<Note tone="warning">{t("modpack.update.otherPack", { name: otherPack })}</Note>
+						)}
+					</div>
+				</FadeScroll>
+
+				{shownDiff && !same && (
+					<label
+						inert={pending || undefined}
+						className={cn("flex shrink-0 cursor-pointer items-center gap-2.5 text-sm/5", dim)}
+					>
+						<Checkbox
+							checked={backup}
+							onCheckedChange={(value) => {
+								const next = value === true;
+								setBackup(next);
+								setBackupPreference(next);
+							}}
+						/>
+						<span className="min-w-0 truncate">
+							{t("modpack.update.backup")}
+							<span className="text-muted-foreground">{` · ${formatBytes(shownDiff.backupBytes)}`}</span>
+						</span>
+					</label>
+				)}
+				{running && (
+					<Note tone="warning" className="shrink-0">
+						{t("modpack.strip.gameRunning")}
+					</Note>
+				)}
 			</div>
-		</AutoHeight>
+			{submitError && (
+				<Note tone="destructive" role="alert" className="shrink-0">
+					{errorText(submitError)}
+				</Note>
+			)}
+			<DialogFooter>
+				<CancelButton blocked={busy} onClick={() => closeModpackDialog("update")}>
+					{t("common.cancel")}
+				</CancelButton>
+				<MainButton
+					id={CONFIRM_ID}
+					icon={RefreshCw}
+					busy={busy}
+					blocked={!canSubmit}
+					onClick={() => void submit()}
+				>
+					{downgrade ? t("modpack.update.confirmDowngrade") : t("modpack.update.confirm")}
+				</MainButton>
+			</DialogFooter>
+		</>
 	);
 }
 
-function ErrorLine({
-	error,
-	onRetry,
-	className,
-}: {
-	error: AppError;
-	onRetry: () => void;
-	className?: string;
-}) {
+function ErrorLine({ error, onRetry }: { error: AppError; onRetry: () => void }) {
 	const { t } = useTranslation();
 	return (
-		<div className={cn("flex items-center gap-2", className)}>
-			<OctagonX className="shrink-0 text-destructive" />
-			<span className="min-w-0 flex-1 text-[13px]/[18px] text-destructive">{errorText(error)}</span>
+		<div className="flex items-center gap-2">
+			<Note tone="destructive" role="alert" className="flex-1">
+				{errorText(error)}
+			</Note>
 			<Button variant="outline" size="sm" onClick={onRetry}>
 				<RotateCcw />
 				{t("common.retry")}
@@ -434,51 +430,51 @@ function DiffSummary({ diff }: { diff: ModpackUpdatePreview | null }) {
 	const [open, setOpen] = useState(false);
 	if (!diff) {
 		return (
-			<div aria-busy className="mt-5 flex gap-5">
-				<Skeleton className="h-4 w-24" />
-				<Skeleton className="h-4 w-24" />
-				<Skeleton className="h-4 w-24" />
+			<div aria-busy className="flex flex-col gap-3">
+				<Skeleton className="h-5 w-72" />
+				<Skeleton className="h-4.5 w-28" />
+				<Skeleton className="h-4.5 w-60" />
 			</div>
 		);
 	}
 	const total = diff.added.length + diff.updated.length + diff.removed.length;
 	return (
 		<>
-			<div className="mt-5 flex flex-wrap gap-x-5 gap-y-1 text-sm tabular-nums">
+			<div className="flex shrink-0 flex-wrap gap-x-5 gap-y-1 text-sm/5">
 				<Count icon={Plus} text={t("modpack.update.added", { count: diff.added.length })} />
 				<Count icon={RefreshCw} text={t("modpack.update.updated", { count: diff.updated.length })} />
 				<Count icon={Minus} text={t("modpack.update.removed", { count: diff.removed.length })} />
 			</div>
 			{total > 0 && (
-				<Collapsible open={open} onOpenChange={setOpen} className="mt-3">
-					<CollapsibleTrigger className="relative -ml-1 flex items-center gap-1 rounded-md border border-transparent px-1 text-[13px]/[18px] font-semibold text-primary-text">
+				<Collapsible open={open} onOpenChange={setOpen} className="flex flex-col">
+					<CollapsibleTrigger className="-ml-2 flex h-7 w-fit shrink-0 items-center gap-1.5 rounded-md px-2 text-[13px]/[18px] text-muted-foreground hover:bg-control hover:text-foreground">
 						<ChevronRight
 							className={cn(
-								"transition-transform duration-(--duration-fast)",
+								"size-4 transition-transform duration-(--duration-fast)",
 								open && "rotate-90",
 							)}
 						/>
 						{t("modpack.update.files")}
 					</CollapsibleTrigger>
 					<CollapsibleContent>
-						<ul className="mt-2 max-h-48 overflow-y-auto rounded-lg bg-muted px-3 py-2 font-mono text-[13px]/6 select-text">
-							<FileLines sign="+" paths={diff.added} />
-							<FileLines sign="↻" paths={diff.updated} />
-							<FileLines sign="−" paths={diff.removed} />
-						</ul>
+						<FadeScroll className="max-h-36 rounded-lg bg-control px-3 font-mono text-xs/6 select-text">
+							<ul className="py-2">
+								<FileLines sign="+" paths={diff.added} />
+								<FileLines sign="↻" paths={diff.updated} />
+								<FileLines sign="−" paths={diff.removed} />
+							</ul>
+						</FadeScroll>
 					</CollapsibleContent>
 				</Collapsible>
 			)}
-			<p className="mt-4 flex items-start gap-1.5 text-[13px]/[18px] text-muted-foreground">
-				<Check className="mt-px shrink-0" />
-				{t("modpack.update.keep", { count: diff.userFiles })}
-			</p>
-			{diff.modifiedOverrides.length > 0 && (
-				<p className="mt-2 flex items-start gap-1.5 text-[13px]/[18px] text-warning">
-					<TriangleAlert className="mt-px shrink-0" />
-					{t("modpack.update.overwrite", { count: diff.modifiedOverrides.length })}
-				</p>
-			)}
+			<div className="flex shrink-0 flex-col gap-1.5">
+				<Note icon={Check}>{t("modpack.update.keep", { count: diff.userFiles })}</Note>
+				{diff.modifiedOverrides.length > 0 && (
+					<Note tone="warning">
+						{t("modpack.update.overwrite", { count: diff.modifiedOverrides.length })}
+					</Note>
+				)}
+			</div>
 		</>
 	);
 }

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { appApi, external } from "@/lib/api";
 import { i18n } from "@/lib/i18n";
 

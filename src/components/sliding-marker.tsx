@@ -8,11 +8,14 @@ export function SlidingMarker({
 	value,
 	className,
 	transition = segmentSpring,
+	radius = 6,
 }: {
 	group: string;
 	value: string;
 	className: string;
 	transition?: Transition;
+	/** Через стиль: только такое скругление motion не искажает, пока плашка меняет ширину. */
+	radius?: number;
 }) {
 	const { reduceMotion } = useAppearance();
 	return (
@@ -21,6 +24,7 @@ export function SlidingMarker({
 			layoutDependency={value}
 			aria-hidden
 			className={className}
+			style={{ borderRadius: radius }}
 			transition={reduceMotion ? { duration: 0 } : transition}
 		/>
 	);

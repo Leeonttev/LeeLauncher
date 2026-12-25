@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -15,15 +15,18 @@ use windows::Win32::Graphics::Gdi::{
 	MonitorFromPoint, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, Interface, w};
+use windows::core::{BOOL, HSTRING, Interface, w};
 
-use crate::app::{App, Event, Spawner};
+use crate::app::{App, Event, Spawner, Step};
+use crate::gate::Gate;
 use crate::gfx::{Canvas, Gfx};
 use crate::sys;
+use crate::text::t;
 use crate::theme::Palette;
 use crate::ui::{Input, Kind, Region, Ui};
 
@@ -44,6 +47,12 @@ struct State {
 	win10: bool,
 	rx: Receiver<Event>,
 	size: (f32, f32),
+	screen: Option<(u8, Step, u8, bool)>,
+	gate: Gate,
+	/// Где курсор, пока он над окном.
+	mouse: Option<(f32, f32)>,
+	/// Windows показывает причину, если компьютер выключают посреди работы.
+	blocking: bool,
 }
 
 thread_local! {
@@ -146,6 +155,10 @@ pub fn run(make: impl FnOnce(Spawner) -> App) -> windows::core::Result<()> {
 				win10: build < 22000,
 				rx,
 				size,
+				screen: None,
+				gate: Gate::default(),
+				mouse: None,
+				blocking: false,
 			})
 		});
 		let hwnd = CreateWindowExW(
@@ -220,6 +233,56 @@ fn hit(s: &State, x: f32, y: f32) -> Option<&Region> {
 	s.regions.iter().rev().find(|r| r.rect.contains(x, y))
 }
 
+/// Что под курсором в последнем кадре.
+fn hover_at(s: &State) -> Option<String> {
+	let (x, y) = s.mouse?;
+	hit(s, x, y)
+		.filter(|r| r.kind == Kind::Press && r.enabled)
+		.map(|r| r.id.clone())
+}
+
+/// Экран сменился: недоделанное нажатие и старые кнопки больше не действуют.
+fn sync_screen(s: &mut State) {
+	let screen = Some(s.app.screen());
+	if screen != s.screen {
+		s.screen = screen;
+		s.gate.changed();
+		s.input.pressed = None;
+		// Кто работает мышью, фокуса не видит, и переставлять нечего.
+		s.input.focus = s.app.default_focus().filter(|_| s.input.focus_visible);
+	}
+}
+
+fn sync_shutdown(hwnd: HWND, s: &mut State) {
+	let writing = s.app.writing();
+	if writing == s.blocking {
+		return;
+	}
+	s.blocking = writing;
+	// SAFETY: окно наше, строка живёт дольше вызова.
+	unsafe {
+		let _ = if writing {
+			let reason = HSTRING::from(t(s.app.lang, "shutdown.reason"));
+			ShutdownBlockReasonCreate(hwnd, &reason)
+		} else {
+			ShutdownBlockReasonDestroy(hwnd)
+		};
+	}
+}
+
+fn double_click_secs() -> f64 {
+	// SAFETY: функция без указателей.
+	unsafe { GetDoubleClickTime() as f64 / 1000.0 }
+}
+
+fn set_hover(hwnd: HWND, s: &mut State, hover: Option<String>) {
+	if hover != s.input.hover {
+		s.input.left = std::mem::replace(&mut s.input.hover, hover);
+		s.input.hover_at = now(s);
+		invalidate(hwnd);
+	}
+}
+
 fn invalidate(hwnd: HWND) {
 	unsafe {
 		let _ = InvalidateRect(Some(hwnd), None, false);
@@ -261,6 +324,8 @@ fn paint(hwnd: HWND, s: &mut State) {
 		target.SetTransform(&windows_numerics::Matrix3x2::identity());
 		let t = now(s);
 		s.app.tick(t);
+		sync_screen(s);
+		sync_shutdown(hwnd, s);
 		let palette = Palette::get(s.dark);
 		let (regions, focusable, animating) = {
 			let mut ui = Ui {
@@ -291,6 +356,11 @@ fn paint(hwnd: HWND, s: &mut State) {
 		}
 		s.focusable = focusable;
 		let _ = EndPaint(hwnd, &ps);
+		let drawn = now(s);
+		s.gate.drawn(drawn);
+		// Кнопка под неподвижным курсором могла смениться.
+		let hover = hover_at(s);
+		set_hover(hwnd, s, hover);
 		if animating || s.app.needs_tick() {
 			SetTimer(Some(hwnd), TIMER, 16, None);
 		} else {
@@ -307,6 +377,8 @@ fn after(hwnd: HWND, s: &mut State) {
 		}
 		return;
 	}
+	sync_screen(s);
+	sync_shutdown(hwnd, s);
 	let size = s.app.size();
 	if size != s.size {
 		s.size = size;
@@ -351,14 +423,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 			}
 		}),
 		WM_MOUSEMOVE => with(|s| {
-			let (x, y) = point(s, lparam);
-			let hover = hit(s, x, y)
-				.filter(|r| r.kind == Kind::Press && r.enabled)
-				.map(|r| r.id.clone());
-			if hover != s.input.hover {
-				s.input.hover = hover;
-				invalidate(hwnd);
-			}
+			s.mouse = Some(point(s, lparam));
+			let hover = hover_at(s);
+			set_hover(hwnd, s, hover);
 			let mut track = TRACKMOUSEEVENT {
 				cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
 				dwFlags: TME_LEAVE,
@@ -371,14 +438,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 			LRESULT(0)
 		}),
 		WM_MOUSELEAVE | WM_NCMOUSEMOVE => with(|s| {
-			if s.input.hover.take().is_some() {
-				invalidate(hwnd);
-			}
+			s.mouse = None;
+			set_hover(hwnd, s, None);
 			LRESULT(0)
 		})
 		.filter(|_| msg == WM_MOUSELEAVE),
 		WM_LBUTTONDOWN => with(|s| {
-			s.input.pressed = s.input.hover.clone();
+			s.mouse = Some(point(s, lparam));
+			let hover = hover_at(s);
+			set_hover(hwnd, s, hover);
+			let t = now(s);
+			let ok = s.gate.press(t, s.mouse, double_click_secs());
+			s.input.pressed = s.input.hover.clone().filter(|_| ok);
 			s.input.focus_visible = false;
 			unsafe { SetCapture(hwnd) };
 			invalidate(hwnd);
@@ -388,6 +459,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 			unsafe {
 				let _ = ReleaseCapture();
 			}
+			s.mouse = Some(point(s, lparam));
+			let hover = hover_at(s);
+			set_hover(hwnd, s, hover);
 			let pressed = s.input.pressed.take();
 			if let Some(id) = pressed.filter(|p| s.input.hover.as_ref() == Some(p)) {
 				s.input.focus = Some(id.clone());
@@ -409,9 +483,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 							.focus
 							.as_ref()
 							.and_then(|f| s.focusable.iter().position(|x| x == f));
+						// Первое нажатие показывает, где фокус, следующие его двигают.
+						let first = s
+							.app
+							.default_focus()
+							.and_then(|f| s.focusable.iter().position(|x| *x == f));
 						let next = match (i, shift) {
-							(None, false) => 0,
-							(None, true) => n - 1,
+							(None, false) => first.unwrap_or(0),
+							(None, true) => first.unwrap_or(n - 1),
 							(Some(i), false) => (i + 1) % n,
 							(Some(i), true) => (i + n - 1) % n,
 						};
@@ -419,15 +498,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 					}
 				}
 				VK_RETURN | VK_SPACE => {
+					// Удержанная клавиша не должна проскочить экраны.
+					let held = lparam.0 & (1 << 30) != 0;
+					let t = now(s);
 					let focus = s.input.focus.clone().filter(|_| s.input.focus_visible);
-					match focus {
-						Some(id) => activate(hwnd, s, &id),
-						None if key == VK_RETURN => s.app.default_action(),
-						None => {}
+					if !held && s.gate.press(t, None, double_click_secs()) {
+						match focus {
+							Some(id) => activate(hwnd, s, &id),
+							None if key == VK_RETURN => s.app.default_action(),
+							None => {}
+						}
 					}
 				}
 				VK_ESCAPE => s.app.escape(),
 				VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+					if key == VK_UP {
+						s.app.scroll(-18.0);
+					} else if key == VK_DOWN {
+						s.app.scroll(18.0);
+					}
 					if let Some(f) = s.input.focus.clone()
 						&& let Some(next) = s.app.arrow(&f, matches!(key, VK_RIGHT | VK_DOWN))
 					{
@@ -438,6 +527,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 				_ => {}
 			}
 			after(hwnd, s);
+			LRESULT(0)
+		}),
+		WM_MOUSEWHEEL => with(|s| {
+			let delta = ((wparam.0 >> 16) & 0xffff) as i16 as f32;
+			s.app.scroll(-delta / 120.0 * 54.0);
+			invalidate(hwnd);
 			LRESULT(0)
 		}),
 		WM_TIMER => with(|s| {
@@ -498,6 +593,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 				s.app.escape();
 			}
 			after(hwnd, s);
+			LRESULT(0)
+		}),
+		WM_QUERYENDSESSION => with(|s| LRESULT(!s.app.writing() as isize)),
+		WM_ENDSESSION => with(|s| {
+			if wparam.0 != 0 {
+				let State { app, rx, .. } = s;
+				let until = Instant::now() + Duration::from_secs(4);
+				app.end_session(|| {
+					rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+						.ok()
+				});
+			}
 			LRESULT(0)
 		}),
 		WM_DESTROY => {

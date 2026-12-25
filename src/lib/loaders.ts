@@ -1,4 +1,4 @@
-import type { Instance, LoaderKind } from "@/lib/api";
+import type { Instance, LoaderKind, ProjectHit } from "@/lib/api";
 
 export const LOADER_NAMES: Record<LoaderKind, string> = {
 	vanilla: "Vanilla",
@@ -21,6 +21,12 @@ function parseRelease(id: string): number[] | null {
 	const match = /^1\.(\d+)(?:\.(\d+))?$/.exec(id);
 	if (!match) return null;
 	return [Number(match[1]), Number(match[2] ?? 0)];
+}
+
+/** «26.2 Fabric» — для чего ищем версию. */
+export function targetLabel(instance: Instance): string {
+	const { kind } = instance.loader;
+	return kind === "vanilla" ? instance.gameVersion : `${instance.gameVersion} ${LOADER_NAMES[kind]}`;
 }
 
 /** Снапшоты и непонятные id — `null`: точный номер знает ядро после установки. */
@@ -54,4 +60,17 @@ export function compareGameVersions(a: string, b: string): number {
 	if (ra) return -1;
 	if (rb) return 1;
 	return b.localeCompare(a);
+}
+
+const PLAIN_RELEASE = /^\d+\.\d+(\.\d+)?$/;
+
+/** Поиск не отдаёт новейшую версию модпака, берём новейший релиз игры и загрузчик из списков проекта. */
+export function modpackTarget(hit: Pick<ProjectHit, "gameVersions" | "loaders">): string | null {
+	const releases = hit.gameVersions.filter((v) => PLAIN_RELEASE.test(v));
+	const game = [...(releases.length ? releases : hit.gameVersions)].sort(compareGameVersions)[0];
+	const loader = hit.loaders.find(
+		(l): l is keyof typeof LOADER_NAMES => l in LOADER_NAMES && l !== "vanilla",
+	);
+	const parts = [game, loader ? LOADER_NAMES[loader] : null].filter(Boolean);
+	return parts.length ? parts.join(" · ") : null;
 }

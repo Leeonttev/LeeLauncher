@@ -8,8 +8,10 @@ pub mod launchers;
 #[cfg(test)]
 mod live_tests;
 pub mod mrpack;
+pub mod pending;
+pub mod tmp_log;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -104,11 +106,36 @@ pub enum PackRequest {
 		include: Vec<launchers::Category>,
 	},
 	Export {
-		name: String,
-		version: String,
-		include: Vec<launchers::Category>,
+		options: export::ExportOptions,
 		path: PathBuf,
 	},
+	/// После предупреждений: те же параметры, но только файлы `only`.
+	Repair {
+		request: Box<PackRequest>,
+		only: BTreeSet<String>,
+	},
+}
+
+impl PackRequest {
+	/// Что повторить после задачи, у которой не получились файлы `failed` (`None` — задача
+	/// предупреждений не оставила), и какие файлы трогать (`None` — все).
+	pub fn for_retry(self, failed: Option<BTreeSet<String>>) -> (Self, Option<BTreeSet<String>>) {
+		match (self, failed) {
+			(Self::Repair { request, only }, failed) => (*request, Some(failed.unwrap_or(only))),
+			(request @ Self::Export { .. }, _) => (request, None),
+			(request, failed) => (request, failed),
+		}
+	}
+
+	pub fn limited(self, only: Option<&BTreeSet<String>>) -> Self {
+		match only {
+			Some(only) => Self::Repair {
+				request: Box::new(self),
+				only: only.clone(),
+			},
+			None => self,
+		}
+	}
 }
 
 /// Версия игры и загрузчик модпака.
@@ -170,6 +197,16 @@ pub fn mark_from_modpack(instance_dir: &Path, items: &mut [ContentItem]) {
 #[derive(Default)]
 pub struct PackCache {
 	items: std::sync::Mutex<HashMap<String, install::Prepared>>,
+	/// В порядке `modpack_inspect`, последний — в конце.
+	picked: std::sync::Mutex<Vec<Picked>>,
+}
+
+/// Модпак, который выбрал человек.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picked {
+	pub token: String,
+	/// Каталог и версия, если архив опознан.
+	pub version: Option<(PackOrigin, Option<String>)>,
 }
 
 impl PackCache {
@@ -181,6 +218,23 @@ impl PackCache {
 
 	pub fn get(&self, token: &str) -> Option<install::Prepared> {
 		self.items.lock().ok()?.get(token).cloned()
+	}
+
+	/// Модпак выбрал человек.
+	pub fn pick(&self, prepared: &install::Prepared) {
+		let link = &prepared.link;
+		if let Ok(mut picked) = self.picked.lock() {
+			picked.retain(|p| p.token != prepared.token);
+			picked.push(Picked {
+				token: prepared.token.clone(),
+				version: (link.source != PackOrigin::File)
+					.then(|| (link.source, link.version_id.clone())),
+			});
+		}
+	}
+
+	pub fn picked(&self) -> Vec<Picked> {
+		self.picked.lock().map(|p| p.clone()).unwrap_or_default()
 	}
 }
 
@@ -294,6 +348,7 @@ fn cleanup_at(packs_dir: &Path, instances_dir: &Path, now: std::time::SystemTime
 		Ok(()) => removed += 1,
 		Err(err) => log::warn!("не удалось дочистить {}: {err}", path.display()),
 	};
+	let waiting = pending::waiting_archives(instances_dir);
 	if let Ok(entries) = std::fs::read_dir(packs_dir) {
 		for entry in entries.flatten() {
 			let path = entry.path();
@@ -302,7 +357,13 @@ fn cleanup_at(packs_dir: &Path, instances_dir: &Path, now: std::time::SystemTime
 			}
 			let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
 			let stale = (name.ends_with(install::TMP_SUFFIX) && older_than(&path, TMP_AGE, now))
-				|| (name.ends_with(".mrpack") && older_than(&path, ARCHIVE_AGE, now));
+				|| (name
+					.strip_suffix(".mrpack")
+					.is_some_and(|sha1| match &waiting {
+						Some(list) => !list.iter().any(|t| t == sha1),
+						None => false,
+					})
+					&& older_than(&path, ARCHIVE_AGE, now));
 			if stale {
 				remove(&path);
 			}
@@ -373,6 +434,41 @@ mod tests {
 		let much_later = now + std::time::Duration::from_secs(8 * 24 * 60 * 60);
 		assert_eq!(cleanup_at(&packs, &instances, much_later), 1);
 		assert!(!archive.exists() && other.exists() && config.exists());
+	}
+
+	#[test]
+	fn cleanup_keeps_awaited_archives() {
+		let dir = tempfile::tempdir().unwrap();
+		let packs = dir.path().join("packs");
+		let inst = dir.path().join("instances/abc");
+		std::fs::create_dir_all(&packs).unwrap();
+		std::fs::create_dir_all(&inst).unwrap();
+		let token = "a".repeat(40);
+		let awaited = packs.join(format!("{token}.mrpack"));
+		let other = packs.join(format!("{}.mrpack", "b".repeat(40)));
+		std::fs::write(&awaited, b"x").unwrap();
+		std::fs::write(&other, b"x").unwrap();
+		let work = pending::PendingWork::Install {
+			token,
+			link: ModpackLink {
+				source: PackOrigin::File,
+				project_id: None,
+				version_id: None,
+				title: "Pack".into(),
+				version_number: "1".into(),
+				icon_url: None,
+				installed_at: 0,
+			},
+			optional: Vec::new(),
+		};
+		pending::save(&inst, &work).unwrap();
+		let later = std::time::SystemTime::now() + ARCHIVE_AGE * 5;
+		let instances = dir.path().join("instances");
+		assert_eq!(cleanup_at(&packs, &instances, later), 1);
+		assert!(awaited.exists() && !other.exists());
+		pending::clear(&inst).unwrap();
+		assert_eq!(cleanup_at(&packs, &instances, later), 1);
+		assert!(!awaited.exists());
 	}
 
 	#[test]

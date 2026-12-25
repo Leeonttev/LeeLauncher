@@ -10,10 +10,6 @@ export const stretchedLink =
 export const linkFocusRing =
 	"transition-[border-color,background-color] duration-(--duration-fast) ease-out has-[button[data-link]:focus-visible]:outline-2 has-[button[data-link]:focus-visible]:outline-offset-2 has-[button[data-link]:focus-visible]:outline-ring";
 
-/** Ссылка лежит не в обложке, а рядом, внутри общего `group`. */
-export const coverFocusRing =
-	"group-has-[button[data-link]:focus-visible]:outline-2 group-has-[button[data-link]:focus-visible]:outline-offset-2 group-has-[button[data-link]:focus-visible]:outline-ring";
-
 export function onLinkKeyDown(instance: Instance, status: InstanceStatus) {
 	return (event: KeyboardEvent<HTMLButtonElement>) => {
 		if (isDeleteKey(event) && !isBusy(status)) {

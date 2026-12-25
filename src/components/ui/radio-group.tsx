@@ -17,7 +17,7 @@ function RadioGroupItem({ className, ...props }: React.ComponentProps<typeof Rad
 		<RadioGroupPrimitive.Item
 			data-slot="radio-group-item"
 			className={cn(
-				"relative aspect-square size-[18px] shrink-0 rounded-full border border-input bg-field transition-[border-color,border-width] duration-(--duration-fast) disabled:cursor-not-allowed disabled:opacity-50 aria-checked:border-[5px] aria-checked:border-primary aria-invalid:border-destructive",
+				"relative aspect-square size-[18px] shrink-0 rounded-sm border border-control-strong transition-[background-color,border-color] duration-(--duration-fast) after:absolute after:inset-1 after:rounded-[2.5px] after:bg-primary-foreground after:opacity-0 disabled:cursor-not-allowed disabled:opacity-45 aria-checked:border-primary aria-checked:bg-primary aria-checked:after:opacity-100 aria-invalid:border-destructive",
 				className,
 			)}
 			{...props}

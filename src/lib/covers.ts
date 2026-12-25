@@ -45,6 +45,21 @@ export function coverUrls(scene: InstanceCover, variant: CoverVariant): Layers {
 	return URLS[scene][variant];
 }
 
+/** Цвет верхнего ряда сцены: им продолжается небо, когда квадрат выше картинки. */
+export const COVER_SKY: Record<InstanceCover, string> = {
+	castle: "#141a4a",
+	caves: "#2a1f50",
+	cosmos: "#0d0826",
+	desert: "#ff8a5a",
+	forest: "#2d5a6e",
+	meadow: "#6ec0ff",
+	ocean: "#22aee6",
+	peaks: "#4f9fe6",
+	sakura: "#8a7bd8",
+	village: "#5aaef0",
+	volcano: "#2a1028",
+};
+
 export function isCover(value: unknown): value is InstanceCover {
 	return INSTANCE_COVERS.includes(value as InstanceCover);
 }
@@ -109,11 +124,6 @@ export function coverArt(instance: CoverSource): CoverArt {
 	if (instance.coverMode === "modpack" && instance.modpackCover)
 		return customArt({ ...instance.modpackCover, view: "icon" }, scene);
 	return { kind: "scene", scene };
-}
-
-/** Своя картинка или иконка модпака: им нужно затемнение сильнее, чем у сцен. */
-export function isPicture(art: CoverArt): boolean {
-	return art.kind !== "scene";
 }
 
 /** Ключ для crossfade: смена картинки — новый ключ. */

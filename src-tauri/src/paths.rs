@@ -65,6 +65,11 @@ impl Layout {
 		self.root.join("running.json")
 	}
 
+	/// Временные файлы экспорта, которые сейчас пишутся.
+	pub fn export_tmp_file(&self) -> PathBuf {
+		self.root.join("export-tmp.json")
+	}
+
 	pub fn settings_file(&self) -> PathBuf {
 		self.root.join("settings.json")
 	}

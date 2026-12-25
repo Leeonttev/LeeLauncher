@@ -2,6 +2,7 @@
 //! Офлайн-аккаунтам раздел закрыт.
 
 pub mod commands;
+pub mod heads;
 mod library;
 mod mojang;
 mod png;
@@ -1655,7 +1656,7 @@ mod tests {
 	const CAPE_A: &str = "11111111-2222-3333-4444-555555555555";
 	const CAPE_B: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
-	/// Ответ Mojang по образцу Wiki и `D:\www\Chunk`.
+	/// Ответ Mojang по образцу из Minecraft Wiki.
 	fn profile_json(key: &str, variant: &str, active_cape: Option<&str>) -> String {
 		let cape = |id: &str, name: &str| {
 			let state = if active_cape == Some(id) {

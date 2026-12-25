@@ -2,6 +2,64 @@
 
 Раздел `## X.Y.Z — ГГГГ-ММ-ДД` попадает в релиз, на экран обновления и на страницу «Что нового» в лаунчере (версии не новее установленной). Дату пишут при выпуске версии: без неё релиз не соберётся. Внутри раздела — блоки `<!-- ru -->` и `<!-- en -->`, в каждом по желанию первая фраза о главном и группы `### Новое` / `### Улучшено` / `### Исправлено` (`### New` / `### Improved` / `### Fixed`). Старые разделы без даты и групп читаются как раньше.
 
+## 1.0.0 — 2026-12-26
+
+<!-- ru -->
+
+Большая версия 1.0: полностью новый дизайн, новая Главная с новостями Minecraft и экспорт сборок
+
+### Новое
+
+- Весь лаунчер переделан: Главная, сборки, каталог, скины, настройки и все окна теперь выглядят по-новому
+- На Главной — последние миры, ваши сборки рядом и новости Minecraft
+- При первом запуске лаунчер по шагам поможет выбрать язык и тему, добавить аккаунт и поставить первую сборку
+- Сборку можно сохранить в файл .mrpack и поделиться ей с друзьями
+- «Написать автору»: расскажите об ошибке или идее прямо из лаунчера
+- «Поддержать автора» — для тех, кто хочет помочь лаунчеру
+- Загрузочный экран при запуске
+- Зимой в лаунчере идёт снег. Его можно выключить в настройках: «Зимнее оформление»
+
+### Улучшено
+
+- Прерванную установку модпака можно продолжить: то, что уже скачалось, не качается заново
+- «Другая версия» мода открывается сразу в сборке, без перехода в каталог
+- Датапак можно поставить в несколько миров, и в каждом может быть своя версия
+- Если сборку, мир, мод, скриншот или скин можно удалить только насовсем, лаунчер сначала спросит
+- Головы аккаунтов появляются быстрее и показывают настоящий скин
+- Установщик тоже выглядит по-новому, а если установка сорвётся, вернёт прежнюю версию
+
+### Исправлено
+
+- Если обновление мода оборвётся, старая версия не потеряется
+
+<!-- en -->
+
+The big 1.0 release: a completely new design, a new Home with Minecraft news, and instance export
+
+### New
+
+- The whole launcher has been redesigned: Home, instances, the catalog, skins, settings and every dialog
+- Home now shows your recent worlds, your instances side by side and Minecraft news
+- On first launch, the launcher walks you through picking a language and theme, adding an account and installing your first instance
+- You can save an instance to an .mrpack file and share it with friends
+- Contact the author: report a problem or suggest an idea right from the launcher
+- Support the author, if you'd like to help the launcher
+- A loading screen at startup
+- It snows in the launcher during winter. You can turn it off in Settings: Winter look
+
+### Improved
+
+- An interrupted modpack installation can be continued without downloading the same files again
+- Another version of a mod now opens right in the instance, without going to the catalog
+- A data pack can be installed in several worlds, with its own version in each
+- If an instance, world, mod, screenshot or skin can only be deleted permanently, the launcher asks first
+- Account heads load faster and show the real skin
+- The installer has a new look too, and brings the previous version back if something goes wrong
+
+### Fixed
+
+- If a mod update is interrupted, the old version is no longer lost
+
 ## 0.3.0 — 2026-12-03
 
 <!-- ru -->

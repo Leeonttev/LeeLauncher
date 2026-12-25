@@ -659,6 +659,13 @@ async fn begin_with(
 			id.to_owned(),
 		));
 	}
+	// Без файлов модпака сборка стала бы «установленной» неполной.
+	if crate::modpacks::pending::exists(&l.layout.instance_dir(id)) {
+		return Err(AppError::coded(
+			crate::error::ErrorCode::NotInstalled,
+			crate::modpacks::pending::NOT_FINISHED,
+		));
+	}
 	let cancel = l.instances.begin_task(id)?;
 	let task_id = l.downloads.begin(
 		Target::Instance {

@@ -1,354 +1,303 @@
-import {
-	ArrowLeft,
-	Check,
-	ChevronDown,
-	ChevronUp,
-	History,
-	Sparkles,
-	TrendingUp,
-	Wrench,
-	type LucideIcon,
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, History } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { AutoHeight } from "@/components/auto-height";
-import { CenteredState } from "@/components/centered-state";
-import { MarkdownView } from "@/components/markdown";
-import { UpdateCheckButton, UpdateCheckStatus } from "@/components/updates/update-check";
+import { FadeScroll } from "@/components/fade-scroll";
+import { ReleaseNotes } from "@/components/updates/release-notes";
+import { UpdateCheckStatus } from "@/components/updates/update-check";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAppVersion } from "@/hooks/use-app-version";
-import { APP_NAME } from "@/lib/app-info";
-import {
-	changeCount,
-	changelogDate,
-	changelogUpTo,
-	parseNotes,
-	type ChangeGroup,
-	type ChangeGroupKind,
-	type ChangelogEntry,
-	type ParsedNotes,
-} from "@/lib/changelog";
+import { useMainSize } from "@/hooks/use-main-size";
+import { useAppearance } from "@/lib/appearance";
+import { changelogDate, changelogUpTo, parseNotes, type ChangelogEntry } from "@/lib/changelog";
 import { formatLongDate } from "@/lib/format";
-import { navigate, settingsPath } from "@/lib/router";
-import { isUnseenVersion, markWhatsNewSeen, useWhatsNew } from "@/lib/whats-new";
+import { ariaBackShortcut } from "@/lib/platform";
+import { goBack } from "@/lib/router";
+import { settingsLayout, type SettingsLayout } from "@/lib/settings-layout";
 import { cn } from "@/lib/utils";
+import { isUnseenVersion, markWhatsNewSeen, useWhatsNew } from "@/lib/whats-new";
+import { CheckUpdatesButton } from "@/pages/settings/launcher-block";
 
-/** Больше стольких версий — ранние прячутся под одну кнопку. */
-const FOLD_AFTER = 15;
-const SHOWN_BEFORE_FOLD = 10;
+/** Клавиши, которыми человек сам листает ленту. */
+const SCROLL_KEYS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
 
-const GROUP_ICONS: Record<ChangeGroupKind, LucideIcon> = {
-	new: Sparkles,
-	improved: TrendingUp,
-	fixed: Wrench,
-};
+const headingId = (version: string) => `whats-new-${version}`;
 
-const GRID = "@[840px]/wn:grid-cols-[176px_minmax(0,720px)]";
-
-function rowId(version: string) {
-	return `whats-new-row-${version}`;
+/** Год — только если он не нынешний. */
+function useShortDate() {
+	const { i18n } = useTranslation();
+	return (value: string | null) => {
+		const date = changelogDate(value);
+		if (!date) return null;
+		if (date.getFullYear() !== new Date().getFullYear()) return formatLongDate(date);
+		return new Intl.DateTimeFormat(i18n.language, { day: "numeric", month: "long" }).format(date);
+	};
 }
 
-function collapseId(version: string) {
-	return `whats-new-collapse-${version}`;
-}
-
-function Group({ group, first }: { group: ChangeGroup; first: boolean }) {
-	const { t } = useTranslation();
-	const Icon = group.kind ? GROUP_ICONS[group.kind] : null;
-	const title = group.kind ? t(`whatsNew.groups.${group.kind}`) : group.title;
-	return (
-		<div className={first ? undefined : "mt-6"}>
-			{title && (
-				<h3 className="mb-2.5 flex items-center gap-1.5 text-[13px]/[18px] font-semibold text-muted-foreground">
-					{Icon && <Icon className="size-3.5 text-primary-text" aria-hidden />}
-					{title}
-				</h3>
-			)}
-			<ul className="space-y-1.5">
-				{group.items.map((item, index) => (
-					<li key={index} className="flex max-w-[68ch] gap-2.5">
-						<span
-							aria-hidden
-							className="mt-[9px] size-[5px] shrink-0 rounded-full bg-muted-foreground"
-						/>
-						<MarkdownView source={item} className="md-compact min-w-0 flex-1 select-text" />
-					</li>
-				))}
-			</ul>
-		</div>
-	);
-}
-
-function Body({ parsed }: { parsed: ParsedNotes }) {
-	return (
-		<div className="min-w-0">
-			{parsed.lead && (
-				<p className="max-w-[60ch] text-lg/6 font-semibold tracking-[-0.01em] text-balance select-text">
-					{parsed.lead}
-				</p>
-			)}
-			{parsed.groups.length > 0 && (
-				<div className={parsed.lead ? "mt-5" : undefined}>
-					{parsed.groups.map((group, index) => (
-						<Group key={index} group={group} first={index === 0} />
-					))}
-				</div>
-			)}
-		</div>
-	);
-}
-
-type VersionProps = {
+function Release({
+	entry,
+	isNew,
+	isCurrent,
+	columns,
+}: {
 	entry: ChangelogEntry;
 	isNew: boolean;
 	isCurrent: boolean;
-	expanded: boolean;
-	/** Раскрыли щелчком: можно свернуть обратно. */
-	collapsible: boolean;
-	onToggle: () => void;
-};
-
-function Version({ entry, isNew, isCurrent, expanded, collapsible, onToggle }: VersionProps) {
+	columns: number;
+}) {
 	const { t, i18n } = useTranslation();
+	const shortDate = useShortDate();
 	const parsed = useMemo(() => parseNotes(entry.notes, i18n.language), [entry.notes, i18n.language]);
-	const date = changelogDate(entry.date);
-	const dateText = date ? formatLongDate(date) : null;
-	const count = changeCount(parsed);
-	const summary = parsed.lead ?? parsed.groups[0]?.items[0] ?? "";
-
+	const date = shortDate(entry.date);
 	return (
-		<li className="border-t border-border">
-			<AutoHeight clip>
-				{expanded ? (
-					<div className={cn("grid gap-x-10 gap-y-4 py-7", GRID)}>
-						<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 @[840px]/wn:sticky @[840px]/wn:top-6 @[840px]/wn:flex-col @[840px]/wn:items-start @[840px]/wn:gap-0 @[840px]/wn:self-start">
-							<h2 className="text-[22px]/7 font-semibold tracking-[-0.015em] tabular-nums">
-								{entry.version}
-							</h2>
-							{dateText && (
-								<p className="text-[13px]/[18px] text-muted-foreground @[840px]/wn:mt-0.5">
-									{dateText}
-								</p>
-							)}
-							{(isNew || isCurrent) && (
-								<div className="flex flex-wrap gap-1.5 @[840px]/wn:mt-3">
-									{isNew && (
-										<Badge>
-											<Sparkles />
-											{t("whatsNew.badgeNew")}
-										</Badge>
-									)}
-									{isCurrent && (
-										<Badge variant="secondary">
-											<Check />
-											{t("whatsNew.badgeCurrent")}
-										</Badge>
-									)}
-								</div>
-							)}
-							{collapsible && (
-								<Button
-									id={collapseId(entry.version)}
-									variant="ghost"
-									size="xs"
-									aria-expanded
-									className="-ml-2.5 @[840px]/wn:mt-2"
-									onClick={onToggle}
-								>
-									{t("whatsNew.collapse")}
-									<ChevronUp />
-								</Button>
-							)}
-						</div>
-						<Body parsed={parsed} />
-					</div>
-				) : (
-					<button
-						id={rowId(entry.version)}
-						type="button"
-						aria-expanded={false}
-						onClick={onToggle}
-						className={cn(
-							"group -mx-3 grid w-[calc(100%+1.5rem)] items-center gap-x-10 gap-y-1 rounded-lg px-3 py-4 text-left transition-colors duration-(--duration-fast) ease-out hover:bg-accent/50",
-							GRID,
-						)}
-					>
-						<span className="flex flex-wrap items-baseline gap-x-3 @[840px]/wn:flex-col @[840px]/wn:gap-0">
-							<span className="text-base/[22px] font-semibold tabular-nums">
-								{entry.version}
-							</span>
-							{dateText && (
-								<span className="text-[13px]/[18px] text-muted-foreground">{dateText}</span>
-							)}
-						</span>
-						<span className="flex min-w-0 items-center gap-4">
-							<span className="min-w-0 flex-1">
-								<span className="block truncate text-sm/5 font-medium">{summary}</span>
-								<span className="block text-[13px]/[18px] text-muted-foreground">
-									{t("whatsNew.changes", { count })}
-								</span>
-							</span>
-							<ChevronDown
-								aria-hidden
-								className="shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
-							/>
-						</span>
-					</button>
-				)}
-			</AutoHeight>
-		</li>
+		<article data-version={entry.version} aria-labelledby={headingId(entry.version)}>
+			<div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+				<h2
+					id={headingId(entry.version)}
+					tabIndex={-1}
+					className="text-[22px]/7 font-semibold tracking-[-0.015em] outline-none"
+				>
+					{entry.version}
+				</h2>
+				{date && <span className="text-sm/5 text-muted-foreground">{date}</span>}
+				{isNew && <Badge>{t("whatsNew.badgeNew")}</Badge>}
+				{isCurrent && <Badge variant="secondary">{t("whatsNew.badgeCurrent")}</Badge>}
+			</div>
+			<ReleaseNotes parsed={parsed} columns={columns} />
+		</article>
 	);
 }
 
-export function WhatsNewPage() {
+function Versions({
+	entries,
+	active,
+	item,
+	isNew,
+	onSelect,
+}: {
+	entries: ChangelogEntry[];
+	active: string;
+	item: number;
+	isNew: (entry: ChangelogEntry) => boolean;
+	onSelect: (version: string, focusHeading: boolean) => void;
+}) {
 	const { t } = useTranslation();
+	const shortDate = useShortDate();
+
+	const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+		if (event.altKey || event.ctrlKey || event.metaKey) return;
+		const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+		const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+		if (at === -1) return;
+		let next: number;
+		if (event.key === "ArrowDown") next = Math.min(buttons.length - 1, at + 1);
+		else if (event.key === "ArrowUp") next = Math.max(0, at - 1);
+		else if (event.key === "Home") next = 0;
+		else if (event.key === "End") next = buttons.length - 1;
+		else return;
+		event.preventDefault();
+		if (next === at) return;
+		buttons[next].focus();
+		onSelect(entries[next].version, false);
+	};
+
+	return (
+		<nav aria-label={t("whatsNew.versions")} onKeyDown={onKeyDown}>
+			{entries.map((entry) => {
+				const current = entry.version === active;
+				const fresh = isNew(entry);
+				return (
+					<button
+						key={entry.version}
+						type="button"
+						tabIndex={current ? 0 : -1}
+						aria-current={current ? "true" : undefined}
+						aria-label={fresh ? t("whatsNew.versionNew", { version: entry.version }) : undefined}
+						onClick={() => onSelect(entry.version, true)}
+						className="row-plate flex w-full items-center gap-2 px-2.5 text-left text-sm font-medium [--row-gap:1px] aria-[current]:font-semibold"
+						style={{ height: item }}
+					>
+						{entry.version}
+						{fresh && <span aria-hidden className="size-2 rounded-[3px] bg-primary" />}
+						<span className="min-w-0 flex-1 truncate text-right text-[13px] font-normal text-muted-foreground">
+							{shortDate(entry.date)}
+						</span>
+					</button>
+				);
+			})}
+		</nav>
+	);
+}
+
+function WhatsNewScreen({ layout }: { layout: SettingsLayout }) {
+	const { t } = useTranslation();
+	const { reduceMotion } = useAppearance();
 	const version = useAppVersion();
 	const current = version.status === "ready" ? version.version : null;
 	const { seen } = useWhatsNew();
 	// Пометки «Новое» — по тому, что было просмотрено до входа: пока страница открыта, они не пропадают.
 	const [seenAtOpen] = useState(seen);
-	const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
-	const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
-	const [showEarly, setShowEarly] = useState(false);
-	const pendingFocus = useRef<string | null>(null);
+	const [active, setActive] = useState<string | null>(null);
+	const feedRef = useRef<HTMLDivElement>(null);
+	/** Версия, выбранная в списке: отметка на ней, пока ленту не прокрутит сам человек. */
+	const chosen = useRef<string | null>(null);
+	const byHand = useRef(false);
+	const loading = version.status === "loading";
+	const narrow = layout.size === "s";
 
 	useEffect(() => () => markWhatsNewSeen(), []);
 
-	const entries = useMemo(
-		() => (version.status === "loading" ? [] : changelogUpTo(current)),
-		[version.status, current],
-	);
+	const entries = useMemo(() => (loading ? [] : changelogUpTo(current)), [loading, current]);
 	const isNew = (entry: ChangelogEntry) => isUnseenVersion(entry.version, seenAtOpen, current);
-	const newCount = entries.filter(isNew).length;
-	const folded = entries.length > FOLD_AFTER && !showEarly;
-	const visible = folded ? entries.slice(0, SHOWN_BEFORE_FOLD) : entries;
+	const shown = entries.find((entry) => entry.version === active)?.version ?? entries[0]?.version ?? "";
 
-	const openByDefault = (entry: ChangelogEntry, index: number) =>
-		current ? entry.version === current || isNew(entry) : index === 0;
+	const feed = layout.main.width - (narrow ? 32 : 48);
+	const columns = feed < 800 ? 1 : feed < 1700 ? 2 : 3;
 
-	useEffect(() => {
-		const id = pendingFocus.current;
-		if (!id) return;
-		pendingFocus.current = null;
-		document.getElementById(id)?.focus();
-	});
+	const scrollToVersion = (next: string, behavior: ScrollBehavior) => {
+		const pane = feedRef.current;
+		const release = pane?.querySelector<HTMLElement>(`[data-version="${next}"]`);
+		if (!pane || !release) return false;
+		pane.scrollTo({ top: release.offsetTop - 16, behavior });
+		return true;
+	};
 
-	const toggle = (entry: ChangelogEntry, expanded: boolean) => {
-		const { version: v } = entry;
-		pendingFocus.current = expanded ? rowId(v) : collapseId(v);
-		if (expanded) {
-			setOpened((prev) => without(prev, v));
-			setClosed((prev) => new Set(prev).add(v));
-		} else {
-			setClosed((prev) => without(prev, v));
-			setOpened((prev) => new Set(prev).add(v));
-		}
+	// Другой размер — другая разбивка на строки: выбранная версия снова встаёт наверх.
+	useLayoutEffect(() => {
+		byHand.current = false;
+		if (chosen.current) scrollToVersion(chosen.current, "instant");
+	}, [layout.main.width, layout.height]);
+
+	const select = (next: string, focusHeading: boolean) => {
+		if (!scrollToVersion(next, reduceMotion ? "instant" : "smooth")) return;
+		setActive(next);
+		chosen.current = next;
+		byHand.current = false;
+		if (focusHeading) document.getElementById(headingId(next))?.focus({ preventScroll: true });
+	};
+
+	const follow = () => {
+		const pane = feedRef.current;
+		if (!pane || (chosen.current && !byHand.current)) return;
+		chosen.current = null;
+		const releases = Array.from(pane.querySelectorAll<HTMLElement>("[data-version]"));
+		const atEnd = pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+		const at = atEnd
+			? releases.at(-1)
+			: releases
+					.filter((release) => release.offsetTop <= pane.scrollTop + pane.clientHeight / 4)
+					.at(-1);
+		setActive((at ?? releases[0])?.dataset.version ?? null);
+	};
+
+	const takeOver = () => {
+		byHand.current = true;
 	};
 
 	return (
-		<div className="@container/wn px-10 pt-5 pb-10">
-			<Button variant="ghost" size="sm" className="-ml-3" onClick={() => navigate(settingsPath())}>
-				<ArrowLeft />
-				{t("nav.settings")}
-			</Button>
-			<div className="mt-1.5 flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
-				<div className="min-w-0">
-					<h1 className="text-[28px]/[34px] font-semibold tracking-[-0.025em]">
-						{t("whatsNew.title")}
-					</h1>
-					<p className="mt-1 text-[13px]/[18px] text-muted-foreground">
-						{t("whatsNew.description")}
-					</p>
+		<>
+			<div
+				className="absolute top-0 left-0 flex flex-col rounded-2xl bg-panel select-none"
+				style={{ width: layout.side, height: layout.height, padding: layout.padding }}
+			>
+				<Button
+					variant="ghost"
+					size="xs"
+					aria-keyshortcuts={ariaBackShortcut}
+					className="shrink-0 self-start px-1.5 font-normal"
+					onClick={() => goBack("/settings")}
+				>
+					<ChevronLeft />
+					{t("nav.settings")}
+				</Button>
+				<h1
+					className={cn(
+						"flex shrink-0 items-center px-2.5 font-semibold tracking-[-0.02em]",
+						narrow ? "text-xl" : "text-[22px]",
+					)}
+					style={{ height: layout.title }}
+				>
+					{t("whatsNew.title")}
+				</h1>
+				<FadeScroll className="min-h-0 flex-1">
+					{loading ? (
+						Array.from({ length: 4 }, (_, i) => (
+							<div key={i} className="flex items-center px-2.5" style={{ height: layout.item }}>
+								<Skeleton className="h-3.5 w-full" />
+							</div>
+						))
+					) : (
+						<Versions
+							entries={entries}
+							active={shown}
+							item={layout.item}
+							isNew={isNew}
+							onSelect={select}
+						/>
+					)}
+				</FadeScroll>
+				<div className="shrink-0 px-2.5 pt-3 pb-2">
+					{!loading && !current && (
+						<p className="text-[13px]/[18px] text-muted-foreground">
+							{t("whatsNew.versionUnknown")}
+						</p>
+					)}
+					<UpdateCheckStatus />
 				</div>
-				<div className="flex items-center gap-6">
-					<div className="min-w-0 text-right">
-						{version.status === "loading" ? (
-							<Skeleton className="ml-auto h-4 w-24" />
-						) : (
-							<p className="text-sm/5 font-semibold">
-								{current ? `${APP_NAME} ${current}` : t("whatsNew.versionUnknown")}
-							</p>
-						)}
-						<UpdateCheckStatus align="end" className="mt-0.5" />
-					</div>
-					<UpdateCheckButton />
-				</div>
+				<CheckUpdatesButton narrow={narrow} />
 			</div>
-			{newCount > 0 && (
-				<p className="mt-5 flex items-center gap-2 text-[13px]/[18px]">
-					<Sparkles className="size-4 shrink-0 text-primary-text" aria-hidden />
-					{t("whatsNew.since", { count: newCount })}
-				</p>
-			)}
-			{version.status === "loading" ? (
-				<div className="mt-5 space-y-3 border-t border-border py-7">
-					<Skeleton className="h-7 w-20" />
-					<Skeleton className="h-4 w-full max-w-md" />
-					<Skeleton className="h-4 w-full max-w-sm" />
-				</div>
-			) : entries.length === 0 ? (
-				<CenteredState
-					icon={History}
-					heading="h2"
-					fill={false}
-					className="mt-20"
-					title={t("whatsNew.empty")}
-				/>
-			) : (
-				<>
-					<ol className="mt-5">
-						{visible.map((entry, index) => {
-							const byDefault = openByDefault(entry, index);
-							const expanded =
-								opened.has(entry.version) || (byDefault && !closed.has(entry.version));
-							return (
-								<Version
-									key={entry.version}
+			<div
+				ref={feedRef}
+				onScroll={follow}
+				onWheel={takeOver}
+				onTouchMove={takeOver}
+				onPointerDown={takeOver}
+				onKeyDown={(event) => {
+					if (SCROLL_KEYS.includes(event.key)) takeOver();
+				}}
+				className="absolute top-0 overflow-x-clip overflow-y-auto rounded-2xl bg-panel"
+				style={{ left: layout.main.left, width: layout.main.width, height: layout.height }}
+			>
+				{loading ? (
+					<div className="space-y-3 px-4 py-4 min-[1100px]:px-6">
+						<Skeleton className="h-7 w-20" />
+						<Skeleton className="h-4 w-full max-w-md" />
+						<Skeleton className="h-4 w-full max-w-sm" />
+					</div>
+				) : entries.length === 0 ? (
+					<div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+						<History className="size-6 text-muted-foreground" />
+						<h2 className="text-[17px]/6 font-semibold">{t("whatsNew.empty")}</h2>
+					</div>
+				) : (
+					<div style={{ width: layout.main.width }}>
+						{entries.map((entry) => (
+							<div key={entry.version} className="px-4 pt-4 pb-6 min-[1100px]:px-6">
+								<Release
 									entry={entry}
 									isNew={isNew(entry)}
 									isCurrent={entry.version === current}
-									expanded={expanded}
-									collapsible={opened.has(entry.version)}
-									onToggle={() => toggle(entry, expanded)}
+									columns={columns}
 								/>
-							);
-						})}
-					</ol>
-					<div className="border-t border-border pt-5">
-						{folded ? (
-							<Button
-								variant="outline"
-								size="sm"
-								onClick={() => {
-									pendingFocus.current = rowId(entries[SHOWN_BEFORE_FOLD].version);
-									setShowEarly(true);
-								}}
-							>
-								{t("whatsNew.earlier", { count: entries.length - SHOWN_BEFORE_FOLD })}
-							</Button>
-						) : (
-							<p
-								className={cn(
-									"text-[13px]/[18px] text-muted-foreground",
-									"@[840px]/wn:pl-[216px]",
-								)}
-							>
-								{t("whatsNew.end")}
-							</p>
-						)}
+							</div>
+						))}
 					</div>
-				</>
-			)}
-		</div>
+				)}
+			</div>
+		</>
 	);
 }
 
-function without(set: ReadonlySet<string>, value: string): ReadonlySet<string> {
-	if (!set.has(value)) return set;
-	const next = new Set(set);
-	next.delete(value);
-	return next;
+export function WhatsNewPage() {
+	const [ref, size] = useMainSize();
+	if (!size) return <div ref={ref} className="flex flex-1" />;
+	const layout = settingsLayout(size);
+	return (
+		<div ref={ref} className="flex flex-1 flex-col px-page" style={{ paddingTop: layout.top }}>
+			<div className="relative shrink-0" style={{ width: layout.width, height: layout.height }}>
+				<WhatsNewScreen layout={layout} />
+			</div>
+		</div>
+	);
 }

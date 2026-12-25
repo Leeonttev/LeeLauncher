@@ -1,7 +1,8 @@
-import { ArrowUpRight, Check, Download, LoaderCircle, RotateCcw } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { ArrowUpRight, Check, Download, RotateCcw } from "lucide-react";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { InstallHint, InstallingButton, InstallStateSwitch } from "@/components/catalog/install-state";
+import { installClass, type InstallButtonSize } from "@/components/catalog/install-style";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -10,9 +11,8 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePendingAction } from "@/hooks/use-pending-action";
-import { setDownloadsOpen, useDownloads } from "@/lib/downloads";
+import { useDownloads } from "@/lib/downloads";
 import { errorText } from "@/lib/errors";
 import { openInstancePage } from "@/lib/instance-page";
 import { useInstances } from "@/lib/instances";
@@ -22,7 +22,6 @@ import {
 	type ModpackButtonState,
 	type ModpackRef,
 } from "@/lib/modpacks";
-import { cn } from "@/lib/utils";
 
 /** В меню «Установлен» — не больше стольких сборок. */
 const MENU_INSTANCES = 5;
@@ -30,127 +29,53 @@ const MENU_INSTANCES = 5;
 /** С `versionId` кнопка всегда «Установить» эту версию. */
 export function ModpackInstallButton({
 	project,
-	size = "sm",
+	size = "tile",
 	versionId,
-	tone,
 	className,
 }: {
 	project: ModpackRef;
-	size?: "sm" | "page";
-	tone?: "primary";
+	size?: InstallButtonSize;
 	versionId?: string;
 	className?: string;
 }) {
+	const { t } = useTranslation();
 	const instances = useInstances();
 	const downloads = useDownloads();
 	const state: ModpackButtonState = versionId
 		? { kind: "install" }
 		: modpackButtonState(project, instances, downloads);
-	const containerRef = useRef<HTMLDivElement>(null);
-	const stateKey = state.kind;
-
-	useLayoutEffect(() => {
-		const container = containerRef.current;
-		if (!container?.contains(document.activeElement)) return;
-		const next = container.querySelector<HTMLElement>(`[data-install-state="${stateKey}"] button`);
-		if (next && !next.contains(document.activeElement)) next.focus({ preventScroll: true });
-	}, [stateKey]);
 
 	return (
-		<div ref={containerRef} className={cn("relative z-10 grid shrink-0", className)}>
-			<AnimatePresence mode="popLayout" initial={false}>
-				<motion.div
-					key={stateKey}
-					data-install-state={stateKey}
-					initial={{ opacity: 0 }}
-					animate={{ opacity: 1 }}
-					exit={{ opacity: 0 }}
-					transition={{ duration: 0.12 }}
-					className="flex justify-end"
-				>
-					<StateButton
-						state={state}
-						project={project}
-						size={size}
-						versionId={versionId}
-						primary={tone === "primary"}
-					/>
-				</motion.div>
-			</AnimatePresence>
-		</div>
-	);
-}
-
-function StateButton({
-	state,
-	project,
-	size,
-	versionId,
-	primary,
-}: {
-	state: ModpackButtonState;
-	project: ModpackRef;
-	size: "sm" | "page";
-	versionId?: string;
-	primary?: boolean;
-}) {
-	const { t } = useTranslation();
-	const page = size === "page";
-	const base = page ? "h-10 min-w-29 px-5" : "h-8 min-w-29 gap-1.5 px-3 text-[13px] font-semibold";
-	const muted =
-		"border-transparent bg-muted text-muted-foreground hover:bg-muted dark:bg-muted dark:hover:bg-muted";
-	const withHint = (button: ReactNode, hint: string) => (
-		<Tooltip>
-			<TooltipTrigger asChild>{button}</TooltipTrigger>
-			<TooltipContent className="max-w-72">{hint}</TooltipContent>
-		</Tooltip>
-	);
-	const install = (target: HTMLElement) =>
-		openInstallModpack({ kind: "catalog", project, versionId }, target);
-
-	switch (state.kind) {
-		case "install":
-			return (
+		<InstallStateSwitch state={state.kind} look={size} className={className}>
+			{state.kind === "install" ? (
 				<Button
-					variant={page || primary ? "default" : "outline"}
-					className={base}
-					onClick={(e) => install(e.currentTarget)}
+					variant="ghost"
+					className={installClass(size, "main")}
+					onClick={(e) =>
+						openInstallModpack({ kind: "catalog", project, versionId }, e.currentTarget)
+					}
 				>
 					<Download />
-					{t("modpack.install")}
+					<span className="truncate">{t("modpack.install")}</span>
 				</Button>
-			);
-		case "installing": {
-			const percent = state.percent === null ? null : Math.round(state.percent);
-			return withHint(
-				<Button
-					variant="secondary"
-					aria-disabled
-					aria-label={t("modpack.installing", { name: state.name })}
-					className={cn(base, muted, "text-foreground")}
-					onClick={() => setDownloadsOpen(true)}
-				>
-					<LoaderCircle className="animate-spin text-primary-text" />
-					{percent !== null && <span className="tabular-nums">{percent}%</span>}
-				</Button>,
-				t("modpack.installing", { name: state.name }),
-			);
-		}
-		case "installed":
-			return <InstalledMenu className={cn(base, muted)} project={project} state={state} />;
-		case "error":
-			return withHint(
-				<Button
-					variant="outline"
-					className={cn(base, "border-destructive text-destructive hover:text-destructive")}
-					onClick={state.retry}
-				>
-					<RotateCcw />
-					{t("catalog.install.retry")}
-				</Button>,
-				errorText(state.error),
-			);
-	}
+			) : state.kind === "installing" ? (
+				<InstallingButton
+					look={size}
+					percent={state.percent}
+					label={t("modpack.installing", { name: state.name })}
+				/>
+			) : state.kind === "installed" ? (
+				<InstalledMenu className={installClass(size, "installed")} project={project} state={state} />
+			) : (
+				<InstallHint text={errorText(state.error)}>
+					<Button variant="ghost" className={installClass(size, "error")} onClick={state.retry}>
+						<RotateCcw />
+						<span className="truncate">{t("catalog.install.retry")}</span>
+					</Button>
+				</InstallHint>
+			)}
+		</InstallStateSwitch>
+	);
 }
 
 function InstalledMenu({
@@ -170,12 +95,12 @@ function InstalledMenu({
 			<DropdownMenuTrigger asChild>
 				<Button
 					ref={triggerRef}
-					variant="secondary"
+					variant="ghost"
 					className={className}
 					aria-label={t("modpack.menuLabel", { title: project.title })}
 				>
 					<Check />
-					{t("modpack.installed")}
+					<span className="truncate">{t("modpack.installed")}</span>
 				</Button>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" className="max-w-72" onCloseAutoFocus={pending.onCloseAutoFocus}>

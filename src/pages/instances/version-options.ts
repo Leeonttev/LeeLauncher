@@ -20,7 +20,7 @@ export function useGameVersionOptions(loader: LoaderKind, snapshots: boolean, ke
 			.map((v) => ({
 				id: v.id,
 				badges: [
-					...(v.id === latest ? [{ label: t("createInstance.badge.latest"), accent: true }] : []),
+					...(v.id === latest ? [{ label: t("createInstance.badge.latest") }] : []),
 					...(v.kind === "snapshot" ? [{ label: t("createInstance.badge.snapshot") }] : []),
 					...(v.downloaded ? [{ label: t("createInstance.badge.downloaded") }] : []),
 				],
@@ -66,7 +66,7 @@ export function useLoaderVersionOptions(loader: LoaderKind, gameVersion: string 
 		return loaderVersions.value.items.map((v) => ({
 			id: v.id,
 			badges: [
-				...(v.recommended ? [{ label: t("createInstance.badge.recommended"), accent: true }] : []),
+				...(v.recommended ? [{ label: t("createInstance.badge.recommended") }] : []),
 				...(hasStability && !v.stable ? [{ label: t("createInstance.badge.beta") }] : []),
 			],
 		}));

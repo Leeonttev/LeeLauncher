@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { contentApi, manualApi, type ManualFile } from "@/lib/api";
 import { isSourceEnabled } from "@/lib/catalog";
 import { loadContent } from "@/lib/content";

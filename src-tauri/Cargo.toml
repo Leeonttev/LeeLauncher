@@ -1,6 +1,6 @@
 [package]
 name = "leelauncher"
-version = "0.3.0"
+version = "1.0.0"
 description = "LeeLauncher — лаунчер Minecraft"
 authors = ["leeonttev"]
 license = "GPL-3.0-only"
@@ -42,6 +42,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 semver = "1"
+regex = "1"
 # Статус в Discord через локальный IPC (без сети и SDK).
 discord-rich-presence = "1.1"
 # База Modrinth App (импорт сборок) — SQLite.

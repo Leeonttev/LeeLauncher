@@ -6,10 +6,13 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use super::install::{self, InspectSource};
+use super::pending::{PendingWork, Unfinished};
 use crate::content::{SourceKind, VersionFilter};
 use crate::download::Progress;
 use crate::instances::Instance;
-use crate::instances::install::{InstallEvents, InstallFinished, InstallProgress, Reporter};
+use crate::instances::install::{
+	InstallEvents, InstallFinished, InstallProgress, InstallStage, Reporter,
+};
 use crate::launcher::Launcher;
 use crate::paths::Layout;
 
@@ -17,6 +20,19 @@ struct Quiet;
 
 impl InstallEvents for Quiet {
 	fn progress(&self, _: InstallProgress) {}
+	fn changed(&self, _: Vec<Instance>) {}
+	fn finished(&self, _: InstallFinished) {}
+}
+
+/// Сообщает, что началась распаковка `overrides`.
+struct AtOverrides(Arc<tokio::sync::Notify>);
+
+impl InstallEvents for AtOverrides {
+	fn progress(&self, p: InstallProgress) {
+		if p.stage == InstallStage::Overrides {
+			self.0.notify_one();
+		}
+	}
 	fn changed(&self, _: Vec<Instance>) {}
 	fn finished(&self, _: InstallFinished) {}
 }
@@ -85,7 +101,7 @@ async fn live_modpack_install_and_update() {
 		&old,
 		&optional,
 		None,
-		false,
+		&install::Apply::Full,
 		&instance_dir,
 		&game_dir,
 		&reporter,
@@ -144,7 +160,7 @@ async fn live_modpack_install_and_update() {
 		&new,
 		&optional,
 		Some(&state),
-		false,
+		&install::Apply::Full,
 		&instance_dir,
 		&game_dir,
 		&reporter,
@@ -164,6 +180,163 @@ async fn live_modpack_install_and_update() {
 		"свой мод удалён"
 	);
 	let _ = instance;
+}
+
+/// Полная установка `.mrpack` с диска (`LEELAUNCHER_LIVE_PACK`) вместе с игрой; архив только читается.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "качает игру и файлы модпака, нужен путь к .mrpack"]
+async fn live_pack_from_disk() {
+	let Some(path) = std::env::var_os("LEELAUNCHER_LIVE_PACK").map(std::path::PathBuf::from) else {
+		println!("LEELAUNCHER_LIVE_PACK не задана — пропуск");
+		return;
+	};
+	let dir = tempfile::tempdir().unwrap();
+	let l = Launcher::new(Layout::new(dir.path().to_path_buf())).unwrap();
+	let cancel = CancellationToken::new();
+	let mut pack = install::prepare(
+		&l,
+		&InspectSource::File(path.clone()),
+		Progress::silent(),
+		&cancel,
+	)
+	.await
+	.unwrap();
+	install::check_requirements(&l, &mut pack.requirements, true)
+		.await
+		.unwrap();
+	let req = pack.requirements.clone();
+	let index = super::mrpack::read_index(&path).unwrap();
+	let optional = pack.default_optional(&super::PackState::default());
+	let (chosen, _) = pack.index.select(Some(&optional));
+	assert_eq!(chosen.len(), index.files.len(), "ставятся не все ссылки");
+
+	let instance = l
+		.instances
+		.create("Live", &req.game_version, req.loader.clone(), None, None)
+		.await
+		.unwrap();
+	let link = pack.link.clone();
+	l.instances
+		.modify(&instance.id, |i| {
+			i.modpack = Some(link);
+			Ok(())
+		})
+		.await
+		.unwrap();
+	let started = install::begin(
+		&l,
+		&instance.id,
+		super::PackRequest::Install {
+			token: pack.token.clone(),
+			optional: optional.clone(),
+		},
+		super::PackTask {
+			action: super::PackAction::Install,
+			title: "Live".into(),
+			icon_url: None,
+			launcher: None,
+		},
+		true,
+		install::Start::New(PendingWork::Install {
+			token: pack.token.clone(),
+			link: pack.link.clone(),
+			optional: optional.clone(),
+		}),
+	)
+	.await
+	.unwrap();
+	let work = install::Work::Install {
+		prepared: pack,
+		optional,
+		how: install::Apply::Full,
+	};
+	// Лаунчер «закрылся» посреди `overrides`: задача брошена, сама она ничего не дописала.
+	let time = std::time::Instant::now();
+	let stop = started.cancel.clone();
+	let reached = Arc::new(tokio::sync::Notify::new());
+	let events = Arc::new(AtOverrides(reached.clone()));
+	let task = tokio::spawn(install::run(l.clone(), started, work, events));
+	reached.notified().await;
+	tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+	task.abort();
+	let _ = task.await;
+	stop.cancel();
+	tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+	drop(l);
+	let instance_dir = dir.path().join("instances").join(&instance.id);
+	assert!(super::load_state(&instance_dir).unwrap().is_none());
+	println!("прервано через {} с", time.elapsed().as_secs());
+
+	let l = Launcher::new(Layout::new(dir.path().to_path_buf())).unwrap();
+	let broken = l.instances.get(&instance.id).await.unwrap();
+	assert_eq!(broken.install_state, crate::instances::InstallState::Failed);
+	assert_eq!(broken.unfinished, Some(Unfinished::Install));
+	let time = std::time::Instant::now();
+	let (started, work) = install::begin_resume(
+		&l,
+		&instance.id,
+		crate::instances::install::InstallMode::Install,
+	)
+	.await
+	.unwrap()
+	.expect("продолжать нечего");
+	let task_id = started.task_id.clone();
+	let ok = install::run(l.clone(), started, work, Arc::new(Quiet)).await;
+	let task = l.downloads.get(&task_id).unwrap();
+	assert!(ok, "{:?}", task.error);
+	assert!(task.warnings.is_none(), "{:?}", task.warnings);
+
+	let instance = l.instances.get(&instance.id).await.unwrap();
+	assert_eq!(
+		instance.install_state,
+		crate::instances::InstallState::Installed
+	);
+	assert_eq!(instance.unfinished, None);
+	assert_eq!(instance.game_version, req.game_version);
+	assert_eq!(instance.loader, req.loader);
+	assert_eq!(index.requirements().unwrap(), req);
+	let version_id = instance.installed.as_ref().unwrap().version_id.clone();
+	assert!(l.layout.version_json(&version_id).is_file());
+	assert!(l.layout.version_jar(&req.game_version).is_file());
+
+	let game_dir = l.layout.game_dir(&instance.id);
+	for file in &index.files {
+		assert_eq!(
+			crate::content::installed::sha1_file(&game_dir.join(&file.path)).unwrap(),
+			file.hashes["sha1"],
+			"{}",
+			file.path
+		);
+	}
+	let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+	let (mut count, mut bytes) = (0, 0);
+	for i in 0..zip.len() {
+		let mut entry = zip.by_index(i).unwrap();
+		let name = entry.name().unwrap().into_owned();
+		let Some(rel) = name.strip_prefix("overrides/").filter(|r| !r.is_empty()) else {
+			continue;
+		};
+		if entry.is_dir() {
+			continue;
+		}
+		let mut data = Vec::new();
+		std::io::Read::read_to_end(&mut entry, &mut data).unwrap();
+		assert!(
+			std::fs::read(game_dir.join(rel)).unwrap() == data,
+			"не совпал {rel}"
+		);
+		count += 1;
+		bytes += data.len();
+	}
+	println!(
+		"{} {:?} {:?}: ссылок {}, overrides {count} ({} МБ), установка {} с",
+		req.game_version,
+		req.loader.kind,
+		req.loader.version,
+		index.files.len(),
+		bytes / 1024 / 1024,
+		time.elapsed().as_secs()
+	);
 }
 
 /// Маленький модпак CurseForge (только файлы модпака, без игры) — только с ключом API.
@@ -245,7 +418,7 @@ async fn live_curseforge_modpack() {
 		&pack,
 		&optional,
 		None,
-		false,
+		&install::Apply::Full,
 		&instance_dir,
 		&game_dir,
 		&reporter,

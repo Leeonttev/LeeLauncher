@@ -1,10 +1,12 @@
-import { Check, Copy, LoaderCircle, RotateCcw } from "lucide-react";
-import { useState } from "react";
+import { RotateCcw } from "lucide-react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { CancelButton, CopyButton, MainButton, ResultHeader } from "@/components/dialog-parts";
+import { FadeScroll } from "@/components/fade-scroll";
+import { Dialog, DialogContent, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useDownloads } from "@/lib/downloads";
 import { errorText } from "@/lib/errors";
+import { retryExport } from "@/lib/export";
 import { useInstances } from "@/lib/instances";
 import { closeModpackDialog, restoreModpackFocus, retryModpackTask, useModpackDialogs } from "@/lib/modpacks";
 
@@ -17,21 +19,18 @@ export function FailedFilesDialog() {
 	const failed = download?.warnings?.failed ?? [];
 	const instance = store.instances.find((i) => i.id === download?.instanceId) ?? null;
 	const name = instance?.name ?? download?.title ?? "";
-	const [copied, setCopied] = useState(false);
+	const exported = download?.kind === "export";
+	const retryRef = useRef<HTMLButtonElement>(null);
 	const [retrying, setRetrying] = useState(false);
 
-	const copy = () => {
-		const text = failed.map((f) => `${f.path} — ${errorText(f.error)}`).join("\n");
-		void navigator.clipboard.writeText(text).then(() => {
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1500);
-		});
-	};
+	const list = failed.map((file) => `${file.path} — ${errorText(file.error)}`).join("\n");
 
 	const retry = async () => {
 		if (!download || retrying) return;
 		setRetrying(true);
-		const ok = await retryModpackTask(download.id);
+		const ok = exported
+			? await retryExport(download.id, download.instanceId)
+			: await retryModpackTask(download.id);
 		setRetrying(false);
 		if (ok) closeModpackDialog("failed");
 	};
@@ -44,45 +43,60 @@ export function FailedFilesDialog() {
 			}}
 		>
 			<DialogContent
-				className="w-[520px] max-w-[calc(100vw-2rem)] gap-0 p-6 sm:max-w-[520px]"
+				size={560}
+				dismissOutside
 				onCloseAutoFocus={(e) => restoreModpackFocus("failed", e)}
+				onOpenAutoFocus={(e) => {
+					e.preventDefault();
+					retryRef.current?.focus();
+				}}
 			>
-				<DialogTitle className="pr-10">
-					{t("modpack.failed.title", { count: failed.length })}
-				</DialogTitle>
-				<DialogDescription className="mt-2 text-sm text-muted-foreground">
-					{t("modpack.failed.description", { name })}
-				</DialogDescription>
-				<ul className="mt-5 max-h-60 overflow-y-auto rounded-lg bg-muted px-3 py-2 select-text">
-					{failed.map((file) => (
-						<li key={file.path} className="flex min-w-0 gap-2 text-[13px]/6">
-							<span className="min-w-0 truncate font-mono">{file.path}</span>
-							<span className="shrink-0 text-muted-foreground">
-								{"— "}
-								{errorText(file.error)}
-							</span>
-						</li>
-					))}
-				</ul>
-				<div className="mt-6 flex items-center gap-2">
-					<Button variant="ghost" onClick={copy}>
-						{copied ? <Check /> : <Copy />}
-						{copied ? t("common.copied") : t("common.copy")}
-					</Button>
-					<div className="ml-auto flex gap-2">
-						<Button variant="outline" onClick={() => closeModpackDialog("failed")}>
-							{t("common.close")}
-						</Button>
-						<Button
-							aria-disabled={retrying || undefined}
-							className="aria-disabled:opacity-60"
-							onClick={() => void retry()}
-						>
-							{retrying ? <LoaderCircle className="animate-spin" /> : <RotateCcw />}
-							{t("common.retry")}
-						</Button>
+				<ResultHeader
+					tone="warning"
+					title={
+						exported
+							? t("export.failed.title", { count: failed.length })
+							: t("modpack.failed.title", { count: failed.length })
+					}
+				>
+					<DialogDescription>
+						{exported
+							? t("export.failed.description")
+							: t("modpack.failed.description", { name })}
+					</DialogDescription>
+				</ResultHeader>
+				<div className="flex min-h-0 flex-col">
+					<div className="-mr-2 flex h-7 shrink-0 items-center justify-between text-[13px]/[18px] text-muted-foreground">
+						{t("modpack.failed.files")}
+						<CopyButton text={list} />
 					</div>
+					<FadeScroll className="max-h-56 select-text">
+						{failed.map((file) => (
+							<div
+								key={file.path}
+								className="flex h-7 min-w-0 items-center justify-between gap-4 text-[13px]/[18px]"
+							>
+								<span className="min-w-0 truncate font-mono" title={file.path}>
+									{file.path}
+								</span>
+								<span
+									className="max-w-1/2 shrink-0 truncate text-muted-foreground"
+									title={errorText(file.error)}
+								>
+									{errorText(file.error)}
+								</span>
+							</div>
+						))}
+					</FadeScroll>
 				</div>
+				<DialogFooter>
+					<CancelButton onClick={() => closeModpackDialog("failed")}>
+						{t("common.close")}
+					</CancelButton>
+					<MainButton ref={retryRef} busy={retrying} icon={RotateCcw} onClick={() => void retry()}>
+						{exported ? t("export.failed.retry") : t("common.retry")}
+					</MainButton>
+				</DialogFooter>
 			</DialogContent>
 		</Dialog>
 	);

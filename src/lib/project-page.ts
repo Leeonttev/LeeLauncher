@@ -1,12 +1,18 @@
 import { useEffect, useState } from "react";
 import { catalogApi, type ContentSource, type ContentVersion, type Project } from "@/lib/api";
 import { withDeadline } from "@/lib/catalog";
+import type { AppError } from "@/lib/errors";
 
-export const DEPS_LIMIT = 6;
+export type Loaded<T> =
+	{ status: "loading" } | { status: "ready"; value: T } | { status: "error"; error: AppError };
 
-export type DepsState = { status: "loading" } | { status: "ready"; value: Project[] } | { status: "error" };
+export type DepKind = "required" | "optional";
+/** Не больше стольких проектов одного вида. */
+const DEPS_LIMIT = 12;
 
-/** Их читают и подпись под кнопкой, и блок «Зависимости» — один запрос на проект. Ошибки не кэшируются. */
+export type DepsState = { status: "loading" } | { status: "ready"; value: Project[] };
+
+/** Одну зависимость спрашивают подпись под кнопкой и «Обзор» — запрос на проект один. Ошибки не кэшируются. */
 const cache = new Map<string, Promise<Project | null>>();
 
 function loadProject(id: string, source: ContentSource): Promise<Project | null> {
@@ -22,38 +28,32 @@ function loadProject(id: string, source: ContentSource): Promise<Project | null>
 	return promise;
 }
 
-export function requiredDepIds(version: ContentVersion | undefined): string[] {
+function depIds(version: ContentVersion | undefined, kind: DepKind): string[] {
 	if (!version) return [];
-	return version.dependencies
-		.filter((d) => d.kind === "required" && d.projectId)
-		.map((d) => d.projectId as string)
-		.slice(0, DEPS_LIMIT);
+	const ids = version.dependencies.flatMap((d) => (d.kind === kind && d.projectId ? [d.projectId] : []));
+	return [...new Set(ids)].slice(0, DEPS_LIMIT);
 }
 
-export function useRequiredDeps(version: ContentVersion | undefined, source: ContentSource): DepsState {
-	const key = requiredDepIds(version).join(",");
-	const [state, setState] = useState<{ key: string; deps: DepsState }>({
-		key: "",
-		deps: { status: "ready", value: [] },
-	});
+/** Не ответившие проекты пропускаются. */
+export function useDeps(
+	version: ContentVersion | undefined,
+	source: ContentSource,
+	kind: DepKind,
+): DepsState {
+	const key = depIds(version, kind).join(",");
+	const [state, setState] = useState<{ key: string; value: Project[] }>({ key: "", value: [] });
 
 	useEffect(() => {
 		if (!key) return;
 		let alive = true;
-		Promise.all(key.split(",").map((id) => loadProject(id, source)))
-			.then((list) => {
-				if (!alive) return;
-				setState({
-					key,
-					deps: { status: "ready", value: list.filter((p): p is Project => p !== null) },
-				});
-			})
-			.catch(() => alive && setState({ key, deps: { status: "error" } }));
+		void Promise.all(key.split(",").map((id) => loadProject(id, source))).then((list) => {
+			if (alive) setState({ key, value: list.filter((p): p is Project => p !== null) });
+		});
 		return () => {
 			alive = false;
 		};
 	}, [key, source]);
 
 	if (!key) return { status: "ready", value: [] };
-	return state.key === key ? state.deps : { status: "loading" };
+	return state.key === key ? { status: "ready", value: state.value } : { status: "loading" };
 }

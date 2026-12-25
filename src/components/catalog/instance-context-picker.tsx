@@ -1,7 +1,8 @@
-import { Check, ChevronsUpDown } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { motion } from "motion/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { fieldClass } from "@/components/catalog/field-style";
 import { InstanceThumb } from "@/components/instances/instance-cover";
 import {
 	Command,
@@ -16,6 +17,7 @@ import type { Instance } from "@/lib/api";
 import { coverArt } from "@/lib/covers";
 import { compareRecent } from "@/lib/instances";
 import { versionLabel } from "@/lib/loaders";
+import { titleIfTruncated } from "@/lib/truncate";
 import { cn } from "@/lib/utils";
 
 const NONE = "__none__";
@@ -24,27 +26,19 @@ function substring(value: string, search: string) {
 	return value.toLowerCase().includes(search.trim().toLowerCase()) ? 1 : 0;
 }
 
-export type ContextPickerSize = "default" | "page" | "compact";
-
-const TRIGGER_CLASS: Record<ContextPickerSize, string> = {
-	default: "h-11 max-w-80 min-w-65 gap-2.5 pr-3.5 pl-1.5",
-	page: "h-10 w-65 gap-2.5 pr-3.5 pl-1",
-	compact: "h-8 w-50 gap-2 pr-3 pl-1",
-};
-
 /** `flash` растёт, когда сборку сменили не отсюда: фон кнопки ненадолго подсвечивается. */
 export function InstanceContextPicker({
 	instances,
 	value,
 	onChange,
 	flash = 0,
-	size = "default",
+	className,
 }: {
 	instances: Instance[];
 	value: Instance | null;
 	onChange: (id: string | null) => void;
 	flash?: number;
-	size?: ContextPickerSize;
+	className?: string;
 }) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(false);
@@ -88,10 +82,14 @@ export function InstanceContextPicker({
 			<PopoverTrigger asChild>
 				<button
 					type="button"
-					aria-label={t("catalog.context.aria", { name: value?.name ?? t("catalog.context.none") })}
+					aria-label={t("catalog.context.aria", {
+						name: value?.name ?? t("catalog.context.noInstance"),
+					})}
 					className={cn(
-						"relative isolate flex shrink-0 items-center overflow-clip rounded-full border border-border bg-card text-left transition-colors duration-(--duration-base) ease-out hover:bg-accent aria-expanded:bg-accent",
-						TRIGGER_CLASS[size],
+						fieldClass,
+						"isolate gap-2 overflow-clip text-left",
+						value && "pl-1.5",
+						className,
 					)}
 				>
 					{flash > initialFlash && (
@@ -104,50 +102,26 @@ export function InstanceContextPicker({
 							transition={{ delay: 0.4, duration: 0.2 }}
 						/>
 					)}
-					{value && (
-						<InstanceThumb
-							art={coverArt(value)}
-							size={size === "compact" ? 24 : size === "page" ? 32 : 40}
-							className="rounded-full"
-						/>
-					)}
-					{size === "compact" ? (
-						<span
-							className={cn(
-								"min-w-0 flex-1 truncate text-[13px]/[18px] font-semibold",
-								!value && "pl-1.5 font-medium text-muted-foreground",
-							)}
-						>
-							{value?.name ?? t("catalog.context.none")}
-						</span>
-					) : (
-						<span className={cn("min-w-0 flex-1", !value && "pl-1.5")}>
-							<span
-								className={cn(
-									"block truncate text-[13px] text-muted-foreground",
-									size === "page" ? "leading-4" : "leading-[18px]",
-								)}
-							>
-								{t("catalog.context.label")}
-								{value && ` · ${versionLabel(value)}`}
-							</span>
-							<span
-								className={cn(
-									"block max-w-56 truncate text-sm font-semibold",
-									size === "page" ? "leading-[18px]" : "leading-5",
-								)}
-							>
-								{value?.name ?? t("catalog.context.none")}
-							</span>
-						</span>
-					)}
-					<ChevronsUpDown className="shrink-0 text-muted-foreground" />
+					{value && <InstanceThumb art={coverArt(value)} size={24} className="rounded-sm" />}
+					<span className="min-w-0 flex-1 truncate" onPointerEnter={titleIfTruncated}>
+						{value ? (
+							<>
+								<span className="font-normal text-muted-foreground">
+									{t("catalog.context.for")}{" "}
+								</span>
+								{value.name}
+							</>
+						) : (
+							t("catalog.context.noInstance")
+						)}
+					</span>
+					<ChevronDown className="shrink-0 text-muted-foreground" />
 				</button>
 			</PopoverTrigger>
-			<PopoverContent align="end" sideOffset={6} fit className="w-100 overflow-clip p-0">
+			<PopoverContent align="start" sideOffset={6} fit className="w-100 overflow-clip p-0">
 				<Command filter={substring} className="bg-transparent">
 					<CommandInput placeholder={t("catalog.context.find")} />
-					<CommandList className="max-h-[360px] p-1.5">
+					<CommandList className="max-h-[360px] p-1">
 						<CommandEmpty className="py-6 text-center text-sm text-muted-foreground">
 							{t("catalog.context.notFound")}
 						</CommandEmpty>

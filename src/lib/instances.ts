@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { setHomePick } from "@/lib/home-pick";
+import { toast } from "@/lib/toast";
 import {
 	getAccountDialogs,
 	getAccounts,
@@ -30,8 +31,15 @@ import {
 	type VersionChange,
 } from "@/lib/api";
 import type { InstanceCover } from "@/lib/covers";
-import { getDownloads, subscribeDownloads } from "@/lib/downloads";
-import { errorText, toAppError, type AppError } from "@/lib/errors";
+import { dropDownload, getDownloads, subscribeDownloads } from "@/lib/downloads";
+import {
+	errorText,
+	isNothingToRetry,
+	isPendingLost,
+	isVersionMismatch,
+	toAppError,
+	type AppError,
+} from "@/lib/errors";
 import { formatDuration, formatMemory } from "@/lib/format";
 import {
 	defaultMemory,
@@ -44,15 +52,16 @@ import {
 import {
 	beginGroupRename,
 	findGroup,
-	flashGroup,
-	getGroupsUi,
+	flashFolder,
+	folderPick,
 	getGroupVisibilityProbe,
-	groupKey,
 	normalizeGroupName,
+	selectFolder,
 } from "@/lib/groups";
 import { i18n } from "@/lib/i18n";
-import { setInstanceTab } from "@/lib/instance-page";
+import { openInstancePage, setInstanceTab } from "@/lib/instance-page";
 import { LOADER_NAMES, instanceJavaMajor, javaMajorFor } from "@/lib/loaders";
+import { isArchiveGone, pickArchive } from "@/lib/modpack-file";
 import { forgetRoute, getRoute, instancePath, navigate } from "@/lib/router";
 import { openSettings } from "@/lib/settings-nav";
 import { readStorage, writeStorage } from "@/lib/storage";
@@ -82,6 +91,8 @@ export type InstancesStore = {
 	processes: Record<string, Record<string, ProcessInfo>>;
 	/** Живут до перезапуска лаунчера. */
 	installErrors: Record<string, AppError>;
+	/** Продолжить не из чего: нужен исходный файл модпака; `wrong` — выбрали не тот. */
+	archives: Record<string, ArchiveNeed>;
 	/** Ждём `instance-install-finished`. */
 	cancelling: Record<string, true>;
 	/** Секунды. */
@@ -91,6 +102,8 @@ export type InstancesStore = {
 	/** Идущие смены версии: сборка остаётся на прежней, пока новая не встала. */
 	versionChanges: Record<string, VersionChange>;
 };
+
+export type ArchiveNeed = "missing" | "wrong";
 
 export type LastExit = {
 	key: string;
@@ -110,6 +123,7 @@ let state: InstancesStore = {
 	progress: {},
 	processes: {},
 	installErrors: {},
+	archives: {},
 	cancelling: {},
 	lastSessions: {},
 	lastExits: {},
@@ -205,6 +219,9 @@ export function gameSessions(
 }
 
 /** Сколько копий игр уже идёт (не запускается). */
+/** Запускается или идёт хоть одна игра. */
+export const hasAnyProcess = () => Object.keys(state.processes).length > 0;
+
 export function runningCopyCount(store: InstancesStore = state): number {
 	return allCopies(store).filter(({ copy }) => copy.phase === "running").length;
 }
@@ -226,6 +243,7 @@ const logTails = new Map<string, LogLine[]>();
 
 function applyList(instances: Instance[]) {
 	const ids = new Set(instances.map((i) => i.id));
+	for (const { id } of state.instances) if (!ids.has(id)) toast.clearOwner(id);
 	// Страница пропавшей сборки — «не найдена»: «Назад» туда не ведёт.
 	for (const instance of state.instances) {
 		if (!ids.has(instance.id)) forgetRoute(instancePath(instance.id));
@@ -244,10 +262,23 @@ function applyList(instances: Instance[]) {
 			([id]) => ids.has(id) && instances.find((i) => i.id === id)?.installState === "failed",
 		),
 	);
+	const archives = Object.fromEntries(
+		Object.entries(state.archives).filter(([id]) => instances.find((i) => i.id === id)?.unfinished),
+	);
+	for (const id of Object.keys(state.archives)) if (!(id in archives)) toast.clear(`archive:${id}`);
 	const versionChanges = Object.fromEntries(
 		Object.entries(state.versionChanges).filter(([id]) => ids.has(id)),
 	);
-	set({ status: "ready", error: null, instances, progress, cancelling, installErrors, versionChanges });
+	set({
+		status: "ready",
+		error: null,
+		instances,
+		progress,
+		cancelling,
+		installErrors,
+		archives,
+		versionChanges,
+	});
 }
 
 function onProgress(next: InstallProgress) {
@@ -276,11 +307,22 @@ function onFinished(finished: InstallFinished) {
 				? { ...state.installErrors, [id]: finished.error }
 				: without(state.installErrors, id),
 	});
+	const resumed = resuming.get(id);
+	resuming.delete(id);
+	if (instance && finished.result === "failed" && finished.error && isArchiveGone(finished.error)) {
+		noteArchive(instance);
+		return;
+	}
+	if (instance && resumed) {
+		showResumed(finished, instance, resumed);
+		return;
+	}
 	if (!instance || duringLaunch || getRoute() === instancePath(id)) return;
 	// У обновления модпака свой тост.
 	if (modpackUpdating(id)) return;
 	if (finished.result === "installed") {
 		toast.success(i18n.t("toasts.installed", { name: instance.name }), {
+			key: `install:${id}`,
 			action: {
 				label: i18n.t("instance.play"),
 				onClick: () => void launchInstance(id),
@@ -288,10 +330,44 @@ function onFinished(finished: InstallFinished) {
 		});
 	} else if (finished.result === "failed") {
 		toast.error(i18n.t("toasts.installFailed", { name: instance.name }), {
+			key: `install:${id}`,
 			description: errorText(finished.error ?? toAppError(null)),
 			action: { label: i18n.t("common.open"), onClick: () => navigate(instancePath(id)) },
 		});
 	}
+}
+
+/** Итог продолженной работы. На странице сборки его видно и так, кроме неудачной починки. */
+function showResumed(
+	finished: InstallFinished,
+	instance: Instance,
+	work: NonNullable<Instance["unfinished"]>,
+) {
+	const { id, name } = instance;
+	const onPage = getRoute() === instancePath(id);
+	if (finished.result === "failed") {
+		if (onPage && instance.installState === "failed") return;
+		toast.error(i18n.t("toasts.resumeFailed", { name }), {
+			key: `install:${id}`,
+			description: installErrorText(finished.error ?? toAppError(null), instance),
+			action: onPage
+				? undefined
+				: { label: i18n.t("common.open"), onClick: () => navigate(instancePath(id)) },
+		});
+		return;
+	}
+	if (finished.result !== "installed") return;
+	const message =
+		work === "update"
+			? i18n.t("modpack.update.done", { version: instance.modpack?.versionNumber ?? "" })
+			: work === "suspected"
+				? i18n.t("toasts.repairFinished", { name })
+				: i18n.t("toasts.installed", { name });
+	toast.success(message, {
+		key: `install:${id}`,
+		description: work === "update" ? name : undefined,
+		action: { label: i18n.t("instance.play"), onClick: () => void launchInstance(id) },
+	});
 }
 
 /** Неудачная смена версии сборку не трогает: ошибка — тостом, а не блоком «Не удалось установить». */
@@ -307,9 +383,12 @@ function onVersionChanged(finished: InstallFinished, change: VersionChange, inst
 	});
 	if (!instance) return;
 	if (finished.result === "installed") {
-		toast.success(i18n.t("toasts.versionChanged", { name: instance.name, version }));
+		toast.success(i18n.t("toasts.versionChanged", { name: instance.name, version }), {
+			key: `install:${id}`,
+		});
 	} else if (finished.result === "failed") {
 		toast.error(i18n.t("toasts.versionChangeFailed", { name: instance.name }), {
+			key: `install:${id}`,
 			description: errorText(finished.error ?? toAppError(null)),
 		});
 	}
@@ -332,6 +411,8 @@ function onProcess(event: InstanceProcessEvent) {
 	processSeen.add(pairKey(id, key));
 	const current = processOf(id, key);
 	if (event.state === "starting") {
+		// Второе `starting` (сменился ник) — тот же запуск.
+		if (!current || current.phase === "launching") setHomePick(id);
 		if (event.account) {
 			rememberAccount(id, event.account.id);
 			rememberLaunchAccount(event.account.id);
@@ -396,6 +477,7 @@ function onProcess(event: InstanceProcessEvent) {
 	if (event.crashed) {
 		const exitCode = event.exitCode ?? null;
 		toast.error(i18n.t("toasts.crashed"), {
+			key: `launch:${id}`,
 			description: name,
 			duration: 10000,
 			action: {
@@ -541,6 +623,14 @@ export function statusOf(instance: Instance, store: InstancesStore = state): Ins
 	}
 }
 
+export type UnfinishedWork = "install" | "update" | "import";
+
+/** Что продолжит `instance_install` вместо обычной установки; у запускающейся сборки — `null`. */
+export function unfinishedWork(instance: Instance): UnfinishedWork | null {
+	if (instance.installState !== "failed" || !instance.unfinished) return null;
+	return instance.unfinished === "suspected" ? "install" : instance.unfinished;
+}
+
 export function isBusy(status: InstanceStatus) {
 	return status === "queued" || status === "installing" || status === "launching" || status === "running";
 }
@@ -625,6 +715,18 @@ export function canPlayAgain(id: string, accounts: AccountsStore, store: Instanc
 	return accounts.accounts.some((account) => !processOf(id, account.id, store));
 }
 
+/** Можно ли сейчас войти в мир: в идущую сборку — ещё одной копией. */
+export function canEnterWorld(
+	instance: Instance,
+	accounts: AccountsStore,
+	store: InstancesStore = state,
+): boolean {
+	return (
+		statusOf(instance, store) === "installed" ||
+		(canPlayAgain(instance.id, accounts, store) && !copyStarting(instance.id, store))
+	);
+}
+
 /** Сборки, которые сейчас идут или запускаются с этого аккаунта. */
 export function gamesOfAccount(
 	accountId: string,
@@ -687,6 +789,7 @@ export async function launchInstance(id: string, returnFocus?: HTMLElement | nul
 		return;
 	}
 	const another = hasProcess(id);
+	toast.clear(`launch:${id}`);
 	logTails.delete(pairKey(id, account.id));
 	set({
 		processes: putCopy(state.processes, id, {
@@ -729,7 +832,7 @@ export async function launchInstance(id: string, returnFocus?: HTMLElement | nul
 			toast(i18n.t("launchPick.waitFirst"));
 			return;
 		}
-		toast.error(errorText(error), launchToastAction(error, id));
+		toast.error(errorText(error), { key: `launch:${id}`, ...launchToastAction(error, id) });
 	}
 }
 
@@ -762,6 +865,7 @@ export function isDiskProblem(error: AppError) {
 function launchToastAction(error: AppError, id: string) {
 	if (error.code === "files_missing") {
 		return {
+			sticky: true,
 			action: { label: i18n.t("instance.repair"), onClick: () => void installInstance(id, "repair") },
 		};
 	}
@@ -818,13 +922,121 @@ function waitForElement(seq: number, route: string, find: () => HTMLElement | nu
 	setTimeout(tick, 0);
 }
 
-export async function installInstance(id: string, mode?: InstallMode) {
-	set({ installErrors: without(state.installErrors, id) });
+/** Прерванные работы, которые продолжили отсюда: у них свои тосты. */
+const resuming = new Map<string, NonNullable<Instance["unfinished"]>>();
+/** Сборки, которым исходный файл уже выбирали: снова не нашёлся — значит, файл не тот. */
+const archiveChosen = new Set<string>();
+
+/** Прерванную установку модпака, обновление или перенос ядро продолжит само. */
+export async function installInstance(id: string, mode?: InstallMode, withArchive = false) {
+	const unfinished = findInstance(id)?.unfinished;
+	for (const kind of ["install", "launch", "archive"]) toast.clear(`${kind}:${id}`);
+	if (unfinished) resuming.set(id, unfinished);
+	else resuming.delete(id);
+	if (withArchive) archiveChosen.add(id);
+	else archiveChosen.delete(id);
+	set({
+		installErrors: without(state.installErrors, id),
+		archives: without(state.archives, id),
+	});
 	try {
 		await instancesApi.install(id, mode);
 	} catch (err) {
-		showError(err);
+		resuming.delete(id);
+		showInstallError(id, err);
 	}
+}
+
+/** Ошибка команды установки или повтора: без архива модпака предлагаем выбрать файл. */
+export function showInstallError(id: string | undefined, err: unknown) {
+	const error = toAppError(err);
+	const instance = id === undefined ? undefined : findInstance(id);
+	if (instance && isArchiveGone(error)) {
+		noteArchive(instance);
+		return;
+	}
+	const stuck = isVersionMismatch(error) || isPendingLost(error);
+	// Что с этим делать, показывает страница сборки.
+	if (instance && stuck) set({ installErrors: { ...state.installErrors, [instance.id]: error } });
+	const elsewhere = instance && getRoute() !== instancePath(instance.id);
+	toast.error(instance ? installErrorText(error, instance) : errorText(error), {
+		key: id === undefined ? undefined : `install:${id}`,
+		// Текст длинный.
+		duration: stuck ? 12000 : undefined,
+		action:
+			stuck && elsewhere
+				? { label: i18n.t("install.openInstance"), onClick: () => openInstancePage(instance.id) }
+				: undefined,
+	});
+}
+
+/** Ошибка «Повторить» у задачи модпака. Повторять нечего — строка в «Загрузках» больше не нужна. */
+export function showRetryError(taskId: string, id: string | undefined, err: unknown) {
+	const error = toAppError(err);
+	if (!isNothingToRetry(error)) {
+		showInstallError(id, err);
+		return;
+	}
+	dropDownload(taskId);
+	toast.info(i18n.t(error.code === "modpack_not_linked" ? "install.unlinked" : "install.nothingToRetry"), {
+		key: id === undefined ? undefined : `install:${id}`,
+	});
+}
+
+export function installErrorText(error: AppError, instance: Instance): string {
+	// У переноса пропадает не файл, а папка, из которой копировали.
+	if (instance.unfinished === "import" && error.code === "file_not_found")
+		return i18n.t("install.sourceGone");
+	// Сборку отвязали, а старая задача модпака осталась в «Загрузках».
+	if (error.code === "modpack_not_linked") return i18n.t("install.unlinked");
+	return errorText(error);
+}
+
+export function archiveText(instance: Instance, need: ArchiveNeed) {
+	const link = instance.modpack;
+	const pack = [link?.title, link?.versionNumber].filter(Boolean).join(" ") || instance.name;
+	return {
+		title: i18n.t(`install.archive.${need}.title`),
+		description: i18n.t(`install.archive.${need}.description`, { pack }),
+	};
+}
+
+/** Почему установка не удалась — одной фразой. */
+export function failureText(instance: Instance, store: InstancesStore = state): string | null {
+	const need = store.archives[instance.id];
+	if (need) return archiveText(instance, need).title;
+	const error = store.installErrors[instance.id];
+	if (!error && unfinishedWork(instance)) return null;
+	return installErrorText(error ?? toAppError(null), instance);
+}
+
+function noteArchive(instance: Instance) {
+	showArchiveNeed(instance, archiveChosen.delete(instance.id) ? "wrong" : "missing");
+}
+
+function showArchiveNeed(instance: Instance, need: ArchiveNeed) {
+	const { id } = instance;
+	set({ archives: { ...state.archives, [id]: need } });
+	const { title, description } = archiveText(instance, need);
+	toast.warning(title, {
+		key: `archive:${id}`,
+		sticky: true,
+		description,
+		action: { label: i18n.t("install.archive.choose"), onClick: () => void chooseArchive(id) },
+	});
+}
+
+/** Выбрать исходный файл модпака и продолжить ту же сборку. */
+export async function chooseArchive(id: string) {
+	const token = await pickArchive();
+	const instance = findInstance(id);
+	if (!token || !instance) return;
+	const expected = instance.packArchive;
+	if (expected && expected.toLowerCase() !== token.toLowerCase()) {
+		showArchiveNeed(instance, "wrong");
+		return;
+	}
+	await installInstance(id, instance.unfinished === "suspected" ? "repair" : undefined, true);
 }
 
 export type { VersionChange };
@@ -838,6 +1050,7 @@ function versionChangeLabel(change: VersionChange) {
 }
 
 export async function changeInstanceVersion(id: string, change: VersionChange): Promise<boolean> {
+	toast.clear(`install:${id}`);
 	// До вызова: ядро шлёт события задачи раньше ответа команды.
 	set({ versionChanges: { ...state.versionChanges, [id]: change } });
 	try {
@@ -911,9 +1124,7 @@ export async function createInstance(args: Parameters<typeof instancesApi.create
 export async function moveInstanceToGroup(id: string, group: string | null) {
 	const updated = await instancesApi.update(id, { group });
 	upsert(updated);
-	const key = groupKey(updated.group);
-	const collapsed = getGroupsUi().collapsed.has(key);
-	if (collapsed) flashGroup(key);
+	flashFolder(folderPick(updated.group));
 	const probe = getGroupVisibilityProbe();
 	if (probe && probe(updated)) return;
 	toast(
@@ -923,32 +1134,28 @@ export async function moveInstanceToGroup(id: string, group: string | null) {
 	);
 }
 
-/** По одной: при ошибке уже перенесённые остаются. */
+/** По одной: при ошибке уже перенесённые остаются. Папка открывается, когда переехали все. */
 export async function moveInstancesToGroup(ids: string[], group: string) {
 	let target = group;
-	try {
-		for (const id of ids) {
-			const updated = await instancesApi.update(id, { group: target });
-			upsert(updated);
-			// Ядро могло взять написание существующей группы — остальные идут туда же.
-			if (updated.group) target = updated.group;
-		}
-	} finally {
-		const key = groupKey(target);
-		if (getGroupsUi().collapsed.has(key)) flashGroup(key);
+	for (const id of ids) {
+		const updated = await instancesApi.update(id, { group: target });
+		upsert(updated);
+		// Ядро могло взять написание существующей группы — остальные идут туда же.
+		if (updated.group) target = updated.group;
 	}
+	selectFolder(folderPick(target));
 }
 
 /** При `storage` часть сборок могла измениться — список перечитывается. */
 export async function renameGroup(from: string, to: string) {
 	const target = findGroup(state.instances, to) ?? normalizeGroupName(to);
-	const finish = beginGroupRename(groupKey(from), groupKey(target));
+	const finish = beginGroupRename(from, target);
 	try {
 		upsertMany(await instancesApi.renameGroup(from, to));
 		finish(true);
 	} catch (err) {
 		const error = toAppError(err);
-		// Часть сборок могла переехать: свёрнутость оставляем на новом имени.
+		// Часть сборок могла переехать: выбранной остаётся папка с новым именем.
 		finish(error.code === "storage");
 		if (error.code === "storage") void reloadInstances();
 		throw error;
@@ -981,18 +1188,18 @@ export async function duplicateInstance(id: string) {
 	}
 }
 
-export async function removeInstance(id: string): Promise<boolean> {
+/** Ошибку отдаёт: её показывает окно удаления. */
+export async function removeInstance(id: string, allowPermanent: boolean): Promise<AppError | null> {
 	const instance = findInstance(id);
 	try {
-		await instancesApi.remove(id);
+		await instancesApi.remove(id, allowPermanent);
 		applyList(state.instances.filter((i) => i.id !== id));
 		for (const pair of [...logTails.keys()]) if (pair.startsWith(`${id}\n`)) logTails.delete(pair);
 		forgetAccount(id);
 		if (instance) toast(i18n.t("toasts.deleted", { name: instance.name }));
-		return true;
+		return null;
 	} catch (err) {
-		showError(err);
-		return false;
+		return toAppError(err);
 	}
 }
 
@@ -1066,6 +1273,8 @@ export type InstanceDialogs = {
 	/** Меняется при каждом открытии: содержимое диалога начинается заново. */
 	session: number;
 	crash: {
+		/** Копия игры; `null` — неизвестна. */
+		key: string | null;
 		exitCode: number | null;
 		lines: string[];
 		account: GameAccountInfo | null;
@@ -1164,6 +1373,7 @@ export async function openCrashDialog(id: string, exitCode: number | null, key?:
 		instanceId: id,
 		session: dialogs.session + 1,
 		crash: {
+			key: copy ?? null,
 			exitCode,
 			lines,
 			account: exit?.account ?? null,
@@ -1180,8 +1390,19 @@ export function closeInstanceDialog() {
 	setDialogs({ ...dialogs, open: false });
 }
 
+/** На Главной: выбранная клетка полки, название в карточке или «Создать сборку». */
+function homeFocusTarget(): HTMLElement | null {
+	const item = document.querySelector<HTMLElement>('[data-home-item][aria-checked="true"]');
+	if (item) return item;
+	const titles = [...document.querySelectorAll<HTMLElement>("[data-home-title]")];
+	return titles.find((node) => node.dataset.homeTitle !== dialogs.instanceId) ?? null;
+}
+
 export function restoreInstanceDialogFocus(event: Event) {
-	const target = dialogs.returnFocus;
+	// Сборки уже нет: её кнопка исчезла или доигрывает уход.
+	const removed = dialogs.kind === "remove" && !state.instances.some((i) => i.id === dialogs.instanceId);
+	const lost = removed || !dialogs.returnFocus?.isConnected;
+	const target = (lost && homeFocusTarget()) || dialogs.returnFocus;
 	if (!target?.isConnected) return;
 	event.preventDefault();
 	target.focus();

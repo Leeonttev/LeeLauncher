@@ -20,6 +20,23 @@ jobs:
     prepare:
         runs-on: ubuntu-latest
         steps:
+            # Пропавший секрет сам по себе сборку не роняет: вышел бы, например, лаунчер без CurseForge.
+            - name: Секреты на месте
+              shell: bash
+              env:
+                  LEELAUNCHER_CURSEFORGE_KEY: ${{ secrets.LEELAUNCHER_CURSEFORGE_KEY }}
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+              run: |
+                  missing=0
+                  for name in LEELAUNCHER_CURSEFORGE_KEY TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+                    if [[ ! "${!name}" =~ [^[:space:]] ]]; then
+                      echo "::error::Секрет $name не задан или пустой (Settings → Secrets and variables → Actions)"
+                      missing=1
+                    fi
+                  done
+                  exit "$missing"
+
             - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
             - name: Версия в Cargo.toml совпадает с тегом

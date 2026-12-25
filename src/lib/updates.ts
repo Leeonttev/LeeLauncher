@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { downloadsApi, updatesApi, type Download, type UpdateInfo, type UpdateProgress } from "@/lib/api";
 import { getDownloads, subscribeDownloads } from "@/lib/downloads";
 import { toAppError, type AppError } from "@/lib/errors";

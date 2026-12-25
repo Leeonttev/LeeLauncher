@@ -1,5 +1,3 @@
-import { Check } from "lucide-react";
-import { motion } from "motion/react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { RadioGroup } from "@/components/ui/radio-group";
@@ -7,22 +5,26 @@ import { setTheme, THEMES, useAppearance, type Theme } from "@/lib/appearance";
 import { cn } from "@/lib/utils";
 
 function MiniWindow({ mode, className }: { mode: "light" | "dark"; className?: string }) {
+	const line = "block h-1 rounded-[2px] bg-foreground/25";
 	return (
-		<div className={cn(mode, "absolute -inset-1 flex flex-col bg-background", className)}>
-			<div className="relative flex h-[22%] shrink-0 items-center gap-1.5 border-b bg-sidebar px-2">
-				<span className="size-2 rounded-full bg-brand" />
-				<span className="relative ml-1 h-1.5 w-5 rounded-full bg-foreground/60">
-					<span className="absolute inset-x-0.5 -bottom-[5px] h-0.5 rounded-t-[1px] bg-primary" />
+		<span
+			aria-hidden
+			className={cn(mode, "absolute inset-0 flex flex-col bg-background p-1.5", className)}
+		>
+			<span className="flex h-2.5 shrink-0 justify-between px-0.5">
+				<span className={cn(line, "w-7")} />
+				<span className={cn(line, "w-3")} />
+			</span>
+			<span className="flex min-h-0 flex-1 gap-1.5">
+				<span className="flex w-[30%] flex-col justify-end rounded-[4px] bg-foreground/8 p-1">
+					<span className="h-1.5 rounded-[2px] bg-primary" />
 				</span>
-				<span className="h-1.5 w-5 rounded-full bg-sidebar-foreground/30" />
-				<span className="h-1.5 w-5 rounded-full bg-sidebar-foreground/30" />
-			</div>
-			<span className="mx-2 mt-2 h-[26%] shrink-0 rounded-md bg-primary/40" />
-			<div className="flex flex-1 flex-col gap-1.5 p-2">
-				<span className="h-1.5 w-3/4 rounded-full bg-foreground/20" />
-				<span className="h-1.5 w-1/2 rounded-full bg-foreground/10" />
-			</div>
-		</div>
+				<span className="flex flex-1 flex-col gap-1.5 rounded-[4px] bg-foreground/8 p-1.5">
+					<span className={cn(line, "w-3/4")} />
+					<span className={cn(line, "w-1/2")} />
+				</span>
+			</span>
+		</span>
 	);
 }
 
@@ -44,43 +46,28 @@ export function ThemePicker({ labelledBy }: { labelledBy: string }) {
 			aria-labelledby={labelledBy}
 			value={theme}
 			onValueChange={(value) => setTheme(value as Theme)}
-			className="flex flex-wrap gap-4"
+			className="grid grid-cols-3 gap-3"
 		>
-			{THEMES.map((option) => {
-				const selected = option === theme;
-				return (
-					<RadioGroupPrimitive.Item
-						key={option}
-						value={option}
-						className="group flex w-37 cursor-pointer flex-col gap-2 text-left outline-none"
+			{THEMES.map((option) => (
+				<RadioGroupPrimitive.Item
+					key={option}
+					value={option}
+					className="group flex min-w-0 cursor-pointer flex-col gap-2 outline-none"
+				>
+					<span
+						className={cn(
+							"relative block aspect-[1/0.58] w-full overflow-clip rounded-lg",
+							"group-aria-checked:outline-2 group-aria-checked:outline-offset-2 group-aria-checked:outline-primary",
+							"group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-foreground group-focus-visible:group-aria-checked:outline-foreground",
+						)}
 					>
-						<div
-							className={cn(
-								"relative h-23 overflow-clip rounded-lg border border-border",
-								"transition-[border-color] duration-(--duration-fast) ease-out",
-								"group-hover:group-aria-[checked=false]:border-foreground/25",
-								"group-aria-checked:outline-2 group-aria-checked:outline-offset-2 group-aria-checked:outline-primary",
-								"group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-foreground group-focus-visible:group-aria-checked:outline-foreground",
-							)}
-						>
-							<ThemePreview theme={option} />
-							{selected && (
-								<motion.span
-									initial={{ opacity: 0 }}
-									animate={{ opacity: 1 }}
-									transition={{ duration: 0.15 }}
-									className="absolute top-2 right-2 z-[1] flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground"
-								>
-									<Check className="size-3.5" strokeWidth={2.5} />
-								</motion.span>
-							)}
-						</div>
-						<span className="text-center text-[13px]/[18px] font-medium text-muted-foreground transition-colors duration-(--duration-base) ease-out group-data-[state=checked]:text-foreground">
-							{t(`settings.theme.${option}`)}
-						</span>
-					</RadioGroupPrimitive.Item>
-				);
-			})}
+						<ThemePreview theme={option} />
+					</span>
+					<span className="w-full truncate text-center text-[13px]/[18px] text-muted-foreground group-hover:text-foreground group-aria-checked:font-semibold group-aria-checked:text-foreground">
+						{t(`settings.theme.${option}`)}
+					</span>
+				</RadioGroupPrimitive.Item>
+			))}
 		</RadioGroup>
 	);
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import "@/lib/press-guard";
 import { cn } from "cn";
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui";
 
@@ -26,7 +27,7 @@ function AlertDialogOverlay({
 		<AlertDialogPrimitive.Overlay
 			data-slot="alert-dialog-overlay"
 			className={cn(
-				"fixed inset-0 z-50 bg-black/30 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0 dark:bg-black/60",
+				"fixed inset-0 z-50 bg-black/35 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0 dark:bg-black/60",
 				className,
 			)}
 			{...props}
@@ -36,10 +37,10 @@ function AlertDialogOverlay({
 
 function AlertDialogContent({
 	className,
-	size = "default",
+	size = 400,
 	...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
-	size?: "default" | "sm";
+	size?: 400 | 480;
 }) {
 	return (
 		<AlertDialogPortal>
@@ -47,9 +48,9 @@ function AlertDialogContent({
 			{/* Без transform-gpu WebView2 теряет форму окна, пока над ним открыт список. */}
 			<AlertDialogPrimitive.Content
 				data-slot="alert-dialog-content"
-				data-size={size}
 				className={cn(
-					"group/alert-dialog-content fixed top-[round(down,50%,1px)] left-[round(down,50%,1px)] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[round(down,-50%,1px)] translate-y-[round(down,-50%,1px)] transform-gpu gap-4 rounded-2xl border border-popover-border bg-popover p-6 text-popover-foreground duration-200 outline-none data-[size=sm]:max-w-xs data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[size=default]:sm:max-w-lg",
+					"fixed top-[round(down,50%,1px)] left-[round(down,50%,1px)] z-50 flex max-h-[calc(100vh-32px)] w-full max-w-[calc(100vw-32px)] translate-x-[round(down,-50%,1px)] translate-y-[round(down,-50%,1px)] transform-gpu flex-col gap-5 rounded-2xl bg-dialog p-6 text-popover-foreground duration-(--duration-fast) outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-97 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-97",
+					size === 480 ? "sm:max-w-[480px]" : "sm:max-w-[400px]",
 					className,
 				)}
 				{...props}
@@ -62,23 +63,18 @@ function AlertDialogHeader({ className, ...props }: React.ComponentProps<"div">)
 	return (
 		<div
 			data-slot="alert-dialog-header"
-			className={cn(
-				"grid grid-rows-[auto_1fr] place-items-center gap-1.5 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-6 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]",
-				className,
-			)}
+			className={cn("flex min-h-0 flex-col gap-1.5 text-left", className)}
 			{...props}
 		/>
 	);
 }
 
+/** Кнопки на всю ширину; длинная надпись забирает место у соседней. */
 function AlertDialogFooter({ className, ...props }: React.ComponentProps<"div">) {
 	return (
 		<div
 			data-slot="alert-dialog-footer"
-			className={cn(
-				"flex flex-col-reverse gap-2 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
-				className,
-			)}
+			className={cn("mt-1 flex shrink-0 flex-wrap gap-2 *:min-w-max *:flex-[1_1_0]", className)}
 			{...props}
 		/>
 	);
@@ -88,10 +84,7 @@ function AlertDialogTitle({ className, ...props }: React.ComponentProps<typeof A
 	return (
 		<AlertDialogPrimitive.Title
 			data-slot="alert-dialog-title"
-			className={cn(
-				"text-lg/6 font-semibold sm:group-data-[size=default]/alert-dialog-content:group-has-data-[slot=alert-dialog-media]/alert-dialog-content:col-start-2",
-				className,
-			)}
+			className={cn("text-lg/6 font-semibold [overflow-wrap:anywhere]", className)}
 			{...props}
 		/>
 	);
@@ -104,20 +97,7 @@ function AlertDialogDescription({
 	return (
 		<AlertDialogPrimitive.Description
 			data-slot="alert-dialog-description"
-			className={cn("text-sm text-muted-foreground", className)}
-			{...props}
-		/>
-	);
-}
-
-function AlertDialogMedia({ className, ...props }: React.ComponentProps<"div">) {
-	return (
-		<div
-			data-slot="alert-dialog-media"
-			className={cn(
-				"mb-2 inline-flex size-16 items-center justify-center rounded-2xl bg-muted sm:group-data-[size=default]/alert-dialog-content:row-span-2 *:[svg:not([class*='size-'])]:size-8",
-				className,
-			)}
+			className={cn("text-sm/5 [overflow-wrap:anywhere] text-muted-foreground", className)}
 			{...props}
 		/>
 	);
@@ -143,7 +123,7 @@ function AlertDialogAction({
 
 function AlertDialogCancel({
 	className,
-	variant = "ghost",
+	variant = "secondary",
 	size = "default",
 	...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Cancel> &
@@ -167,7 +147,6 @@ export {
 	AlertDialogDescription,
 	AlertDialogFooter,
 	AlertDialogHeader,
-	AlertDialogMedia,
 	AlertDialogOverlay,
 	AlertDialogPortal,
 	AlertDialogTitle,

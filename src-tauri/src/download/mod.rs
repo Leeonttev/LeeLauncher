@@ -245,7 +245,7 @@ impl Progress {
 		self.tick();
 	}
 
-	fn add_bytes(&self, bytes: u64) {
+	pub fn add_bytes(&self, bytes: u64) {
 		self.bytes_done.fetch_add(bytes, Ordering::Relaxed);
 		self.tick();
 	}
@@ -692,7 +692,7 @@ fn temp_path(path: &Path) -> PathBuf {
 	PathBuf::from(name)
 }
 
-fn is_part_name(name: &str) -> bool {
+pub fn is_part_name(name: &str) -> bool {
 	name.rsplit_once(PART_MARKER).is_some_and(|(base, tail)| {
 		!base.is_empty() && tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_hexdigit())
 	})
